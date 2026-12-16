@@ -176,6 +176,10 @@ export type SessionOptions = {
 }
 
 const serialize = (m: NativeFile) => JSON.stringify(m)
+/** Docs text replacements only (what a suggest-only commenter may send; the server re-verifies). */
+const suggestionText = (ops: readonly Op[]) =>
+  ops.length > 0 &&
+  ops.every((o) => o.t === 'set' && o.p.length === 3 && o.p[0] === 'tabs' && o.p[2] === 'doc')
 /** Journal kind for unacknowledged live-room work (kept apart from private draft recovery). */
 const LIVE_PENDING = 'live-pending'
 type LivePending = { pending: PendingState; model: NativeFile; head: number }
@@ -384,7 +388,7 @@ export class SessionController {
       this.update({
         ...base,
         phase: { kind: 'future', version: opened.version },
-        access: accessOf({ caps, opened: 'future' }),
+        access: accessOf({ kind: this.kind, caps, opened: 'future' }),
       })
       return
     }
@@ -392,11 +396,11 @@ export class SessionController {
       this.update({
         ...base,
         phase: { kind: 'invalid', issues: opened.issues },
-        access: accessOf({ caps, opened: 'invalid' }),
+        access: accessOf({ kind: this.kind, caps, opened: 'invalid' }),
       })
       return
     }
-    const access = accessOf({ caps, format: d.format })
+    const access = accessOf({ kind: this.kind, caps, format: d.format })
     this.setupQueue()
     this.history.clear()
     this.journaled = 0
@@ -406,7 +410,7 @@ export class SessionController {
     if (this.startPresence())
       await new Promise((r) => this.clock.setTimeout(() => r(null), this.options.presenceWait ?? 60))
     if (gen !== this.generation) return
-    if (!access.readOnly) await this.findRecovery(gen, d, journal)
+    if (!access.readOnly || access.suggestOnly) await this.findRecovery(gen, d, journal)
     if (gen !== this.generation) return
     this.guard()
     if (d.live && d.format?.collab && caps.edit && !this.snap.access.readOnly && !this.snap.recovery)
@@ -464,7 +468,7 @@ export class SessionController {
       this.update({
         caps,
         detail: { ...this.snap.detail!, ...d, body: this.snap.detail?.body },
-        access: accessOf({ caps, format: d.format, revoked: this.revoked }),
+        access: accessOf({ kind: this.kind, caps, format: d.format, revoked: this.revoked }),
       })
     } catch {
       this.revoked = true
@@ -564,7 +568,7 @@ export class SessionController {
     if (recovery.candidates.length)
       this.update({
         recovery,
-        access: accessOf({ caps: this.snap.caps, format: d.format, recovering: true }),
+        access: accessOf({ kind: this.kind, caps: this.snap.caps, format: d.format, recovering: true }),
       })
   }
 
@@ -577,6 +581,7 @@ export class SessionController {
       this.update({
         recovery: rest.length && choice !== 'keep' ? { ...r, candidates: rest } : null,
         access: accessOf({
+          kind: this.kind,
           caps: this.snap.caps,
           format: this.snap.detail?.format,
           recovering: !!rest.length && choice !== 'keep',
@@ -614,7 +619,7 @@ export class SessionController {
       model: opened.file,
       base: c.base,
       recovery: null,
-      access: accessOf({ caps: this.snap.caps, format: this.snap.detail?.format }),
+      access: accessOf({ kind: this.kind, caps: this.snap.caps, format: this.snap.detail?.format }),
     })
     this.queue!.edit()
     this.scheduleJournal()
@@ -646,7 +651,7 @@ export class SessionController {
   apply = (tx: Transaction) => {
     const s = this.snap
     if (s.phase.kind !== 'ready' || !s.model || s.preview) return
-    if (s.access.readOnly) {
+    if (s.access.readOnly && !(s.access.suggestOnly && suggestionText(tx.ops))) {
       this.notify(
         s.access.reason ? s.access.reason + '. ' + (s.access.detail ?? '') : 'You can’t edit this file.',
       )
@@ -745,7 +750,7 @@ export class SessionController {
   async saveVersion(label?: string): Promise<SavedItem | null> {
     const s = this.snap
     const q = this.queue
-    if (!s.model || !q || s.access.readOnly || this.savingVersion) return null
+    if (!s.model || !q || (s.access.readOnly && !s.access.suggestOnly) || this.savingVersion) return null
     if (!s.dirty && s.source === 2 && !this.provider) {
       // Nothing new: name the current version instead of writing a duplicate.
       if (label) await this.setLabel(s.base, label)
@@ -1108,6 +1113,7 @@ export class SessionController {
           this.revoked = !edit
           this.update({
             access: accessOf({
+              kind: this.kind,
               caps: { ...this.snap.caps, edit },
               format: this.snap.detail?.format,
               revoked: !edit,

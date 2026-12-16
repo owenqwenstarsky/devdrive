@@ -42,6 +42,8 @@ class FakeServer implements SessionTransport {
   drafts = new Map<string, DraftInfo>()
   calls: { op: string; args: Record<string, unknown> }[] = []
   level = 3
+  /** View access plus the comment grant (comment and suggest). */
+  commenter = false
   liveOn = false
   created: Item[] = []
   fail: Partial<Record<string, unknown>> = {}
@@ -80,8 +82,8 @@ class FakeServer implements SessionTransport {
       caps: {
         level: this.level,
         view: true,
-        comment: this.level >= 2,
-        suggest: this.level >= 2,
+        comment: this.level >= 2 || this.commenter,
+        suggest: this.level >= 2 || this.commenter,
         edit: this.level >= 2,
         accept: this.level >= 2,
         share: this.level >= 3,
@@ -95,7 +97,7 @@ class FakeServer implements SessionTransport {
   }
   async draft(r: Parameters<SessionTransport['draft']>[0]) {
     this.log('draft', r)
-    if (this.level < 2) throw new RequestError('Forbidden', 403, 'forbidden')
+    if (this.level < 2 && !this.commenter) throw new RequestError('Forbidden', 403, 'forbidden')
     this.drafts.set(r.session, {
       session: r.session,
       base: r.base,
@@ -362,6 +364,24 @@ describe('session controller', () => {
     expect(c.getSnapshot().notice?.message).toMatch(/View only/)
     await vi.advanceTimersByTimeAsync(5000)
     expect(server.ops('draft')).toHaveLength(0)
+  })
+
+  test('commenters on a document may send text as suggestions, nothing else', async () => {
+    const server = new FakeServer(item({ kind: 'doc', level: 1 }), JSON.stringify(fixtures.doc.existing))
+    server.level = 1
+    server.commenter = true
+    const { c } = await open(server)
+    const snap = c.getSnapshot()
+    expect(snap.access).toMatchObject({ readOnly: true, suggestOnly: true, reason: 'Suggesting' })
+    const doc = snap.model as DocFile
+    const tab = doc.tabs[0]
+    const suggested = { ...tab.doc, content: [...(tab.doc.content ?? []), { type: 'paragraph' }] }
+    c.apply({ ops: [set(['tabs', tab.id, 'doc'], suggested)], label: 'Typing', history: false })
+    expect((c.getSnapshot().model as DocFile).tabs[0].doc).toBe(suggested)
+    c.apply({ ops: [set(['page', 'columns'], 2)], label: 'Columns' })
+    expect((c.getSnapshot().model as DocFile).page.columns).toBe(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(server.ops('draft').length).toBeGreaterThan(0)
   })
 
   test('permission downgrade mid-session turns read-only and keeps work on this device', async () => {

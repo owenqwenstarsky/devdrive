@@ -15,6 +15,7 @@ import {
 import { Avatar, when } from '../../../ui/src/Parts'
 import type { AnchorAdapter, EditorHost } from '../session/types'
 import { Composer } from './Composer'
+import { onCommentRequest, takeCommentRequest } from './compose'
 
 export type ThreadsProps = {
   host: EditorHost
@@ -222,6 +223,17 @@ export function Threads({ host, comments, caps, members, anchors, head, reload, 
       quote: target?.kind === 'doc' ? target.quote : target ? anchors?.resolve(target).label : undefined,
     })
   }
+
+  // Insert › Comment: open the composer on the current selection, now or once mounted.
+  const startRef = useRef(startComment)
+  startRef.current = startComment
+  useEffect(() => {
+    const take = () => {
+      if (takeCommentRequest() && caps.comment) startRef.current()
+    }
+    take()
+    return onCommentRequest(take)
+  }, [caps.comment])
 
   async function post(text: string, mentions: string[]) {
     const target = drafting?.target ?? null

@@ -133,6 +133,7 @@ import { finalFrame } from './timeline'
 import { TransitionSection, transitionStyle, useReducedMotion } from './Transitions'
 import { fitZoom, type AlignMode } from './transforms'
 import { ZoomControl, stepZoom, zoomLabel, type ZoomSetting } from './Zoom'
+import { requestComment } from '../review/compose'
 
 export { diffSlides } from './diff'
 
@@ -2007,7 +2008,10 @@ export function SlidesEditor({ host, session, setAnchors }: KindEditorProps<Slid
       requires: 'comment',
       icon: MessageSquare,
       hidden: true,
-      run: () => openPanel('threads'),
+      run: () => {
+        openPanel('threads')
+        requestComment()
+      },
     },
   ]
   useCommands(commands)

@@ -47,6 +47,12 @@ export type Access = {
   reason?: string
   /** One sentence explaining what the person can do. */
   detail?: string
+  /**
+   * Commenters on a document may type, but only as tracked suggestions: the editor forces suggestion
+   * mode and the session accepts text changes. The server verifies the saved change is only their
+   * own suggestions.
+   */
+  suggestOnly?: boolean
 }
 
 const texts: Record<ReadOnlyCode, [string, string]> = {
@@ -83,11 +89,20 @@ export function access(input: {
   offline?: boolean
   revoked?: boolean
   recovering?: boolean
+  /** File kind; documents let suggest-capable commenters propose changes. */
+  kind?: string
 }): Access {
   const { caps, format } = input
   if (input.opened === 'future') return readOnly('future')
   if (input.opened === 'invalid') return readOnly('invalid')
   if (input.revoked) return readOnly('revoked')
+  if (!caps.edit && caps.suggest && input.kind === 'doc' && !input.offline && !input.recovering)
+    return {
+      ...readOnly('comment'),
+      suggestOnly: true,
+      reason: 'Suggesting',
+      detail: 'Your changes are tracked as suggestions for an editor to accept.',
+    }
   if (!caps.edit) return readOnly(caps.comment ? 'comment' : 'view')
   if (format && format.write > LATEST_FORMAT) return readOnly('writer-outdated')
   if (format && format.write < LATEST_FORMAT) return readOnly('writes-paused')

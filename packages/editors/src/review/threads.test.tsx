@@ -7,6 +7,7 @@ import type { AnchorAdapter, EditorHost } from '../session/types'
 import { Composer, mentionQuery, mentionsIn, suggest } from './Composer'
 import { buildThreads, filterThreads, highlightMentions, threadFor, Threads } from './Threads'
 import { openThread } from './Activity'
+import { requestComment } from './compose'
 
 beforeAll(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -242,6 +243,37 @@ describe('Threads panel', () => {
     expect(bodies[1]).toMatchObject({ op: 'comment', id: 'f1', value: 'Is this right?', target })
     expect(view.querySelector('.review-error')).toBeNull()
     expect(location.search).toMatch(/^\?comment=c\d+$/)
+  })
+
+  test('Insert › Comment opens the composer on the selection, before or after mounting', () => {
+    const props = {
+      host,
+      comments: [],
+      caps,
+      members,
+      head: 3,
+      reload: async () => {},
+      flush: async () => {},
+    }
+    requestComment() // the command opens the panel and asks before Threads mounts
+    let view = render(<Threads {...props} anchors={adapter()} />)
+    expect(view.querySelector('.review-quote')?.textContent).toBe('Hello')
+    expect(view.querySelector('textarea')).not.toBeNull()
+    act(() => root?.unmount())
+    view = render(<Threads {...props} anchors={adapter()} />)
+    expect(view.querySelector('textarea')).toBeNull() // the request was consumed once
+    act(() => requestComment())
+    expect(view.querySelector('.review-quote')?.textContent).toBe('Hello')
+    act(() => root?.unmount())
+    requestComment() // view-only people never get a composer
+    view = render(
+      <Threads
+        {...props}
+        caps={{ view: true, comment: false, edit: false } as Capabilities}
+        anchors={adapter()}
+      />,
+    )
+    expect(view.querySelector('textarea')).toBeNull()
   })
 
   test('view-only people see threads without write controls', () => {
