@@ -1,1 +1,844 @@
-/* sheets styles. Scoped under .editor-root. */
+/* Sheets styles. Scoped under the sheet editor root. Neutral grid, subdued gridlines, one accent for the
+   active selection and a separate focus ring. Panels, charts and print output live in panels.css. */
+@import './panels.css';
+
+.editor-root[data-kind='sheet'] {
+  --sg-cell-bg: var(--bg);
+  --sg-grid: color-mix(in srgb, var(--line) 78%, transparent);
+  --sg-head-bg: var(--panel);
+  --sg-head-text: var(--muted);
+  --sg-sel: color-mix(in srgb, var(--accent) 13%, transparent);
+  --sg-sel-line: var(--accent-line);
+  --sg-active: var(--accent);
+  --sg-focus: var(--info);
+}
+
+.editor-root[data-kind='sheet'] .sheet-workbook {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: min(640px, 72vh);
+  min-width: 0;
+  position: relative;
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* ───────────── Formula bar ───────────── */
+.editor-root[data-kind='sheet'] .sg-formula {
+  display: grid;
+  grid-template-columns: minmax(84px, 140px) auto 1fr;
+  align-items: start;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.editor-root[data-kind='sheet'] .sg-namebox {
+  position: relative;
+}
+.editor-root[data-kind='sheet'] .sg-namebox input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  color: var(--text);
+  font: 500 12px var(--mono);
+}
+.editor-root[data-kind='sheet'] .sg-namebox input[aria-invalid='true'] {
+  border-color: var(--danger-line);
+}
+.editor-root[data-kind='sheet'] .sg-namebox-error {
+  position: absolute;
+  z-index: 30;
+  top: 32px;
+  left: 0;
+  width: 280px;
+  padding: 6px 8px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--danger);
+  font-size: 12px;
+  box-shadow: var(--shadow);
+}
+.editor-root[data-kind='sheet'] .sg-fx {
+  align-self: center;
+  color: var(--faint);
+  font-style: italic;
+  user-select: none;
+}
+.editor-root[data-kind='sheet'] .sg-formula-input {
+  position: relative;
+  min-width: 0;
+}
+.editor-root[data-kind='sheet'] .sg-formula-input textarea {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  color: var(--text);
+  font: 13px/1.35 var(--mono);
+  resize: none;
+  white-space: pre-wrap;
+}
+.editor-root[data-kind='sheet'] .sg-formula-input textarea:focus-visible,
+.editor-root[data-kind='sheet'] .sg-namebox input:focus-visible {
+  outline: 2px solid var(--sg-focus);
+  outline-offset: -1px;
+}
+.editor-root[data-kind='sheet'] .sg-formula-info {
+  grid-column: 3;
+  font-size: 12px;
+  color: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sg-formula-info.error {
+  color: var(--danger);
+}
+
+/* ───────────── Grid ───────────── */
+.editor-root[data-kind='sheet'] .sheet-grid-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.editor-root[data-kind='sheet'] .sheet-grid-area:focus-within {
+  box-shadow: inset 0 0 0 1px var(--sg-focus);
+}
+.editor-root[data-kind='sheet'] .sg-scroller {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--sg-cell-bg);
+  outline: none;
+  user-select: none;
+  touch-action: pan-x pan-y;
+}
+.editor-root[data-kind='sheet'] .sg-scroller[data-edge='col'] {
+  cursor: col-resize;
+}
+.editor-root[data-kind='sheet'] .sg-scroller[data-edge='row'] {
+  cursor: row-resize;
+}
+.editor-root[data-kind='sheet'] .sg-canvas {
+  position: relative;
+}
+.editor-root[data-kind='sheet'] .sg-viewport {
+  position: sticky;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  contain: strict;
+}
+.editor-root[data-kind='sheet'] .sg-pane,
+.editor-root[data-kind='sheet'] .sg-head-pane {
+  position: absolute;
+  overflow: hidden;
+}
+.editor-root[data-kind='sheet'] .sg-pane-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+}
+.editor-root[data-kind='sheet'] .sg-pane-top,
+.editor-root[data-kind='sheet'] .sg-pane-left,
+.editor-root[data-kind='sheet'] .sg-pane-corner {
+  z-index: 2;
+  background: var(--sg-cell-bg);
+}
+.editor-root[data-kind='sheet'] .sg-freeze-line {
+  position: absolute;
+  z-index: 6;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+.editor-root[data-kind='sheet'] .sg-freeze-line.h {
+  height: 2px;
+}
+.editor-root[data-kind='sheet'] .sg-freeze-line.v {
+  width: 2px;
+}
+.editor-root[data-kind='sheet'] .sg-row {
+  position: absolute;
+  left: 0;
+  width: 0;
+}
+.editor-root[data-kind='sheet'] .sg-cell {
+  position: absolute;
+  top: 0;
+  box-sizing: border-box;
+  display: flex;
+  padding: 0 4px;
+  border-right: 1px solid var(--sg-grid);
+  border-bottom: 1px solid var(--sg-grid);
+  font-size: calc(13px * var(--sg-zoom, 1));
+  line-height: 1.3;
+  color: var(--text);
+  white-space: pre;
+  overflow: visible;
+}
+.editor-root[data-kind='sheet'] .sheet-workbook[data-gridlines='off'] .sg-cell {
+  border-color: transparent;
+}
+.editor-root[data-kind='sheet'] .sg-cell.clip,
+.editor-root[data-kind='sheet'] .sg-cell.merged {
+  overflow: hidden;
+}
+.editor-root[data-kind='sheet'] .sg-cell.merged {
+  z-index: 1;
+  background: var(--sg-cell-bg);
+}
+.editor-root[data-kind='sheet'] .sg-cell[data-valign='bottom'] {
+  align-items: flex-end;
+  padding-bottom: 2px;
+}
+.editor-root[data-kind='sheet'] .sg-cell[data-valign='middle'] {
+  align-items: center;
+}
+.editor-root[data-kind='sheet'] .sg-cell[data-valign='top'] {
+  align-items: flex-start;
+  padding-top: 2px;
+}
+.editor-root[data-kind='sheet'] .sg-cell[data-align='right'] {
+  justify-content: flex-end;
+}
+.editor-root[data-kind='sheet'] .sg-cell[data-align='center'] {
+  justify-content: center;
+}
+.editor-root[data-kind='sheet'] .sg-text {
+  min-width: 0;
+  pointer-events: none;
+}
+.editor-root[data-kind='sheet'] .sg-cell.clip .sg-text,
+.editor-root[data-kind='sheet'] .sg-cell[data-align='right'] .sg-text {
+  overflow: hidden;
+  text-overflow: clip;
+}
+.editor-root[data-kind='sheet'] .sg-cell.wrap {
+  white-space: pre-wrap;
+  overflow: hidden;
+  word-break: break-word;
+}
+.editor-root[data-kind='sheet'] .sg-cell.error .sg-text {
+  color: var(--danger);
+}
+.editor-root[data-kind='sheet'] .sg-cell.has-note::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-style: solid;
+  border-width: 0 6px 6px 0;
+  border-color: transparent var(--warning) transparent transparent;
+}
+.editor-root[data-kind='sheet'] .sg-borders {
+  position: absolute;
+  inset: -1px 0 0 -1px;
+  pointer-events: none;
+}
+.editor-root[data-kind='sheet'] .sg-check {
+  align-self: center;
+  margin: 0 auto;
+  width: calc(14px * var(--sg-zoom, 1));
+  height: calc(14px * var(--sg-zoom, 1));
+  border: 1.5px solid var(--muted);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-check.on {
+  border-color: var(--accent);
+  background: var(--accent)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3 3 7-7' fill='none' stroke='white' stroke-width='2.2'/%3E%3C/svg%3E")
+    center / 100% no-repeat;
+}
+.editor-root[data-kind='sheet'] .sg-list-button,
+.editor-root[data-kind='sheet'] .sg-filter-button {
+  position: absolute;
+  right: 1px;
+  top: 50%;
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--muted);
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-list-button svg,
+.editor-root[data-kind='sheet'] .sg-filter-button svg {
+  width: 12px;
+  height: 12px;
+}
+.editor-root[data-kind='sheet'] .sg-filter-button.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.editor-root[data-kind='sheet'] .sg-addrows {
+  position: absolute;
+}
+.editor-root[data-kind='sheet'] .sg-addrows button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Headers */
+.editor-root[data-kind='sheet'] .sg-colheads,
+.editor-root[data-kind='sheet'] .sg-rowheads {
+  position: absolute;
+  z-index: 8;
+  background: var(--sg-head-bg);
+}
+.editor-root[data-kind='sheet'] .sg-colheads {
+  top: 0;
+  border-bottom: 1px solid var(--line);
+}
+.editor-root[data-kind='sheet'] .sg-rowheads {
+  left: 0;
+  border-right: 1px solid var(--line);
+}
+.editor-root[data-kind='sheet'] .sg-head-pane {
+  height: 100%;
+}
+.editor-root[data-kind='sheet'] .sg-colhead,
+.editor-root[data-kind='sheet'] .sg-rowhead {
+  position: absolute;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  color: var(--sg-head-text);
+  font: 500 calc(11px * var(--sg-zoom, 1)) / 1 var(--mono);
+  cursor: default;
+}
+.editor-root[data-kind='sheet'] .sg-colhead {
+  top: 0;
+  border-right: 1px solid var(--sg-grid);
+}
+.editor-root[data-kind='sheet'] .sg-rowhead {
+  left: 0;
+  border-bottom: 1px solid var(--sg-grid);
+}
+.editor-root[data-kind='sheet'] .sg-colhead.sel,
+.editor-root[data-kind='sheet'] .sg-rowhead.sel {
+  background: var(--hover);
+  color: var(--text);
+}
+.editor-root[data-kind='sheet'] .sg-colhead.full,
+.editor-root[data-kind='sheet'] .sg-rowhead.full {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.editor-root[data-kind='sheet'] .sg-rowhead.grouped {
+  box-shadow: inset calc(2px * var(--sg-level, 1)) 0 0 var(--line-strong);
+}
+.editor-root[data-kind='sheet'] .sg-corner {
+  position: absolute;
+  z-index: 9;
+  top: 0;
+  left: 0;
+  background: var(--sg-head-bg);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-group-toggle {
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-group-toggle svg {
+  width: 10px;
+  height: 10px;
+}
+.editor-root[data-kind='sheet'] .sg-unhide {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: var(--accent-line);
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-unhide.col {
+  left: -3px;
+  top: 4px;
+  bottom: 4px;
+  width: 6px;
+  border-radius: 3px;
+}
+.editor-root[data-kind='sheet'] .sg-unhide.row {
+  top: -3px;
+  left: 4px;
+  right: 4px;
+  height: 6px;
+  border-radius: 3px;
+}
+.editor-root[data-kind='sheet'] .sg-resize-guide {
+  position: absolute;
+  z-index: 20;
+  background: var(--sg-active);
+  pointer-events: none;
+}
+.editor-root[data-kind='sheet'] .sg-resize-guide.col {
+  width: 2px;
+}
+.editor-root[data-kind='sheet'] .sg-resize-guide.row {
+  height: 2px;
+}
+
+/* Selection overlay */
+.editor-root[data-kind='sheet'] .sg-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.editor-root[data-kind='sheet'] .sg-mark {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.editor-root[data-kind='sheet'] .sg-mark-range {
+  background: var(--sg-sel);
+  border: 1px solid var(--sg-sel-line);
+}
+.editor-root[data-kind='sheet'] .sg-mark-active {
+  border: 2px solid var(--sg-active);
+  margin: -1px 0 0 -1px;
+  padding: 0;
+}
+.editor-root[data-kind='sheet'] .sg-mark-ref {
+  border: 2px dashed;
+}
+.editor-root[data-kind='sheet'] .sg-mark-copy {
+  border: 2px dashed var(--sg-active);
+  animation: sg-ants 900ms linear infinite;
+}
+.editor-root[data-kind='sheet'] .sg-mark-copy.cut {
+  border-style: dotted;
+}
+.editor-root[data-kind='sheet'] .sg-mark-find {
+  border: 2px solid var(--warning);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+}
+.editor-root[data-kind='sheet'] .sg-mark-fill {
+  border: 1px dashed var(--text-2);
+}
+.editor-root[data-kind='sheet'] .sg-mark-comment::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-style: solid;
+  border-width: 0 8px 8px 0;
+  border-color: transparent var(--warning) transparent transparent;
+}
+.editor-root[data-kind='sheet'] .sg-mark-comment.current {
+  outline: 2px solid var(--warning);
+  outline-offset: -2px;
+}
+.editor-root[data-kind='sheet'] .sg-mark-audit {
+  border: 2px solid var(--info);
+}
+.editor-root[data-kind='sheet'] .sg-fill-handle {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--sg-cell-bg);
+  background: var(--sg-active);
+  cursor: crosshair;
+  pointer-events: auto;
+}
+@keyframes sg-ants {
+  to {
+    border-color: color-mix(in srgb, var(--sg-active) 40%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor-root[data-kind='sheet'] .sg-mark-copy {
+    animation: none;
+  }
+}
+
+/* The single editor */
+.editor-root[data-kind='sheet'] .sg-editor {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.3;
+  caret-color: transparent;
+  white-space: pre;
+}
+.editor-root[data-kind='sheet'] .sg-editor.editing {
+  opacity: 1;
+  pointer-events: auto;
+  caret-color: var(--text);
+  white-space: pre-wrap;
+  box-shadow:
+    0 0 0 2px var(--sg-active),
+    var(--shadow-sm);
+}
+.editor-root[data-kind='sheet'] .sg-editor-popup {
+  position: absolute;
+  z-index: 12;
+}
+.editor-root[data-kind='sheet'] .sg-completions,
+.editor-root[data-kind='sheet'] .sg-arghint {
+  position: relative;
+  z-index: 12;
+  min-width: 240px;
+  max-width: 420px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  list-style: none;
+  white-space: normal;
+}
+.editor-root[data-kind='sheet'] .sg-formula-input .sg-completions,
+.editor-root[data-kind='sheet'] .sg-formula-input .sg-arghint {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+}
+.editor-root[data-kind='sheet'] .sg-completions li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-completions li span {
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.editor-root[data-kind='sheet'] .sg-completions li.active {
+  background: var(--accent-soft);
+}
+.editor-root[data-kind='sheet'] .sg-completions .sg-completions-help {
+  color: var(--faint);
+  cursor: default;
+}
+.editor-root[data-kind='sheet'] .sg-arghint {
+  padding: 6px 8px;
+}
+.editor-root[data-kind='sheet'] .sg-arghint-sig {
+  font-family: var(--mono);
+}
+.editor-root[data-kind='sheet'] .sg-arghint-sig .current {
+  color: var(--accent-text);
+  font-weight: 700;
+}
+.editor-root[data-kind='sheet'] .sg-arghint-arg {
+  margin-top: 4px;
+  color: var(--text-2);
+}
+.editor-root[data-kind='sheet'] .sg-arghint-desc {
+  margin-top: 2px;
+  color: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sg-fill-tip {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 15;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-sm);
+  font: 12px var(--mono);
+}
+
+/* ───────────── Tabs ───────────── */
+.editor-root[data-kind='sheet'] .sg-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.editor-root[data-kind='sheet'] .sg-tabs button.icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.editor-root[data-kind='sheet'] .sg-tabs button.icon svg {
+  width: 16px;
+  height: 16px;
+}
+.editor-root[data-kind='sheet'] .sg-tabs-menu {
+  position: relative;
+}
+.editor-root[data-kind='sheet'] .sg-tab-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.editor-root[data-kind='sheet'] .sg-tab-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.editor-root[data-kind='sheet'] .sg-tab {
+  height: 30px;
+  max-width: 220px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 3px solid var(--tab-color, transparent);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.editor-root[data-kind='sheet'] .sg-tab.active {
+  background: var(--sg-cell-bg);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.editor-root[data-kind='sheet'] .sg-tab:focus-visible {
+  outline: 2px solid var(--sg-focus);
+  outline-offset: -2px;
+}
+.editor-root[data-kind='sheet'] .sg-tab-more {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-tab-more svg {
+  width: 14px;
+  height: 14px;
+}
+.editor-root[data-kind='sheet'] .sg-tab-drop {
+  position: absolute;
+  left: -2px;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  background: var(--sg-active);
+}
+.editor-root[data-kind='sheet'] .sg-tab-rename {
+  position: relative;
+}
+.editor-root[data-kind='sheet'] .sg-tab-rename input {
+  width: 140px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--sg-focus);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  color: var(--text);
+}
+.editor-root[data-kind='sheet'] .sg-tab-error {
+  position: absolute;
+  bottom: 32px;
+  left: 0;
+  width: 260px;
+  padding: 6px 8px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--danger);
+  font-size: 12px;
+}
+.editor-root[data-kind='sheet'] .sg-tab-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+/* Popups and popovers */
+.editor-root[data-kind='sheet'] .sg-popup {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+}
+.editor-root[data-kind='sheet'] .sg-tabs-list {
+  position: absolute;
+  bottom: 34px;
+  left: 0;
+  max-height: 50vh;
+  overflow: auto;
+}
+.editor-root[data-kind='sheet'] .sg-popup > button,
+.editor-root[data-kind='sheet'] .sg-tab-colors > button[role='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-popup > button small {
+  margin-left: auto;
+  color: var(--faint);
+}
+.editor-root[data-kind='sheet'] .sg-popup > button:hover:not(:disabled),
+.editor-root[data-kind='sheet'] .sg-popup > button:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.editor-root[data-kind='sheet'] .sg-popup > button:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+.editor-root[data-kind='sheet'] .sg-popup > button.danger:not(:disabled) {
+  color: var(--danger);
+}
+.editor-root[data-kind='sheet'] .sg-tab-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border-block: 1px solid var(--line);
+  margin: 4px 0;
+}
+.editor-root[data-kind='sheet'] .sg-tab-colors > button[role='menuitemradio'] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sg-tab-colors > button[aria-checked='true'] {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+.editor-root[data-kind='sheet'] .sg-popover,
+.editor-root[data-kind='sheet'] .sg-context {
+  position: fixed;
+  z-index: 40;
+}
+.editor-root[data-kind='sheet'] .sg-totals {
+  display: inline-flex;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.editor-root[data-kind='sheet'] .sg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sg-field input {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  color: var(--text);
+  font-family: var(--mono);
+}
+.editor-root[data-kind='sheet'] .sg-format-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.editor-root[data-kind='sheet'] .sg-format-preview strong {
+  font-family: var(--mono);
+}
+.editor-root[data-kind='sheet'] .sg-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .editor-root[data-kind='sheet'] .sg-formula {
+    grid-template-columns: 84px auto 1fr;
+  }
+}
+@media (forced-colors: active) {
+  .editor-root[data-kind='sheet'] .sg-mark-active,
+  .editor-root[data-kind='sheet'] .sg-mark-range {
+    border-color: Highlight;
+  }
+  .editor-root[data-kind='sheet'] .sg-fill-handle {
+    background: Highlight;
+  }
+}

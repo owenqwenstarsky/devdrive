@@ -1,0 +1,504 @@
+/* Sheet panels, popovers, charts and print output. Scoped under the sheet editor root, except the
+   print container, which is appended to <body> while printing. */
+
+.editor-root[data-kind='sheet'] .sp {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  color: var(--text);
+  font-size: 13px;
+}
+.editor-root[data-kind='sheet'] .sp-h {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.editor-root[data-kind='sheet'] .sp-h4 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: none;
+}
+.editor-root[data-kind='sheet'] .sp-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.editor-root[data-kind='sheet'] .sp-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.editor-root[data-kind='sheet'] .sp-wrap {
+  flex-wrap: wrap;
+}
+.editor-root[data-kind='sheet'] .sp-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.editor-root[data-kind='sheet'] .sp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.editor-root[data-kind='sheet'] .sp-field > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.editor-root[data-kind='sheet']
+  :is(.sp, .sp-popover-body)
+  :is(input:not([type='checkbox'], [type='radio'], [type='color'], [type='file']), select, textarea) {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  color: var(--text);
+  font: inherit;
+}
+.editor-root[data-kind='sheet'] :is(.sp, .sp-popover-body) textarea {
+  resize: vertical;
+}
+.editor-root[data-kind='sheet']
+  :is(.sp, .sp-popover-body, .sp-chart, .sp-chips, .sp-dropdown)
+  :focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+.editor-root[data-kind='sheet'] .sp-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sp-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.editor-root[data-kind='sheet'] .sp-fieldset > legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.editor-root[data-kind='sheet'] .sp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.editor-root[data-kind='sheet'] .sp-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.editor-root[data-kind='sheet'] .sp-btn:disabled,
+.editor-root[data-kind='sheet'] .sp-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.editor-root[data-kind='sheet'] .sp-primary {
+  border-color: var(--accent-line);
+  background: var(--accent);
+  color: #160a03;
+  font-weight: 600;
+}
+.editor-root[data-kind='sheet'] .sp-primary:hover:not(:disabled) {
+  background: var(--accent-text);
+}
+.editor-root[data-kind='sheet'] .sp-danger {
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+.editor-root[data-kind='sheet'] .sp-link {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sp-link:hover:not(:disabled) {
+  color: var(--accent-text);
+}
+.editor-root[data-kind='sheet'] .sp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.editor-root[data-kind='sheet'] .sp-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+}
+.editor-root[data-kind='sheet'] .sp-item:hover,
+.editor-root[data-kind='sheet'] .sp-item[data-active] {
+  background: var(--hover);
+}
+.editor-root[data-kind='sheet'] .sp-actions {
+  display: inline-flex;
+  gap: 4px;
+}
+.editor-root[data-kind='sheet'] .sp-muted {
+  margin: 0;
+  color: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sp-note {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sp-warn {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+}
+.editor-root[data-kind='sheet'] .sp-warn p {
+  margin: 0 0 4px;
+}
+.editor-root[data-kind='sheet'] .sp-error {
+  margin: 0;
+  color: var(--danger);
+}
+.editor-root[data-kind='sheet'] .sp-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.editor-root[data-kind='sheet'] .sp-color-row input[type='color'] {
+  width: 32px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: none;
+}
+.editor-root[data-kind='sheet'] .sp-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.editor-root[data-kind='sheet'] .sp-cf-preview {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  text-align: right;
+}
+.editor-root[data-kind='sheet'] .sp-checklist {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow: auto;
+}
+.editor-root[data-kind='sheet'] .sp-dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  margin: 0;
+}
+.editor-root[data-kind='sheet'] .sp-dl dt {
+  color: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sp-dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.editor-root[data-kind='sheet'] .sp-dl code {
+  font-family: var(--mono);
+}
+.editor-root[data-kind='sheet'] .sp-table-scroll {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.editor-root[data-kind='sheet'] .sp-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.editor-root[data-kind='sheet'] .sp-table :is(th, td) {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.editor-root[data-kind='sheet'] .sp-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 500;
+}
+.editor-root[data-kind='sheet'] .sp-type {
+  display: block;
+  color: var(--faint);
+  font-size: 10px;
+}
+.editor-root[data-kind='sheet'] .sp-sr,
+.sp-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Filter chips (slicers) and popovers */
+.editor-root[data-kind='sheet'] .sp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.editor-root[data-kind='sheet'] .sp-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+}
+.editor-root[data-kind='sheet'] .sp-chip-label,
+.editor-root[data-kind='sheet'] .sp-chip-x {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sp-chip-x {
+  padding: 0 8px 0 2px;
+  color: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sp-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 40;
+}
+.editor-root[data-kind='sheet'] .sp-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 280px;
+  max-height: 480px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 13px;
+}
+.editor-root[data-kind='sheet'] .sp-dropdown {
+  min-width: 160px;
+  max-height: 240px;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  list-style: none;
+  font-size: 13px;
+}
+.editor-root[data-kind='sheet'] .sp-dropdown li {
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.editor-root[data-kind='sheet'] .sp-dropdown li[aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+/* Charts floating on the grid */
+.editor-root[data-kind='sheet'] .sp-chart {
+  position: absolute;
+  z-index: 8;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-2);
+  cursor: move;
+  touch-action: none;
+}
+.editor-root[data-kind='sheet'] .sp-chart[data-selected] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.editor-root[data-kind='sheet'] .sp-chart:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 2px;
+}
+.editor-root[data-kind='sheet'] .sp-chart-svg {
+  display: block;
+  fill: currentColor;
+}
+.editor-root[data-kind='sheet'] .sp-chart-svg text {
+  fill: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sp-chart-svg .sp-chart-title {
+  fill: var(--text);
+}
+.editor-root[data-kind='sheet'] .sp-chart-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.editor-root[data-kind='sheet'] .sp-chart-zero {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+.editor-root[data-kind='sheet'] .sp-chart-slice {
+  stroke: var(--panel);
+  stroke-width: 1;
+}
+.editor-root[data-kind='sheet'] .sp-chart-toggle {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+}
+.editor-root[data-kind='sheet'] .sp-chart:is(:hover, :focus-within, [data-selected]) .sp-chart-toggle {
+  opacity: 1;
+}
+.editor-root[data-kind='sheet'] .sp-chart-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 12px;
+  height: 12px;
+  border-top-left-radius: 3px;
+  background: var(--accent);
+  cursor: nwse-resize;
+}
+.editor-root[data-kind='sheet'] .sp-chart-scroll {
+  height: 100%;
+  overflow: auto;
+  padding: 28px 8px 8px;
+  cursor: default;
+}
+.editor-root[data-kind='sheet'] .sp-chart-table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.editor-root[data-kind='sheet'] .sp-chart-table caption {
+  text-align: left;
+  color: var(--muted);
+}
+.editor-root[data-kind='sheet'] .sp-chart-table :is(th, td) {
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+.editor-root[data-kind='sheet'] .sp-chart-table th[scope='row'] {
+  text-align: left;
+}
+.editor-root[data-kind='sheet'] .sp-chart-error {
+  margin: 0;
+  padding: 12px;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .editor-root[data-kind='sheet'] .sp-chart-toggle {
+    transition: opacity 120ms ease;
+  }
+}
+
+/* Print output: hidden on screen, the only thing printed while present. */
+.sheet-print {
+  display: none;
+}
+@media print {
+  body > *:not(.sheet-print) {
+    display: none !important;
+  }
+  .sheet-print {
+    display: block;
+    color: #000;
+    background: #fff;
+    font:
+      10pt system-ui,
+      sans-serif;
+  }
+  .sheet-print-page {
+    break-after: page;
+  }
+  .sheet-print-page:last-child {
+    break-after: auto;
+  }
+  .sheet-print table {
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  .sheet-print :is(th, td) {
+    padding: 1px 4px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-align: left;
+    font-weight: 400;
+  }
+  .sheet-print thead th {
+    font-weight: 600;
+  }
+  .sheet-print .sheet-print-grid :is(th, td) {
+    border: 0.5pt solid #bbb;
+  }
+}
