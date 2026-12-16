@@ -193,7 +193,9 @@ export async function command(me: User, body: unknown) {
         revisions,
         head: x.head,
         body: content?.body,
-        draft: await tx.draft.findUnique({ where: { item_user: { item, user } } }),
+        draft: await tx.draft.findUnique({
+          where: { item_user_session: { item, user, session: 'legacy' } },
+        }),
         comments: await tx.comment.findMany({ where: { item }, orderBy: { created: 'asc' } }),
         grants:
           x.owner === user
@@ -288,7 +290,7 @@ export async function command(me: User, body: unknown) {
         check(content.version === 1 && content.kind === x.kind, 'Invalid document', 400)
         if (op === 'draft')
           return tx.draft.upsert({
-            where: { item_user: { item, user } },
+            where: { item_user_session: { item, user, session: 'legacy' } },
             create: { item, user, base: b.base, body: value },
             update: { base: b.base, body: value },
           })

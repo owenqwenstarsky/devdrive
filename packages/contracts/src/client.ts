@@ -11,6 +11,10 @@ export type Item = {
   trashed: string | null
   star: boolean
   tags: string[]
+  /** Comment capability (view + comment and suggest). Implied by level >= 2. */
+  comment?: boolean
+  /** Live (simultaneous) editing is on for this native file. */
+  live?: boolean
 }
 export type State = {
   me: { handle: string; email: string; id: string; admin: boolean }
@@ -20,14 +24,119 @@ export type State = {
   cursor: number
   next: string | null
 }
+/** What the current person may do with an item. Server-computed; the client mirrors it. */
+export type Capabilities = {
+  level: number
+  view: boolean
+  /** Post comments and replies. */
+  comment: boolean
+  /** Propose changes (suggestions) for an editor to accept. */
+  suggest: boolean
+  edit: boolean
+  /** Accept or reject suggestions. */
+  accept: boolean
+  share: boolean
+  owner: boolean
+  copy: boolean
+  download: boolean
+  present: boolean
+}
+/** Stable position in a Docs tab: block ID plus character offset within that block's text. */
+export type RelPos = { block: string; offset: number }
+/** Versioned review anchor. Quote context lets a moved anchor be re-found without stealing duplicates. */
+export type CommentTarget =
+  | {
+      v: 1
+      kind: 'doc'
+      tab: string
+      from: RelPos
+      to: RelPos
+      quote: string
+      prefix: string
+      suffix: string
+    }
+  | { v: 1; kind: 'sheet'; tab: string; range: { r0: string; c0: string; r1: string; c1: string } }
+  | { v: 1; kind: 'slides'; slide: string; object?: string; quote?: string }
+export type CommentInfo = {
+  id: string
+  author: string
+  authorId?: string | null
+  text: string
+  /** Legacy quote text, 'Document', or a Git discussion key. */
+  anchor: string
+  created: string
+  updated?: string | null
+  thread?: string | null
+  resolved?: string | null
+  resolvedBy?: string | null
+  assignee?: string | null
+  mentions: string[]
+  target?: CommentTarget | null
+  base?: number | null
+  deleted?: string | null
+}
+export type DraftInfo = {
+  session: string
+  base: number
+  body: string
+  sequence: number
+  format: number
+  device: string
+  created: string
+  updated: string
+}
+export type RevisionInfo = {
+  number: number
+  created: string
+  size: number
+  digest?: string | null
+  /** Author handle. */
+  author?: string
+  label?: string | null
+  format?: number | null
+}
+/** Native format negotiation for this item's kind. */
+export type FormatInfo = {
+  /** Format version of the head revision (1 for legacy rows, 0 when empty). */
+  head: number
+  /** Version new writes must use for this kind. */
+  write: number
+  /** Versions this server accepts. */
+  read: number[]
+  /** Whether live sessions may start for this kind. */
+  collab: boolean
+}
+export type Member = { id: string; handle: string; email?: string; level: number; comment: boolean }
 export type Detail = {
   body?: string
   head: number
+  /** Most recent draft for this person (legacy field kept for older callers). */
   draft?: { body: string; base: number }
-  comments: { author: string; text: string; anchor: string }[]
-  grants: { email: string; edit: boolean }[]
-  revisions: { number: number; created: string; size: number; digest?: string }[]
+  /** Every draft this person has for the item, one per editor session. */
+  drafts?: DraftInfo[]
+  comments: CommentInfo[]
+  grants: { email: string; edit: boolean; comment?: boolean }[]
+  revisions: RevisionInfo[]
+  format?: FormatInfo
+  caps?: Capabilities
+  live?: boolean
+  /** People with access, for mentions and assignment. */
+  members?: Member[]
 }
+/** Typed error codes returned with failures. */
+export type ErrorCode =
+  | 'stale_head'
+  | 'stale_draft'
+  | 'writer_outdated'
+  | 'too_large'
+  | 'quota'
+  | 'storage_full'
+  | 'unavailable'
+  | 'forbidden'
+  | 'invalid'
+  | 'protected'
+  | 'conflict'
+  | 'generation'
 export type Desktop = {
   connect: (url: string) => Promise<string>
   instance: () => Promise<string>
@@ -48,10 +157,15 @@ export class RequestError extends Error {
   constructor(
     message: string,
     public status: number,
+    public code?: ErrorCode,
+    public details?: Record<string, unknown>,
   ) {
     super(message)
   }
 }
+/** True for failures where retrying the same request later may succeed. */
+export const retryable = (e: unknown) =>
+  !(e instanceof RequestError) || e.status >= 500 || e.status === 408 || e.status === 429
 export async function request<T>(path: string, b?: object, method = b ? 'POST' : 'GET'): Promise<T> {
   const res = await fetch(api(path), {
     method,
@@ -60,7 +174,8 @@ export async function request<T>(path: string, b?: object, method = b ? 'POST' :
     cache: 'no-store',
   })
   const data = await res.json()
-  if (!res.ok) throw new RequestError(data.error || 'Request failed', res.status)
+  if (!res.ok)
+    throw new RequestError(data.error || 'Request failed', res.status, data.code, data.details)
   return data
 }
 export const action = <T = Item>(op: string, data: object = {}) => request<T>('items', { ...data, op })

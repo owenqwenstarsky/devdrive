@@ -1,0 +1,27 @@
+// ProseMirror node types that carry a stable `attrs.id`. The Docs editor declares a global `id`
+// attribute for these types and assigns fresh IDs to new or duplicated blocks.
+export const blockTypesWithId = new Set([
+  'paragraph',
+  'heading',
+  'title',
+  'subtitle',
+  'blockquote',
+  'codeBlock',
+  'bulletList',
+  'orderedList',
+  'listItem',
+  'taskList',
+  'taskItem',
+  'table',
+  'tableRow',
+  'tableCell',
+  'tableHeader',
+  'image',
+  'figure',
+  'horizontalRule',
+  'pageBreak',
+  'sectionBreak',
+  'tableOfContents',
+  'footnote',
+  'bibliography',
+])

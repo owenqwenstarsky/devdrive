@@ -23,7 +23,7 @@ export type NodeInfo = {
   parent: string | null
   owner: string
   trashed: unknown
-  grants: { user: string; edit: boolean }[]
+  grants: { user: string; edit: boolean; comment?: boolean }[]
 }
 export function chain<T extends NodeInfo>(map: Map<string, T>, id: string) {
   const list: T[] = [],
@@ -46,6 +46,44 @@ export function access(path: NodeInfo[], user: string, trash = false) {
       Math.max(level, ...x.grants.filter((g) => g.user === user).map((g) => (g.edit ? 2 : 1))),
     0,
   )
+}
+/** Whether any grant on the path gives this person the comment capability (inherited through folders). */
+export function canComment(path: NodeInfo[], user: string, trash = false) {
+  const level = access(path, user, trash)
+  if (level >= 2) return true
+  if (!level) return false
+  return path.some((x) => x.grants.some((g) => g.user === user && (g.edit || g.comment)))
+}
+export type Capabilities = {
+  level: number
+  view: boolean
+  comment: boolean
+  suggest: boolean
+  edit: boolean
+  accept: boolean
+  share: boolean
+  owner: boolean
+  copy: boolean
+  download: boolean
+  present: boolean
+}
+/** Every capability derived from the numeric level plus the separate comment grant. */
+export function capabilities(path: NodeInfo[], user: string, trash = false): Capabilities {
+  const level = access(path, user, trash)
+  const comment = canComment(path, user, trash)
+  return {
+    level,
+    view: level >= 1,
+    comment,
+    suggest: comment,
+    edit: level >= 2,
+    accept: level >= 2,
+    share: level >= 3,
+    owner: level >= 3,
+    copy: level >= 1,
+    download: level >= 1,
+    present: level >= 1,
+  }
 }
 export function reserve(used: bigint, extra: bigint, quota: bigint) {
   check(extra >= 0 && (!quota || used + extra <= quota), 'Quota exceeded', 409)

@@ -1,5 +1,5 @@
 import type { Tx } from '../../database/src/client'
-import { check, access, chain } from './policy'
+import { check, access, chain, capabilities } from './policy'
 export async function path(tx: Tx, id: string) {
   const list = [],
     seen = new Set<string>()
@@ -18,6 +18,13 @@ export async function need(tx: Tx, user: string, id: string, level = 1, trash = 
   const rows = await path(tx, id)
   check(access(rows, user, trash) >= level, 'Item unavailable', 404)
   return rows[0]
+}
+/** Load an item and the caller's capabilities; 404 when the caller cannot view it. */
+export async function capable(tx: Tx, user: string, id: string, trash = false) {
+  const rows = await path(tx, id)
+  const caps = capabilities(rows, user, trash)
+  check(caps.view, 'Item unavailable', 404)
+  return { item: rows[0], caps, path: rows }
 }
 export async function visible(tx: Tx, user: string) {
   const rows = await tx.item.findMany({
