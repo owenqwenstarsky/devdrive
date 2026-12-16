@@ -1,0 +1,7 @@
+/* Editor styles, imported once by apps/web/app/layout.tsx and apps/desktop/src/renderer.tsx. */
+@import './shell/editor.css';
+@import './docs/docs.css';
+@import './sheets/sheets.css';
+@import './slides/slides.css';
+@import './review/review.css';
+@import './interop/interop.css';
