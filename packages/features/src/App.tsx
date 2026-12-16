@@ -3,9 +3,11 @@ import { useEffect, useRef, useState } from 'react'
 import { FileQuestion, Link2, LoaderCircle, RotateCcw, UserPlus } from 'lucide-react'
 import {
   action,
+  browse,
   request,
   RequestError,
   snapshot,
+  type Listing,
   type State,
   type Item,
 } from '../../contracts/src/client'
@@ -23,6 +25,12 @@ export type Props = {
   run: (fn: () => Promise<unknown>) => Promise<void>
   parts: string[]
   share: (x: Item) => void
+  /** Current mounted folder page, when a mounted folder is open. */
+  listing?: Omit<Listing, 'items'>
+  /** Loads the next page of the open mounted folder. */
+  more?: () => Promise<void>
+  /** Loads a mounted folder's entries into the inventory without opening it. */
+  explore?: (id: string) => Promise<void>
 }
 export type Open = Props & { x: Item }
 function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }) {
@@ -170,7 +178,15 @@ export default function App() {
     [shared, share] = useState<Item>(),
     [members, membersSet] = useState<{ email: string; edit: boolean }[]>([])
   const [publicURL, setPublic] = useState('')
-  const seq = useRef(0)
+  // Mounted folder entries are fetched per folder rather than in the inventory snapshot.
+  const [extra, setExtra] = useState<Map<string, Item>>(new Map()),
+    [listing, setListing] = useState<Omit<Listing, 'items'>>(),
+    [pending, setPending] = useState('')
+  const seq = useRef(0),
+    extraRef = useRef(extra),
+    stateRef = useRef(s)
+  extraRef.current = extra
+  stateRef.current = s
   const parts = url.split('/').filter(Boolean),
     [view = 'files', id] = parts
   function go(to: string) {
@@ -178,6 +194,35 @@ export default function App() {
     path(to)
     share(undefined)
     window.scrollTo(0, 0)
+  }
+  /** True when an id should be read through the mounted folder listing. */
+  function mountedTarget(target: string | undefined, items = stateRef.current?.items || []) {
+    if (!target) return false
+    const known = extraRef.current.get(target) || items.find((t) => t.id === target)
+    return known ? !!known.mount : true
+  }
+  async function merge(data: Listing, replace: boolean) {
+    setExtra((cur) => {
+      const next = new Map(cur)
+      if (replace) for (const [k, v] of next) if (v.parent === data.folder) next.delete(k)
+      for (const x of data.items) next.set(x.id, x)
+      return next
+    })
+  }
+  async function load(target: string, more = false) {
+    const loaded = [...extraRef.current.values()].filter((x) => x.parent === target).length
+    try {
+      const data = await browse(
+        target,
+        more ? listing?.next || '' : '',
+        more ? undefined : Math.max(500, loaded),
+      )
+      await merge(data, !more)
+      setListing({ folder: data.folder, next: data.next, total: data.total, mount: data.mount })
+    } catch (e) {
+      // Unknown or inaccessible ids fall through to the unavailable state.
+      if (!(e instanceof RequestError && [400, 403, 404].includes(e.status))) throw e
+    }
   }
   async function refresh() {
     const n = ++seq.current
@@ -189,8 +234,11 @@ export default function App() {
       const data = await snapshot()
       if (n === seq.current) {
         set(data)
+        stateRef.current = data
         path(location.pathname)
         show(location.pathname === '/consent' ? 'consent' : '')
+        const target = location.pathname.split('/').filter(Boolean)[1]
+        if (location.pathname !== '/consent' && mountedTarget(target, data.items)) await load(target)
       }
     } catch (e) {
       if (e instanceof RequestError && e.status === 401) {
@@ -218,6 +266,29 @@ export default function App() {
     window.addEventListener('popstate', pop)
     return () => window.removeEventListener('popstate', pop)
   }, [])
+  useEffect(() => {
+    if (!s || !id || !mountedTarget(id)) return
+    let live = true
+    setPending(id)
+    void run(() => load(id)).finally(() => live && setPending(''))
+    return () => {
+      live = false
+    }
+  }, [url, !!s])
+  // External changes appear while browsing: poll the change cursor, and re-read an open
+  // mounted folder from disk, which also covers hosts where filesystem watching is unavailable.
+  useEffect(() => {
+    if (!s || mode) return
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return
+      void (async () => {
+        const { cursor } = await request<{ cursor: number }>('changes?cursor')
+        if (cursor !== stateRef.current?.cursor) await refresh()
+        else if (id && mountedTarget(id)) await load(id)
+      })().catch(() => {})
+    }, 15000)
+    return () => clearInterval(timer)
+  }, [url, !!s, mode])
   async function grants(x: Item) {
     setPublic('')
     membersSet((await action<{ grants: typeof members }>('detail', { id: x.id })).grants)
@@ -247,15 +318,35 @@ export default function App() {
         )}
       </main>
     )
-  const props: Props = { s, go, refresh, run, parts, share: (x) => run(() => grants(x)) }
-  const x = s.items.find((t) => t.id === id && !t.trashed)
+  const items = [...s.items.filter((t) => !extra.has(t.id)), ...extra.values()]
+  const merged: State = { ...s, items }
+  const open = items.find((t) => t.id === id),
+    folder = open?.kind === 'folder' ? open.id : open?.parent
+  const props: Props = {
+    s: merged,
+    go,
+    refresh,
+    run,
+    parts,
+    share: (x) => run(() => grants(x)),
+    listing: listing?.folder === folder ? listing : undefined,
+    more: () => (id ? load(id, true) : Promise.resolve()),
+    explore: async (folder) => {
+      try {
+        await merge(await browse(folder), true)
+      } catch (e) {
+        if (!(e instanceof RequestError && e.status === 404)) throw e
+      }
+    },
+  }
+  const x = open && !open.trashed ? open : undefined
   return (
     <Shell
       view={view}
       go={go}
       s={s}
       tree={() => {
-        if (!['files', 'shared', 'recent', 'starred', 'trash'].includes(view)) go('/files')
+        if (!['files', 'shared', 'recent', 'starred', 'mounts', 'trash'].includes(view)) go('/files')
         toggle(!tree)
       }}
       logout={() =>
@@ -276,6 +367,12 @@ export default function App() {
     >
       {['admin', 'settings'].includes(view) ? (
         <Settings {...props} key={url} />
+      ) : id && !x && pending === id ? (
+        <main className="center">
+          <p className="row" role="status">
+            <LoaderCircle className="spin" size={16} /> Loading folder…
+          </p>
+        </main>
       ) : id && !x ? (
         <main>
           <Empty icon={FileQuestion} title="This item isn’t available">

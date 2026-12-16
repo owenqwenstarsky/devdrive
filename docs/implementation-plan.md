@@ -87,6 +87,12 @@ Use strict TypeScript and pnpm workspaces with Turborepo. Keep the Next.js App R
 
 **Acceptance** — In-memory checks cover configuration validation, retention boundaries, backup manifests and role restrictions. A release still requires approved fresh-install, upgrade, backup and isolated restore exercises.
 
+### 8. Mounted folders
+
+Administrators expose host directories configured as named MOUNT_ROOTS to all administrators and selected users. Files stay on the host. A storage dispatcher routes managed and mounted items behind the same item API and access checks. Mounted metadata is indexed per folder, never copied into blob storage. Release 1 (storage and permissions, management, Drive integration, updates and recovery) is implemented and documented in [mounted-folders.md](self-hosting/mounted-folders.md). Release 2 adds search, sharing and cross-storage transfers. Release 3 adds editing and revisions. Release 4 adds desktop sync and Git. Each release awaits separate approval.
+
+**Acceptance** — In-memory database and filesystem doubles cover roles, revocation, read-only enforcement, traversal and link escapes, reserved paths, overlapping roots, replacement files, conflicts, failed trash moves, restore, retention, disconnection, unexpected filesystems, reconnection without mass deletion, pagination and bounded background work. Host filesystem, watcher and container behavior remain a separate gate.
+
 ## Data model and invariants
 
 | Prisma entities | Ownership and integrity |
@@ -98,6 +104,7 @@ Use strict TypeScript and pnpm workspaces with Turborepo. Keep the Next.js App R
 | QueueEntry, MergeAttempt, Comment | Unique number per repository, priority per target, reviewed commit IDs, recoverable completion and anchored discussion |
 | EditorDocument, Snapshot, EditorUpdate | Schema version, revision references, durable drafts and compactable collaboration updates |
 | Change, Job, AuditEvent | Ordered change cursors, replay-safe jobs, redacted administrative history |
+| Mount, MountGrant, MountedEntry, MountTrashEntry, MountScan, MountOperation | Named root plus relative path, unique location, per-user role, filesystem identity per item, recoverable trash with expiry, scan progress and durable operation state |
 
 Use explicit SQL migrations where Prisma cannot express a needed constraint. Handle root-level uniqueness, soft deletion and concurrent moves deliberately. Search and change feeds must account for permission changes, including removal of previously visible items.
 

@@ -1,6 +1,14 @@
 import type { Item } from '../../../contracts/src/client'
-export const views = ['All files', 'Repositories', 'Recent', 'Starred', 'Shared', 'Trash']
-export const routes = ['files', 'repositories', 'recent', 'starred', 'shared', 'trash']
+export const views = [
+  'All files',
+  'Repositories',
+  'Recent',
+  'Starred',
+  'Shared',
+  'Mounted folders',
+  'Trash',
+]
+export const routes = ['files', 'repositories', 'recent', 'starred', 'shared', 'mounts', 'trash']
 export const link = (x: Item) =>
   '/' +
   ({ repo: 'repositories', folder: 'files', doc: 'docs', sheet: 'sheets', slides: 'slides' }[x.kind] ||
@@ -39,8 +47,10 @@ export function filter(
               : view === 'starred'
                 ? x.star
                 : view === 'shared'
-                  ? x.owner !== user
-                  : true)),
+                  ? x.owner !== user && !x.mount
+                  : view === 'mounts'
+                    ? !!x.mount && !x.parent
+                    : true)),
     )
     .sort((a, b) =>
       sort === 'Name'
@@ -52,4 +62,25 @@ export function filter(
 }
 export function select(current: string[], id: string, multi: boolean) {
   return !multi ? [id] : current.includes(id) ? current.filter((x) => x !== id) : [...current, id]
+}
+/** Folders a mounted item can move to: loaded folders of the same mount, excluding itself. */
+export function destinations(items: Item[], moving: Item[]) {
+  const mount = moving[0]?.mount
+  if (!mount || moving.some((x) => x.mount !== mount)) return []
+  return items.filter(
+    (f) =>
+      f.kind === 'folder' &&
+      f.mount === mount &&
+      !f.trashed &&
+      !moving.some((x) => trail(items, f.id).some((t) => t.id === x.id)),
+  )
+}
+/** Names in a folder that collide with an upload, compared case-insensitively. */
+export function collisions(items: Item[], folder: string, names: string[]) {
+  const taken = new Set(
+    items
+      .filter((x) => x.parent === folder && !x.trashed)
+      .map((x) => x.name.normalize('NFC').toLowerCase()),
+  )
+  return names.filter((n) => taken.has(n.normalize('NFC').toLowerCase()))
 }

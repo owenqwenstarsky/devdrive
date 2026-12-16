@@ -129,9 +129,11 @@ export async function transfer(user: string, id: string, verb: string, start: nu
   await unlink(temp).catch(() => {})
   return result
 }
-export function entries(key: string) {
+export const entries = (key: string) => archive(file(key))
+/** Lists archive entry names with path and size limits. Shared by managed and mounted files. */
+export function archive(path: string) {
   return new Promise<string[]>((resolve, reject) =>
-    zip(file(key), { lazyEntries: true, autoClose: true }, (err, z) => {
+    zip(path, { lazyEntries: true, autoClose: true }, (err, z) => {
       if (err || !z) return reject(new Fault('Invalid archive'))
       const rows: string[] = []
       z.on('error', () => reject(new Fault('Invalid archive')))
@@ -157,26 +159,36 @@ export async function download(user: string, id: string, r: Request) {
   })
   check(v?.key, 'Revision missing', 404)
   if (p.has('archive')) return Response.json(await entries(v.key))
-  const size = Number(v.size),
-    range = r.headers.get('range'),
+  const key = v.key
+  return respond(x.name, Number(v.size), r, (start, end) => createReadStream(file(key), { start, end }))
+}
+const types: Record<string, string> = {
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+}
+/** Streams file content with sandboxing headers and single-range support. */
+export function respond(
+  name: string,
+  size: number,
+  r: Request,
+  open: (start: number, end: number) => Readable,
+) {
+  const p = new URL(r.url).searchParams
+  const range = r.headers.get('range'),
     m = range?.match(/^bytes=(\d*)-(\d*)$/)
   const start = m ? (m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]))) : 0,
     end = m?.[1] && m[2] ? Math.min(size - 1, Number(m[2])) : size - 1
   if (range && (!m || start > end))
     return new Response(null, { status: 416, headers: { 'content-range': 'bytes */' + size } })
-  const types: Record<string, string> = {
-    mp4: 'video/mp4',
-    webm: 'video/webm',
-    mp3: 'audio/mpeg',
-    wav: 'audio/wav',
-    png: 'image/png',
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    gif: 'image/gif',
-    webp: 'image/webp',
-    pdf: 'application/pdf',
-  }
-  const type = types[x.name.split('.').pop()!.toLowerCase()]
+  const type = types[name.split('.').pop()!.toLowerCase()]
   const headers = new Headers({
     'content-type': type || 'application/octet-stream',
     'x-content-type-options': 'nosniff',
@@ -187,11 +199,11 @@ export async function download(user: string, id: string, r: Request) {
     'content-disposition':
       (type && !p.has('save') ? 'inline' : 'attachment') +
       "; filename*=UTF-8''" +
-      encodeURIComponent(x.name),
+      encodeURIComponent(name),
   })
   if (m) headers.set('content-range', 'bytes ' + start + '-' + end + '/' + size)
-  return new Response(
-    size ? (Readable.toWeb(createReadStream(file(v.key), { start, end })) as ReadableStream) : null,
-    { headers, status: m ? 206 : 200 },
-  )
+  return new Response(size ? (Readable.toWeb(open(start, end)) as ReadableStream) : null, {
+    headers,
+    status: m ? 206 : 200,
+  })
 }

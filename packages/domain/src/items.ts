@@ -5,6 +5,7 @@ import { write, db } from '../../database/src/client'
 import { event, need, path, quota, visible } from './access'
 import { check, Fault, fresh, name, page } from './policy'
 import { hash, secret } from '../../auth/src/server'
+import { command as mountedCommand, mountsFor, targetsMount } from './mounts'
 const spec = z.object({
   op: z.string(),
   id: z.string().default(''),
@@ -19,8 +20,8 @@ const spec = z.object({
 export async function list(me: User, p: URLSearchParams) {
   return db.$transaction(
     async (tx) => {
-      const rows = await visible(tx, me.id),
-        q = p.get('q')?.toLowerCase()
+      const q = p.get('q')?.toLowerCase(),
+        rows = await visible(tx, me.id, q || '')
       const instance = await tx.instance.findFirstOrThrow(),
         usage = await quota(tx, me.id, 0n)
       const matches = q
@@ -45,6 +46,7 @@ export async function list(me: User, p: URLSearchParams) {
           250,
         ),
         me: { id, handle, admin, email },
+        mounts: await mountsFor(tx, me),
         instance,
         usage,
         cursor,
@@ -58,6 +60,8 @@ export async function command(me: User, body: unknown) {
     { op, id, value, anchor } = b,
     user = me.id,
     parent = b.parent || null
+  // Mounted targets use mount roles and the host filesystem adapter.
+  if (await targetsMount(b)) return mountedCommand(me, { ...b, parent })
   return write(async (tx) => {
     if (op === 'invite') {
       check(me.admin)

@@ -11,10 +11,85 @@ export type Item = {
   trashed: string | null
   star: boolean
   tags: string[]
+  /** Mount id for items stored in a mounted host folder; null for My Drive. */
+  mount?: string | null
+  /** When a mounted trash entry is permanently deleted; My Drive trash uses instance retention. */
+  expires?: string | null
 }
+/** A mounted folder the current user can open. Level: Viewer 1, Editor 2, Administrator 3. */
+export type MountSummary = {
+  id: string
+  item: string
+  name: string
+  writable: boolean
+  available: boolean
+  seen: string
+  level: number
+  error: string | null
+}
+/** One page of a mounted folder, read from the host filesystem. */
+export type Listing = {
+  items: Item[]
+  next: string | null
+  total: number
+  folder: string
+  mount: MountSummary
+}
+export type Conflict = 'keep' | 'replace' | 'skip'
+export type MountMember = { user: string; edit: boolean; email?: string; name?: string; handle?: string }
+export type MountRow = {
+  id: string
+  name: string
+  root: string
+  path: string
+  item: string
+  writable: boolean
+  hidden: boolean
+  watch: boolean
+  retention: number
+  disabled: boolean
+  available: boolean
+  error: string | null
+  seen: string
+  checked: string
+  scanned: string | null
+  trashBytes: number
+  members: MountMember[]
+  scan: {
+    started: string
+    finished: string | null
+    directories: number
+    entries: number
+    error: string | null
+  } | null
+  capacity: { total: number; free: number } | null
+  indexed: number
+  trashCount: number
+  failed: number
+  trashWarning: boolean
+}
+export type MountAdmin = {
+  roots: string[]
+  mounts: MountRow[]
+  filesystems: { total: number; free: number; mounts: string[] }[]
+}
+export type Root = { name: string; available: boolean; writable: boolean; total?: number; free?: number }
+export type Directory = {
+  root: string
+  path: string
+  name: string
+  writable: boolean
+  total?: number
+  free?: number
+  mount: string | null
+  blocked: string | null
+  directories: { name: string; path: string; mount: string | null; blocked: string | null }[]
+}
+export type Account = { id: string; name: string; email: string; handle: string; admin: boolean }
 export type State = {
   me: { handle: string; email: string; id: string; admin: boolean }
   items: Item[]
+  mounts?: MountSummary[]
   instance: { name: string; banner: string; quota: number; retention: number }
   usage: { max: number; used: number }
   cursor: number
@@ -65,6 +140,11 @@ export async function request<T>(path: string, b?: object, method = b ? 'POST' :
 }
 export const action = <T = Item>(op: string, data: object = {}) => request<T>('items', { ...data, op })
 export const detail = (id: string, base?: number) => action<Detail>('detail', { id, base })
+export const browse = (id: string, after = '', limit?: number) =>
+  request<Listing>(
+    'browse/' + id + '?' + new URLSearchParams({ after, ...(limit ? { limit: String(limit) } : {}) }),
+  )
+export const mountAction = <T>(op: string, data: object = {}) => request<T>('mounts', { ...data, op })
 export async function snapshot() {
   const s = await request<State>('items')
   const seen = new Set<string>()
@@ -83,6 +163,7 @@ export async function upload(
   progress: (n: number) => void,
   x?: Item,
   scope = '',
+  conflict: Conflict | '' = '',
 ) {
   const key = JSON.stringify([scope, parent, x?.id, x?.head, file.name, file.size, file.lastModified])
   let id = sessionStorage.getItem(key)
@@ -106,7 +187,7 @@ export async function upload(
       offset = (await request<{ offset: number }>(path + '?offset=' + offset, chunk, 'PATCH')).offset
       progress(offset / file.size)
     }
-    await request(path, {})
+    await request(path + (conflict ? '?conflict=' + conflict : ''), {})
     sessionStorage.removeItem(key)
   } catch (e) {
     if (e instanceof RequestError && [404, 409].includes(e.status)) {

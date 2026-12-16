@@ -161,7 +161,8 @@ export async function sync(folders?: string[], paused?: boolean) {
       await directory(root)
       let holds = 0
       const items = state.items.filter(
-        (t) => !t.trashed && !t.name.startsWith('.') && !t.name.includes('.devdrive-'),
+        // Mounted folders are not synchronized yet; they need opt-in selective sync first.
+        (t) => !t.trashed && !t.mount && !t.name.startsWith('.') && !t.name.includes('.devdrive-'),
       )
       async function walk(folder: Item, dir: string) {
         const nodes = items.filter((x) => x.parent === folder.id)

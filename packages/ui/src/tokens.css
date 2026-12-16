@@ -2919,6 +2919,159 @@ main > .tools {
    Responsive
    -------------------------------------------------------------------------- */
 
+/* --------------------------------------------------------------------------
+   Mounted folders
+   -------------------------------------------------------------------------- */
+
+.mount-tree {
+  margin-top: 18px;
+}
+.mount-tree summary {
+  cursor: pointer;
+  list-style: none;
+}
+.mount-tree summary::-webkit-details-marker {
+  display: none;
+}
+.mount-tree summary::after {
+  content: ' ▾';
+}
+.mount-tree:not([open]) summary::after {
+  content: ' ▸';
+}
+.tree-node {
+  gap: 0;
+  margin-bottom: 2px;
+}
+.tree-node button {
+  padding: 7px 8px;
+  color: var(--text-2);
+  min-width: 0;
+}
+.tree-node .toggle {
+  flex: none;
+  padding: 7px 4px;
+}
+.tree-node .toggle svg {
+  width: 14px;
+  height: 14px;
+}
+.tree-node .grow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  overflow: hidden;
+}
+.tree-node .grow span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.add-mount {
+  margin-top: 6px;
+  color: var(--muted);
+}
+.drive-heading .badge {
+  margin-left: 4px;
+}
+.meta svg.state {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.load-more {
+  display: flex;
+  margin: 20px auto 0;
+}
+.choices {
+  display: grid;
+  gap: 10px;
+}
+.choices legend {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.choices .check {
+  align-items: flex-start;
+}
+.choices .check input {
+  margin-top: 3px;
+}
+.choices .check span {
+  display: grid;
+}
+.choices .check small {
+  color: var(--muted);
+}
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  color: var(--faint);
+  font-size: 13px;
+}
+.steps li {
+  counter-increment: step;
+}
+.steps li::before {
+  content: counter(step) '. ';
+}
+.steps li[aria-current='step'] {
+  color: var(--text);
+  font-weight: 600;
+}
+.steps li.done {
+  color: var(--success);
+}
+.picker {
+  display: grid;
+  gap: 12px;
+}
+.picker-roots button {
+  gap: 8px;
+}
+.picker-roots button small {
+  color: var(--faint);
+}
+.picker-roots button[aria-pressed='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.picker-list {
+  max-height: min(42vh, 360px);
+  overflow-y: auto;
+}
+.picker-list > p {
+  color: var(--muted);
+}
+.picker-summary {
+  margin: 0;
+}
+.danger-text {
+  color: var(--danger);
+}
+.mounts > div {
+  flex-wrap: wrap;
+}
+.mounts .main small {
+  display: block;
+}
+.mounts .actions {
+  flex-basis: 100%;
+  gap: 6px;
+  padding-left: 30px;
+}
+.rows > div > progress {
+  width: clamp(80px, 20%, 180px);
+  height: 6px;
+  accent-color: var(--accent);
+}
+
 @media (max-width: 1000px) {
   .file-search {
     flex: 1 1 200px;

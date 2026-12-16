@@ -216,10 +216,12 @@ model Item {
   head      Int        @default(0)
   trashed   DateTime?
   updated   DateTime   @updatedAt
+  mount     String?
   revisions Revision[]
   grants    Grant[]
 
   @@index([owner, parent])
+  @@index([mount, parent])
 }
 
 model Grant {
@@ -340,6 +342,7 @@ model Change {
   actor   String
   action  String
   item    String?
+  mount   String?
   created DateTime @default(now())
 }
 
@@ -368,4 +371,105 @@ model Preview {
   item    String @id
   head    Int
   content String
+}
+
+// Mounted folders expose host directories. The host filesystem stays authoritative for content.
+// Item rows with a mount reference index metadata only; no content is copied into blob storage.
+model Mount {
+  id         String       @id @default(uuid())
+  root       String
+  path       String
+  name       String
+  item       String       @unique
+  writable   Boolean      @default(false)
+  hidden     Boolean      @default(false)
+  watch      Boolean      @default(true)
+  retention  Int          @default(30)
+  disabled   Boolean      @default(false)
+  device     String
+  inode      String
+  available  Boolean      @default(true)
+  error      String?
+  seen       DateTime     @default(now())
+  checked    DateTime     @default(now())
+  retries    Int          @default(0)
+  scanned    DateTime?
+  trashBytes BigInt       @default(0)
+  creator    String
+  created    DateTime     @default(now())
+  grants     MountGrant[]
+
+  @@unique([root, path])
+}
+
+model MountGrant {
+  mount  String
+  user   String
+  edit   Boolean @default(false)
+  target Mount   @relation(fields: [mount], references: [id], onDelete: Cascade)
+
+  @@id([mount, user])
+  @@index([user])
+}
+
+model MountedEntry {
+  item    String    @id
+  mount   String
+  dir     Boolean
+  device  String
+  inode   String
+  mtime   DateTime
+  size    BigInt    @default(0)
+  mode    Int       @default(0)
+  scanned DateTime?
+  missing DateTime?
+
+  @@index([mount, device, inode])
+  @@index([mount, dir, scanned])
+  @@index([mount, missing])
+}
+
+model MountTrashEntry {
+  id      String   @id
+  mount   String
+  item    String   @unique
+  parent  String?
+  path    String
+  name    String
+  kind    String
+  size    BigInt   @default(0)
+  actor   String
+  deleted DateTime @default(now())
+  expires DateTime
+
+  @@index([mount, expires])
+}
+
+model MountScan {
+  id          String    @id @default(uuid())
+  mount       String
+  started     DateTime  @default(now())
+  finished    DateTime?
+  directories Int       @default(0)
+  entries     Int       @default(0)
+  error       String?
+
+  @@index([mount, finished])
+}
+
+model MountOperation {
+  id      String   @id @default(uuid())
+  mount   String
+  kind    String
+  item    String?
+  source  String?
+  target  String?
+  actor   String
+  state   String   @default("pending")
+  error   String?
+  created DateTime @default(now())
+  updated DateTime @updatedAt
+
+  @@index([mount, state])
+  @@index([item, state])
 }

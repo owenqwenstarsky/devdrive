@@ -10,6 +10,7 @@ import {
   Presentation,
   Sheet,
   RotateCcw,
+  Lock,
 } from 'lucide-react'
 import { Code } from '../../../ui/src/Code'
 import { day, when } from '../../../ui/src/Parts'
@@ -48,7 +49,7 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
       }
     })
   }, [url])
-  const siblings = s.items.filter((t) => t.parent === x.parent && !t.trashed)
+  const siblings = s.items.filter((t) => t.parent === x.parent && !t.trashed && !!t.mount === !!x.mount)
   return (
     <main className="viewer">
       <div className="viewer-head">
@@ -64,13 +65,19 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
           <h1 title={x.name}>{x.name}</h1>
           <small>
             {ext.toUpperCase()} · {bytes(x.size)} · Updated {day(x.updated)}
+            {x.mount && ' · Mounted folder'}
           </small>
         </div>
         <div className="actions">
           <a className="button" href={url + '&save'}>
             <Download /> Download
           </a>
-          {x.level === 3 && (
+          {x.mount && x.level < 2 && (
+            <span className="badge">
+              <Lock /> Read-only
+            </span>
+          )}
+          {x.level === 3 && !x.mount && (
             <button onClick={() => share(x)}>
               <Share2 /> Share
             </button>
@@ -110,7 +117,7 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
               ))}
             </div>
           )}
-          <h3>Version history</h3>
+          <h3>{x.mount ? 'Current version' : 'Version history'}</h3>
           <div className="revisions">
             {d?.revisions.map((v) => (
               <div className="revision" key={v.number}>
@@ -146,7 +153,10 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
             ))}
           </div>
           {x.level >= 2 && (
-            <label className="file-button">
+            <label
+              className="file-button"
+              title={x.mount ? 'The current file moves to trash' : undefined}
+            >
               <Upload /> Upload new version
               <input
                 type="file"
@@ -160,6 +170,9 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
                 }}
               />
             </label>
+          )}
+          {x.mount && x.level >= 2 && (
+            <small className="muted">Uploading a new version moves the current file to trash.</small>
           )}
         </aside>
       </div>

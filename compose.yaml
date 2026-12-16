@@ -8,6 +8,10 @@ x-common: &common
   <<: *database
   GIT_SECRET: ${GIT_SECRET:?Set GIT_SECRET}
   GIT_URL: http://git:4100
+# Mounted folders: name=container-path pairs, for example media=/mounts/media.
+# Bind the same container paths into both web and worker (see docs/self-hosting/mounted-folders.md).
+x-mounts: &mounts
+  MOUNT_ROOTS: ${MOUNT_ROOTS:-}
 x-deps: &deps
   migrate:
     condition: service_completed_successfully
@@ -48,10 +52,14 @@ services:
     build:
       <<: *build
       target: worker
-    environment: *common
+    environment:
+      <<: [*common, *mounts]
     depends_on: *deps
     volumes:
       - blobs:/data/files
+      # Mounted folders: keep these identical to the web service. Use :ro for read-only roots.
+      # - /mnt/media:/mounts/media:ro
+      # - /mnt/storage:/mounts/storage:rw
     restart: unless-stopped
     stop_grace_period: 90s
   web:
@@ -59,7 +67,7 @@ services:
       <<: *build
       target: web
     environment:
-      <<: *common
+      <<: [*common, *mounts]
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
       BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:?Set BOOTSTRAP_SECRET}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
@@ -68,6 +76,9 @@ services:
       - "127.0.0.1:${PORT:-3000}:3000"
     volumes:
       - blobs:/data/files
+      # Mounted folders: keep these identical to the worker service. Use :ro for read-only roots.
+      # - /mnt/media:/mounts/media:ro
+      # - /mnt/storage:/mounts/storage:rw
     restart: unless-stopped
 volumes:
   database:

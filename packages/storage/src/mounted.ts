@@ -1,0 +1,587 @@
+// Mounted folder storage adapter. The host filesystem is authoritative for content; DevDrive
+// keeps Item rows plus MountedEntry identity metadata so stars, trash and links keep working.
+// Callers authorize every request in the domain layer before calling these functions.
+import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import type { Item, Mount, MountedEntry } from '@prisma/client'
+import { db, write, type Tx } from '../../database/src/client'
+import { path } from '../../domain/src/access'
+import { check, Fault, mountOwner } from '../../domain/src/policy'
+import { fs, fsFault, type Stat } from './fs'
+import { hidden, inside, joinRel, keepBoth, RESERVED, root, segment, under } from './paths'
+import { archive, respond } from './local'
+import { record, settle } from './operations'
+
+export const PAGE = 500
+const uuid = /^[a-f0-9-]{36}$/
+const now = () => new Date()
+
+// Identity and availability ----------------------------------------------------------------
+
+export type Probe =
+  | { ok: true; base: string; dev: string; ino: string; moved: boolean }
+  | { ok: false; error: string; mismatch?: boolean }
+/**
+ * Checks that a mount's directory exists, stays inside its configured root and is the same
+ * filesystem object that was registered. An empty directory left behind by a detached disk is
+ * therefore reported as unavailable instead of being read as an empty folder.
+ */
+export async function probe(m: Mount, trust = false): Promise<Probe> {
+  const r = root(m.root)
+  if (!r) return { ok: false, error: 'Storage root “' + m.root + '” is not configured' }
+  let st: Stat, base: string
+  try {
+    const abs = under(r.path, m.path)
+    st = await fs().lstat(abs)
+    if (st.kind !== 'dir') return { ok: false, error: 'The registered location is not a directory' }
+    base = await fs().realpath(abs)
+    if (!inside(await fs().realpath(r.path), base))
+      return { ok: false, error: 'The directory resolves outside its storage root' }
+  } catch (e) {
+    const code = (e as { code?: string }).code
+    return { ok: false, error: code === 'ENOENT' ? 'Directory not found' : 'Directory unreadable' }
+  }
+  if (trust || (st.dev === m.device && st.ino === m.inode))
+    return { ok: true, base, dev: st.dev, ino: st.ino, moved: false }
+  if (m.writable)
+    try {
+      const marker = JSON.parse((await fs().readFile(join(base, RESERVED, 'mount.json'))).toString())
+      if (marker.id === m.id) return { ok: true, base, dev: st.dev, ino: st.ino, moved: true }
+    } catch {}
+  return {
+    ok: false,
+    mismatch: true,
+    error: 'Unexpected filesystem at this location. An administrator must confirm it.',
+  }
+}
+export async function markOffline(m: Mount, error: string) {
+  await write(async (tx) => {
+    const cur = await tx.mount.findUnique({ where: { id: m.id } })
+    if (!cur) return
+    await tx.mount.update({
+      where: { id: m.id },
+      data: { available: false, error, checked: now(), retries: cur.available ? 0 : cur.retries },
+    })
+    if (cur.available)
+      await tx.change.create({ data: { actor: 'filesystem', action: 'mount-offline', mount: m.id } })
+  })
+}
+export async function markOnline(m: Mount, p: Extract<Probe, { ok: true }>) {
+  await write(async (tx) => {
+    const cur = await tx.mount.findUnique({ where: { id: m.id } })
+    if (!cur) return
+    await tx.mount.update({
+      where: { id: m.id },
+      data: {
+        available: true,
+        error: null,
+        seen: now(),
+        checked: now(),
+        retries: 0,
+        device: p.dev,
+        inode: p.ino,
+      },
+    })
+    if (!cur.available) {
+      await tx.change.create({ data: { actor: 'filesystem', action: 'mount-online', mount: m.id } })
+      await tx.job.upsert({
+        where: { type_key: { type: 'mount-scan', key: m.id } },
+        create: { type: 'mount-scan', key: m.id },
+        update: {},
+      })
+    }
+  })
+}
+/** Returns the verified real base directory or throws 503 after recording the outage. */
+export async function connect(m: Mount) {
+  check(!m.disabled, 'Item unavailable', 404)
+  const p = await probe(m)
+  if (!p.ok) {
+    await markOffline(m, p.error)
+    throw new Fault('This mounted folder is unavailable. Try again later.', 503)
+  }
+  if (!m.available || p.moved || Date.now() - m.seen.getTime() > 60000) await markOnline(m, p)
+  return p.base
+}
+export async function mountOf(tx: Tx, x: { mount: string | null }) {
+  check(x.mount, 'Item unavailable', 404)
+  return tx.mount.findUniqueOrThrow({ where: { id: x.mount } })
+}
+
+// Locations ----------------------------------------------------------------------------------
+
+export const trashDir = (base: string, entry: string) => {
+  check(uuid.test(entry), 'Invalid trash entry', 400)
+  return join(base, RESERVED, 'trash', entry)
+}
+export type Location = { abs: string; rel: string; trashed: boolean }
+/**
+ * Resolves an item's current physical path from its chain of names. Items below a trashed
+ * folder resolve inside that folder's trash entry. Every segment is validated again here.
+ */
+export async function locate(tx: Tx, base: string, x: { id: string }): Promise<Location> {
+  const chain = await path(tx, x.id)
+  const below: string[] = []
+  for (let i = 0; i < chain.length - 1; i++) {
+    const n = chain[i]
+    if (n.trashed) {
+      const e = await tx.mountTrashEntry.findUnique({ where: { item: n.id } })
+      check(e, 'Trash record missing', 409)
+      const rest = [n.name, ...below.slice().reverse()].map(segment)
+      return {
+        abs: join(trashDir(base, e.id), ...rest),
+        rel: joinRel(RESERVED, 'trash', e.id, ...rest),
+        trashed: true,
+      }
+    }
+    below.push(n.name)
+  }
+  const rel = below.reverse().join('/')
+  return { abs: under(base, rel), rel, trashed: false }
+}
+/**
+ * Validates containment at operation time: the parent directory must resolve inside the
+ * mount, and the target itself must not be a link or special file.
+ */
+export async function safe(base: string, abs: string, allowMissing = false) {
+  try {
+    // The base itself was verified by probe(); every other path must stay beneath it.
+    if (abs !== base) check(inside(base, await fs().realpath(dirname(abs))), 'Unsafe path', 403)
+    const st = await fs().lstat(abs)
+    check(st.kind === 'file' || st.kind === 'dir', 'Links and special files are not supported', 403)
+    return st
+  } catch (e) {
+    if (allowMissing && (e as { code?: string }).code === 'ENOENT') return null
+    fsFault(e)
+  }
+}
+export async function exists(abs: string) {
+  try {
+    return await fs().lstat(abs)
+  } catch (e) {
+    if ((e as { code?: string }).code === 'ENOENT') return null
+    fsFault(e)
+  }
+}
+
+// Listing and reconciliation -----------------------------------------------------------------
+
+/** Lists supported directory entries in code-point order, skipping links and reserved names. */
+export async function listing(m: Mount, abs: string) {
+  let rows
+  try {
+    rows = await fs().readdir(abs)
+  } catch (e) {
+    fsFault(e)
+  }
+  return rows
+    .filter(
+      (e) => (e.kind === 'file' || e.kind === 'dir') && (m.hidden || !hidden(e.name)) && valid(e.name),
+    )
+    .map((e) => e.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+}
+function valid(n: string) {
+  try {
+    return segment(n) === n
+  } catch {
+    return false
+  }
+}
+export type Seen = { name: string; st: Stat }
+/** Reads identity for a set of names, skipping entries that vanish or turn into links. */
+export async function inspect(abs: string, names: string[]) {
+  const out: Seen[] = []
+  for (const name of names)
+    try {
+      const st = await fs().lstat(join(abs, name))
+      if (st.kind === 'file' || st.kind === 'dir') out.push({ name, st })
+    } catch {}
+  return out
+}
+const entryData = (st: Stat) => ({
+  dir: st.kind === 'dir',
+  device: st.dev,
+  inode: st.ino,
+  mtime: new Date(Math.floor(st.mtimeMs)),
+  size: BigInt(st.kind === 'file' ? st.size : 0),
+  mode: st.mode,
+})
+/** Creates the Item and identity row for a newly discovered or created filesystem entry. */
+export async function index(tx: Tx, m: Mount, parent: string, name: string, st: Stat) {
+  const x = await tx.item.create({
+    data: {
+      name,
+      parent,
+      kind: st.kind === 'dir' ? 'folder' : 'file',
+      owner: mountOwner(m.id),
+      mount: m.id,
+      size: st.kind === 'file' ? st.size : 0,
+      head: st.kind === 'file' ? 1 : 0,
+      updated: new Date(Math.floor(st.mtimeMs)),
+    },
+  })
+  await tx.mountedEntry.create({ data: { item: x.id, mount: m.id, ...entryData(st) } })
+  return x
+}
+/** Refreshes identity metadata after DevDrive itself changed an entry. */
+export async function refreshEntry(tx: Tx, item: string, st: Stat) {
+  await tx.mountedEntry.update({ where: { item }, data: { ...entryData(st), missing: null } })
+}
+/**
+ * Applies observed directory entries to metadata. Same name and inode keeps the item and
+ * records content changes. A different inode under a known name is a replacement and gets a
+ * new item. An inode that left its previous location is a confirmed move and keeps its item.
+ * With `all`, children absent from the directory are marked missing, never deleted here.
+ */
+export async function reconcile(
+  tx: Tx,
+  m: Mount,
+  folder: { id: string },
+  seen: Seen[],
+  all: Set<string> | null,
+  base: string,
+) {
+  const children = await tx.item.findMany({ where: { parent: folder.id, trashed: null } })
+  const entries = new Map(
+    (await tx.mountedEntry.findMany({ where: { item: { in: children.map((c) => c.id) } } })).map((e) => [
+      e.item,
+      e,
+    ]),
+  )
+  const byName = new Map<string, Item[]>()
+  for (const c of children) byName.set(c.name, [...(byName.get(c.name) || []), c])
+  const out: Item[] = [],
+    changed: string[] = [],
+    touched = new Set<string>()
+  let external = false
+  for (const { name, st } of seen) {
+    const dir = st.kind === 'dir'
+    const candidates = byName.get(name) || []
+    let x = candidates.find((c) => {
+      const e = entries.get(c.id)
+      return e && e.device === st.dev && e.inode === st.ino && e.dir === dir
+    })
+    if (x) {
+      const e = entries.get(x.id)!
+      const modified =
+        !dir && (e.size !== BigInt(st.size) || e.mtime.getTime() !== Math.floor(st.mtimeMs))
+      if (modified || e.missing) external = true
+      if (modified || e.missing || e.mode !== st.mode) await refreshEntry(tx, x.id, st)
+      if (modified) {
+        x = await tx.item.update({
+          where: { id: x.id },
+          data: { head: x.head + 1, size: st.size, updated: new Date(Math.floor(st.mtimeMs)) },
+        })
+        changed.push(x.id)
+      }
+      touched.add(x.id)
+      out.push(x)
+      continue
+    }
+    for (const c of candidates) {
+      const e = entries.get(c.id)
+      if (e && !e.missing) {
+        await tx.mountedEntry.update({ where: { item: c.id }, data: { missing: now() } })
+        external = true
+      }
+    }
+    const previous = await tx.mountedEntry.findMany({
+      where: { mount: m.id, device: st.dev, inode: st.ino, dir },
+    })
+    let moved: Item | null = null
+    for (const p of previous)
+      if (!touched.has(p.item) && (await relocated(tx, base, p))) {
+        moved = await tx.item.findUnique({ where: { id: p.item } })
+        if (moved) break
+      }
+    if (moved) {
+      if (moved.trashed) await tx.mountTrashEntry.deleteMany({ where: { item: moved.id } })
+      moved = await tx.item.update({
+        where: { id: moved.id },
+        data: {
+          parent: folder.id,
+          name,
+          trashed: null,
+          ...(dir ? {} : { size: st.size, updated: new Date(Math.floor(st.mtimeMs)) }),
+        },
+      })
+      await refreshEntry(tx, moved.id, st)
+      out.push(moved)
+      touched.add(moved.id)
+    } else {
+      const created = await index(tx, m, folder.id, name, st)
+      out.push(created)
+      touched.add(created.id)
+    }
+    external = true
+  }
+  if (all)
+    for (const c of children) {
+      const e = entries.get(c.id)
+      if (all.has(c.name) || touched.has(c.id) || !e || e.missing) continue
+      if ((await tx.item.findUnique({ where: { id: c.id } }))?.parent !== folder.id) continue
+      await tx.mountedEntry.update({ where: { item: c.id }, data: { missing: now() } })
+      external = true
+    }
+  if (changed.length) await tx.preview.deleteMany({ where: { item: { in: changed } } })
+  if (external)
+    await tx.change.create({
+      data: { actor: 'filesystem', action: 'external', item: folder.id, mount: m.id },
+    })
+  return out
+}
+/** True when the recorded location no longer holds this inode. */
+async function relocated(tx: Tx, base: string, e: MountedEntry) {
+  const x = await tx.item.findUnique({ where: { id: e.item } })
+  if (!x) return false
+  try {
+    const loc = await locate(tx, base, x)
+    const st = await fs().lstat(loc.abs)
+    return !(st.dev === e.device && st.ino === e.inode)
+  } catch (err) {
+    const code = (err as { code?: string }).code
+    return code === 'ENOENT' || code === 'ENOTDIR'
+  }
+}
+/** Reads one directory page from disk and reconciles it under the write lock. */
+export async function page(m: Mount, base: string, folder: Item, after = '', limit = PAGE) {
+  const loc = await locate(db, base, folder)
+  check(!loc.trashed, 'Item unavailable', 404)
+  await safe(base, loc.abs)
+  const names = await listing(m, loc.abs)
+  const start = after ? names.findIndex((n) => n > after) : 0
+  const slice = start < 0 ? [] : names.slice(start, start + limit)
+  const seen = await inspect(loc.abs, slice)
+  const all = new Set(names)
+  const rows = await write((tx) => reconcile(tx, m, folder, seen, all, base))
+  const order = new Map(slice.map((n, i) => [n, i]))
+  rows.sort((a, b) => order.get(a.name)! - order.get(b.name)!)
+  const more = start >= 0 && start + limit < names.length
+  return { items: rows, next: more ? slice.at(-1)! : null, total: names.length }
+}
+/** Reconciles a whole directory in bounded batches. Used by background scans. */
+export async function sweep(m: Mount, base: string, folder: Item) {
+  const loc = await locate(db, base, folder)
+  if (loc.trashed) return { entries: 0, dirs: [] as string[] }
+  await safe(base, loc.abs)
+  const names = await listing(m, loc.abs)
+  for (let i = 0; i < names.length; i += PAGE) {
+    const seen = await inspect(loc.abs, names.slice(i, i + PAGE))
+    await write((tx) => reconcile(tx, m, folder, seen, null, base))
+  }
+  await write((tx) => reconcile(tx, m, folder, [], new Set(names), base))
+  return { entries: names.length }
+}
+/**
+ * Finds or indexes the folder items along a relative path. With `create`, missing directories
+ * are created first (used when restoring into a parent that no longer exists).
+ */
+export async function folders(m: Mount, base: string, rel: string, create = false) {
+  let current = await db.item.findUniqueOrThrow({ where: { id: m.item } })
+  let abs = base
+  for (const name of rel ? rel.split('/').map(segment) : []) {
+    abs = join(abs, name)
+    const known = await db.item.findFirst({
+      where: { parent: current.id, name, trashed: null, kind: 'folder' },
+    })
+    const entry = known && (await db.mountedEntry.findUnique({ where: { item: known.id } }))
+    let st = await exists(abs)
+    if (!st && create) {
+      await safe(base, abs, true)
+      try {
+        await fs().mkdir(abs)
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'EEXIST') fsFault(e)
+      }
+      st = await exists(abs)
+    }
+    if (!st || st.kind !== 'dir') return null
+    if (known && entry && !entry.missing && entry.inode === st.ino && entry.device === st.dev) {
+      current = known
+      continue
+    }
+    const parent = current
+    const s = st
+    current = (await write((tx) => reconcile(tx, m, parent, [{ name, st: s }], null, base)))[0]
+  }
+  return current
+}
+
+// Download ---------------------------------------------------------------------------------
+
+export async function download(x: Item, r: Request) {
+  check(x.kind === 'file', 'Item unavailable', 404)
+  const m = await mountOf(db, x)
+  const base = await connect(m)
+  const loc = await locate(db, base, x)
+  const st = (await safe(base, loc.abs))!
+  const entry = await db.mountedEntry.findUnique({ where: { item: x.id } })
+  check(
+    st.kind === 'file' && entry && entry.device === st.dev && entry.inode === st.ino,
+    'This file changed on the host. Refresh to continue.',
+    409,
+  )
+  if (new URL(r.url).searchParams.has('archive')) return Response.json(await archive(loc.abs))
+  return respond(x.name, st.size, r, (start, end) => fs().read(loc.abs, start, end))
+}
+
+// In-mount changes ------------------------------------------------------------------------------
+
+/** Names currently present in a directory, including hidden and unsupported ones. */
+export async function taken(abs: string) {
+  try {
+    return new Set((await fs().readdir(abs)).map((e) => e.name.normalize('NFC').toLowerCase()))
+  } catch (e) {
+    fsFault(e)
+  }
+}
+export const freeName = async (dir: string, name: string) => {
+  const used = await taken(dir)
+  return keepBoth(name, (n) => used.has(n.toLowerCase()))
+}
+/**
+ * Places a staged or copied file without ever replacing an existing entry. Hard links fail
+ * with EEXIST when the destination appears concurrently. Filesystems without hard links fall
+ * back to a checked rename.
+ */
+export async function place(from: string, dir: string, name: string) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const to = join(dir, name)
+    try {
+      await fs().link(from, to)
+      await fs().unlink(from)
+      return name
+    } catch (e) {
+      const code = (e as { code?: string }).code
+      if (code === 'EEXIST') {
+        name = await freeName(dir, name)
+        continue
+      }
+      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'].includes(code || '')) fsFault(e)
+      if (await exists(to)) {
+        name = await freeName(dir, name)
+        continue
+      }
+      try {
+        await fs().rename(from, to)
+      } catch (err) {
+        fsFault(err)
+      }
+      return name
+    }
+  }
+  throw new Fault('Couldn’t choose a free name', 409)
+}
+export async function mkdir(actor: string, m: Mount, base: string, parent: Item, wanted: string) {
+  const loc = await locate(db, base, parent)
+  check(!loc.trashed, 'Item unavailable', 404)
+  await safe(base, loc.abs)
+  let name = await freeName(loc.abs, segment(wanted))
+  const op = await record({ mount: m.id, kind: 'mkdir', actor, target: joinRel(loc.rel, name) })
+  for (;;)
+    try {
+      await fs().mkdir(join(loc.abs, name))
+      break
+    } catch (e) {
+      if ((e as { code?: string }).code !== 'EEXIST') {
+        await settle(op.id, 'failed', String((e as Error).message))
+        fsFault(e)
+      }
+      name = await freeName(loc.abs, name)
+    }
+  const st = (await exists(join(loc.abs, name)))!
+  return write(async (tx) => {
+    const x = await index(tx, m, parent.id, name, st)
+    await settle(op.id, 'done', undefined, tx)
+    await tx.change.create({ data: { actor, action: 'create', item: x.id, mount: m.id } })
+    return x
+  })
+}
+/**
+ * Renames or moves an item inside one mount. Conflicts default to Keep both. Replace is
+ * handled by the caller, which moves the existing entry to trash first.
+ */
+export async function relocate(
+  actor: string,
+  m: Mount,
+  base: string,
+  x: Item,
+  destination: Item,
+  wanted: string,
+  mode: 'keep' | 'fail',
+) {
+  const from = await locate(db, base, x),
+    to = await locate(db, base, destination)
+  check(!from.trashed && !to.trashed, 'Item unavailable', 404)
+  const st = (await safe(base, from.abs))!
+  await safe(base, to.abs)
+  const entry = await db.mountedEntry.findUnique({ where: { item: x.id } })
+  check(entry?.inode === st.ino, 'This item changed on the host. Refresh to continue.', 409)
+  let name = segment(wanted)
+  const target = await exists(join(to.abs, name))
+  // A case-only rename on a case-insensitive filesystem resolves to the same inode.
+  const self = !!target && target.ino === st.ino && target.dev === st.dev
+  if (target && !self) {
+    check(mode === 'keep', 'An item named “' + name + '” already exists', 409)
+    name = await freeName(to.abs, name)
+  }
+  const op = await record({
+    mount: m.id,
+    kind: destination.id === x.parent ? 'rename' : 'move',
+    item: x.id,
+    actor,
+    source: from.rel,
+    target: joinRel(to.rel, name),
+  })
+  try {
+    // Files keep their inode through a hard link, which refuses to replace a concurrent entry.
+    if (st.kind === 'file' && !self) name = await place(from.abs, to.abs, name)
+    else {
+      const late = await exists(join(to.abs, name))
+      if (late && !(late.ino === st.ino && late.dev === st.dev))
+        throw Object.assign(new Error('exists'), { code: 'EEXIST' })
+      await fs().rename(from.abs, join(to.abs, name))
+    }
+  } catch (e) {
+    await settle(op.id, 'failed', String((e as Error).message))
+    fsFault(e)
+  }
+  return write(async (tx) => {
+    const moved = await tx.item.update({ where: { id: x.id }, data: { parent: destination.id, name } })
+    await settle(op.id, 'done', undefined, tx)
+    await tx.change.create({
+      data: { actor, action: op.kind, item: x.id, mount: m.id },
+    })
+    return moved
+  })
+}
+/** Copies a file within a mount using a kernel copy, so memory use stays bounded. */
+export async function copy(actor: string, m: Mount, base: string, x: Item, wanted: string) {
+  check(x.kind === 'file', 'Only files can be duplicated in mounted folders for now', 400)
+  const loc = await locate(db, base, x)
+  check(!loc.trashed, 'Item unavailable', 404)
+  await safe(base, loc.abs)
+  const dir = dirname(loc.abs)
+  const staging = join(base, RESERVED, 'uploads', randomUUID() + '.part')
+  const op = await record({ mount: m.id, kind: 'copy', actor, source: loc.rel })
+  let name: string
+  try {
+    await fs().mkdir(dirname(staging), true)
+    await fs().copyFile(loc.abs, staging)
+    name = await place(staging, dir, await freeName(dir, segment(wanted || 'Copy of ' + x.name)))
+  } catch (e) {
+    await fs()
+      .unlink(staging)
+      .catch(() => {})
+    await settle(op.id, 'failed', String((e as Error).message))
+    fsFault(e)
+  }
+  const st = (await exists(join(dir, name)))!
+  return write(async (tx) => {
+    const created = await index(tx, m, x.parent!, name, st)
+    await settle(op.id, 'done', undefined, tx)
+    await tx.change.create({ data: { actor, action: 'copy', item: created.id, mount: m.id } })
+    return created
+  })
+}

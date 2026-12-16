@@ -26,6 +26,7 @@ import {
 import type { Props } from './App'
 import { action, bytes, type Desktop } from '../../contracts/src/client'
 import { Avatar, CopyField, Empty, Loading, when } from '../../ui/src/Parts'
+import { MountSettings } from './mounts/MountSettings'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null }[]
   events: { created: string; action: string; actor: string }[]
@@ -44,7 +45,11 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: Server,
   },
   users: { title: 'Users', lede: 'Accounts, storage quotas and invitations.', Icon: Users },
-  storage: { title: 'Storage', lede: 'Default quotas and trash retention.', Icon: HardDrive },
+  storage: {
+    title: 'Storage',
+    lede: 'Default quotas, trash retention and mounted folders.',
+    Icon: HardDrive,
+  },
   git: { title: 'Git', lede: 'How people connect to repositories on this server.', Icon: GitBranch },
   backups: {
     title: 'Backups',
@@ -314,90 +319,98 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                 </p>
               </section>
             ) : (
-              <form
-                className="card"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  const f = new FormData(e.currentTarget)
-                  save(false)
-                  void run(async () => {
-                    const file = f.get('image') as File
-                    let banner = s.instance.banner
-                    if (file?.size) {
-                      banner = await new Promise<string>((resolve, reject) => {
-                        const reader = new FileReader()
-                        reader.onload = () => resolve(String(reader.result))
-                        reader.onerror = reject
-                        reader.readAsDataURL(file)
+              <>
+                <form
+                  className="card"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const f = new FormData(e.currentTarget)
+                    save(false)
+                    void run(async () => {
+                      const file = f.get('image') as File
+                      let banner = s.instance.banner
+                      if (file?.size) {
+                        banner = await new Promise<string>((resolve, reject) => {
+                          const reader = new FileReader()
+                          reader.onload = () => resolve(String(reader.result))
+                          reader.onerror = reject
+                          reader.readAsDataURL(file)
+                        })
+                      }
+                      await action('config', {
+                        name: f.get('name') || s.instance.name,
+                        banner,
+                        quota: Number(f.get('quota') ?? s.instance.quota),
+                        retention: Number(f.get('retention') ?? s.instance.retention),
                       })
-                    }
-                    await action('config', {
-                      name: f.get('name') || s.instance.name,
-                      banner,
-                      quota: Number(f.get('quota') ?? s.instance.quota),
-                      retention: Number(f.get('retention') ?? s.instance.retention),
+                      await refresh()
+                      save(true)
                     })
-                    await refresh()
-                    save(true)
-                  })
-                }}
-              >
-                {tab === 'storage' ? (
-                  <>
-                    <div className="stat">
-                      <Database />
-                      <div>
-                        <strong>{bytes(data.storage._sum.size || 0)}</strong>
-                        <small>Used by file and editor revisions</small>
+                  }}
+                >
+                  {tab === 'storage' ? (
+                    <>
+                      <div className="stat">
+                        <Database />
+                        <div>
+                          <strong>{bytes(data.storage._sum.size || 0)}</strong>
+                          <small>
+                            Used by My Drive file and editor revisions. Mounted folders are reported
+                            separately below.
+                          </small>
+                        </div>
                       </div>
-                    </div>
-                    <label>
-                      Default quota (bytes)
-                      <input min={0} type="number" name="quota" defaultValue={s.instance.quota} />
-                      <small>
-                        Currently {s.instance.quota ? bytes(s.instance.quota) : 'unlimited'}. Use 0 for
-                        unlimited.
-                      </small>
-                    </label>
-                    <label>
-                      Trash retention (days)
-                      <input
-                        type="number"
-                        min={1}
-                        name="retention"
-                        defaultValue={s.instance.retention}
-                      />
-                      <small>Items in trash are deleted permanently after this many days.</small>
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    <label>
-                      Name
-                      <input name="name" defaultValue={s.instance.name} />
-                    </label>
-                    <dl className="kv" style={{ gridTemplateColumns: 'auto 1fr' }}>
-                      <dt>Public URL</dt>
-                      <dd>{location.origin}</dd>
-                      <dt>Registration</dt>
-                      <dd>Invite only</dd>
-                    </dl>
-                    <label>
-                      Header banner
-                      <input type="file" name="image" accept="image/png,image/jpeg,image/webp" />
-                      <small>PNG, JPEG or WebP. Replaces the default mountain artwork.</small>
-                    </label>
-                  </>
-                )}
-                <div className="row">
-                  <button className="primary">Save changes</button>
-                  {saved && (
-                    <span className="badge ok" role="status">
-                      <CircleCheck /> Saved
-                    </span>
+                      <label>
+                        Default quota (bytes)
+                        <input min={0} type="number" name="quota" defaultValue={s.instance.quota} />
+                        <small>
+                          Currently {s.instance.quota ? bytes(s.instance.quota) : 'unlimited'}. Use 0 for
+                          unlimited.
+                        </small>
+                      </label>
+                      <label>
+                        Trash retention (days)
+                        <input
+                          type="number"
+                          min={1}
+                          name="retention"
+                          defaultValue={s.instance.retention}
+                        />
+                        <small>Items in trash are deleted permanently after this many days.</small>
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      <label>
+                        Name
+                        <input name="name" defaultValue={s.instance.name} />
+                      </label>
+                      <dl className="kv" style={{ gridTemplateColumns: 'auto 1fr' }}>
+                        <dt>Public URL</dt>
+                        <dd>{location.origin}</dd>
+                        <dt>Registration</dt>
+                        <dd>Invite only</dd>
+                      </dl>
+                      <label>
+                        Header banner
+                        <input type="file" name="image" accept="image/png,image/jpeg,image/webp" />
+                        <small>PNG, JPEG or WebP. Replaces the default mountain artwork.</small>
+                      </label>
+                    </>
                   )}
-                </div>
-              </form>
+                  <div className="row">
+                    <button className="primary">Save changes</button>
+                    {saved && (
+                      <span className="badge ok" role="status">
+                        <CircleCheck /> Saved
+                      </span>
+                    )}
+                  </div>
+                </form>
+                {tab === 'storage' && (
+                  <MountSettings s={s} go={go} run={run} refresh={refresh} adding={parts[2] === 'add'} />
+                )}
+              </>
             )}
           </div>
         )}
@@ -537,7 +550,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
               </div>
               <div className="checklist">
                 {s.items
-                  .filter((x) => x.kind === 'folder' && !x.parent && !x.trashed)
+                  .filter((x) => x.kind === 'folder' && !x.parent && !x.trashed && !x.mount)
                   .map((x) => (
                     <label key={x.id} className="check">
                       <input

@@ -1,5 +1,5 @@
 import type { Tx } from '../../database/src/client'
-import { check, access, chain } from './policy'
+import { check, access, chain, mountLevel, mountedAccess } from './policy'
 export async function path(tx: Tx, id: string) {
   const list = [],
     seen = new Set<string>()
@@ -16,17 +16,37 @@ export async function path(tx: Tx, id: string) {
 }
 export async function need(tx: Tx, user: string, id: string, level = 1, trash = false) {
   const rows = await path(tx, id)
-  check(access(rows, user, trash) >= level, 'Item unavailable', 404)
+  const effective = rows[0].mount ? await mountedLevel(tx, user, rows, trash) : access(rows, user, trash)
+  check(effective >= level, 'Item unavailable', 404)
   return rows[0]
 }
-export async function visible(tx: Tx, user: string) {
+/** The caller's level for a mount, re-read on every request so revocation applies at once. */
+export async function mountRole(tx: Tx, user: string, mount: string) {
+  const m = await tx.mount.findUnique({ where: { id: mount } })
+  if (!m) return { mount: null, level: 0 }
+  const grant = await tx.mountGrant.findUnique({ where: { mount_user: { mount, user } } })
+  const me = await tx.user.findUnique({ where: { id: user } })
+  return { mount: m, level: mountLevel(m, grant, !!me?.admin) }
+}
+async function mountedLevel(
+  tx: Tx,
+  user: string,
+  rows: Awaited<ReturnType<typeof path>>,
+  trash: boolean,
+) {
+  const entry = await tx.mountedEntry.findUnique({ where: { item: rows[0].id } })
+  if (entry?.missing) return 0
+  return mountedAccess(rows, (await mountRole(tx, user, rows[0].mount!)).level, trash)
+}
+export async function visible(tx: Tx, user: string, q = '') {
   const rows = await tx.item.findMany({
+    where: { mount: null },
     include: { grants: true },
     orderBy: [{ updated: 'desc' }, { id: 'asc' }],
   })
   const map = new Map(rows.map((x) => [x.id, x]))
   const stars = new Set((await tx.favorite.findMany({ where: { user } })).map((x) => x.item))
-  return rows.flatMap(({ grants, ...x }) => {
+  const managed = rows.flatMap(({ grants, ...x }) => {
     const list = chain(map, x.id),
       level = access(list, user, true)
     if (!level || list.slice(1).some((n) => n.trashed)) return []
@@ -37,9 +57,71 @@ export async function visible(tx: Tx, user: string) {
         size: Number(x.size),
         level,
         star: stars.has(x.id),
+        // My Drive trash expiry follows instance retention and is derived by the client.
+        expires: null as Date | null,
       },
     ]
   })
+  return [...managed, ...(await mountedVisible(tx, user, stars, q))]
+}
+/**
+ * Mounted content is browsed per folder, so the inventory only carries mount roots, starred
+ * and recent mounted items, top-level mounted trash and name matches for a search.
+ */
+export async function mountedVisible(tx: Tx, user: string, stars: Set<string>, q = '') {
+  const me = await tx.user.findUnique({ where: { id: user } })
+  const mounts = await tx.mount.findMany({ where: { disabled: false } })
+  const grants = await tx.mountGrant.findMany({ where: { user } })
+  const levels = new Map<string, number>()
+  for (const m of mounts) {
+    const level = mountLevel(
+      m,
+      grants.find((g) => g.mount === m.id),
+      !!me?.admin,
+    )
+    if (level) levels.set(m.id, level)
+  }
+  if (!levels.size) return []
+  const ids = [...levels.keys()],
+    scope = { mount: { in: ids } }
+  const batches = await Promise.all([
+    tx.item.findMany({
+      where: { id: { in: mounts.filter((m) => levels.has(m.id)).map((m) => m.item) } },
+    }),
+    tx.item.findMany({ where: { ...scope, id: { in: [...stars] } } }),
+    tx.item.findMany({
+      where: { ...scope, trashed: null, kind: 'file' },
+      orderBy: [{ updated: 'desc' }, { id: 'asc' }],
+      take: 50,
+    }),
+    tx.item.findMany({ where: { ...scope, trashed: { not: null } }, take: 500 }),
+    q
+      ? tx.item.findMany({
+          where: { ...scope, trashed: null, name: { contains: q, mode: 'insensitive' } },
+          take: 100,
+        })
+      : [],
+  ])
+  const seen = new Set<string>(),
+    out = []
+  for (const x of batches.flat()) {
+    if (seen.has(x.id)) continue
+    seen.add(x.id)
+    const chain = await path(tx, x.id)
+    const entry = await tx.mountedEntry.findUnique({ where: { item: x.id } })
+    if (entry?.missing || mountedAccess(chain, 1, true) === 0) continue
+    const expires = x.trashed
+      ? ((await tx.mountTrashEntry.findUnique({ where: { item: x.id } }))?.expires ?? null)
+      : null
+    out.push({
+      ...x,
+      expires,
+      size: Number(x.size),
+      level: levels.get(x.mount!)!,
+      star: stars.has(x.id),
+    })
+  }
+  return out
 }
 export async function quota(tx: Tx, owner: string, extra: bigint, except?: string) {
   const user = await tx.user.findUniqueOrThrow({ where: { id: owner } })

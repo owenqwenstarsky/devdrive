@@ -71,3 +71,28 @@ export function page<T extends { id: string }>(rows: T[], after: string, limit =
     next: i + limit < rows.length ? rows[i + limit - 1].id : null,
   }
 }
+/** Mounted items carry a reserved owner so no account receives implicit owner rights. */
+export const mountOwner = (id: string) => 'mount:' + id
+export const isMountOwner = (owner: string) => owner.startsWith('mount:')
+export type MountPolicy = { writable: boolean; disabled: boolean }
+/**
+ * Effective mounted-folder level: Viewer 1, Editor 2, Administrator 3. Every administrator
+ * has access. A read-only mount blocks filesystem writes for everyone, and a disabled mount
+ * is hidden from everyone until an administrator enables it again.
+ */
+export function mountLevel(
+  m: MountPolicy | null | undefined,
+  grant: { edit: boolean } | null | undefined,
+  admin: boolean,
+) {
+  if (!m || m.disabled) return 0
+  const level = admin ? 3 : grant ? (grant.edit ? 2 : 1) : 0
+  return m.writable ? level : Math.min(level, 1)
+}
+/** Applies trash visibility to a mounted path: only the trashed top-level entry is reachable. */
+export function mountedAccess(path: { trashed: unknown }[], level: number, trash = false) {
+  if (!path.length) return 0
+  if (path.slice(1).some((x) => x.trashed)) return 0
+  if (path[0].trashed && !trash) return 0
+  return level
+}

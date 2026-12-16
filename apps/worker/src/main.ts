@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { db, write, type Tx } from '../../../packages/database/src/client'
 import { file } from '../../../packages/storage/src/local'
 import { rpc, complete } from '../../../packages/domain/src/git'
+import { expire, isMountJob, run, supervise, watchers } from './mounts'
 const day = 86400000
 async function enqueue(tx: Tx, type: string, key: string) {
   await tx.job.upsert({ where: { type_key: { type, key } }, create: { type, key }, update: {} })
@@ -18,14 +19,19 @@ async function cleanup() {
       take: 100,
     })
     for (const u of expired) {
-      await enqueue(tx, 'unlink', u.id + '.part')
-      if (!u.result) await enqueue(tx, 'unlink', u.id)
+      if (u.owner.startsWith('mount:')) await enqueue(tx, 'mount-unlink', u.owner.slice(6) + ':' + u.id)
+      else {
+        await enqueue(tx, 'unlink', u.id + '.part')
+        if (!u.result) await enqueue(tx, 'unlink', u.id)
+      }
       await tx.upload.delete({ where: { id: u.id } })
     }
+    await expire(tx)
     await tx.shareLink.deleteMany({ where: { expires: { lt: new Date() } } })
     await tx.invitation.deleteMany({ where: { expires: { lt: new Date() } } })
+    // Mounted trash follows per-mount retention and lives on the host, handled by expire().
     const roots = await tx.item.findMany({
-      where: { trashed: { lt: new Date(Date.now() - instance.retention * day) } },
+      where: { mount: null, trashed: { lt: new Date(Date.now() - instance.retention * day) } },
       take: 50,
     })
     for (const x of roots) {
@@ -65,7 +71,9 @@ async function tick() {
   if (!job) return false
   const where = { id: job.id, lease: job.lease }
   try {
-    if (job.type === 'index') await indexRevision(job.key)
+    let again = false
+    if (isMountJob(job.type)) again = await run(job.type, job.key)
+    else if (job.type === 'index') await indexRevision(job.key)
     else if (job.type === 'unlink') {
       if (!(await db.revision.count({ where: { key: job.key } })))
         await unlink(file(job.key)).catch((e) => {
@@ -78,6 +86,7 @@ async function tick() {
       await complete(q.id, attempt.id, result.commit || 'failed')
     }
     await db.job.deleteMany({ where })
+    if (again) await write((tx) => enqueue(tx, job.type, job.key))
   } catch {
     await db.job.updateMany({
       where,
@@ -91,7 +100,8 @@ async function tick() {
   return true
 }
 let stop = false,
-  last = 0
+  last = 0,
+  watched = 0
 process.on('SIGTERM', () => (stop = true))
 while (!stop) {
   try {
@@ -99,10 +109,15 @@ while (!stop) {
       await cleanup()
       last = Date.now()
     }
+    if (Date.now() - watched > 30000) {
+      await supervise()
+      watched = Date.now()
+    }
     if (!(await tick())) await sleep(2000)
   } catch {
     console.error('Worker cycle failed')
     await sleep(5000)
   }
 }
+watchers.close()
 await db.$disconnect()

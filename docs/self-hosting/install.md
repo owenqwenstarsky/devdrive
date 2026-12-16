@@ -7,6 +7,7 @@ This procedure starts containers, applies migrations and writes persistent volum
 3. From the checkout run `docker compose up -d --build`. Check `docker compose ps -a` and migration exit status. The database, blobs and bare repositories persist in separate named volumes. Do not use down -v for routine maintenance.
 4. Visit the configured origin. Create the first user using BOOTSTRAP_SECRET. Only the first setup can create an administrator. Replace the bootstrap value in the operator configuration after setup. Keep it nonempty. Create subsequent one-use invitations in Administration → Users and provide the 24-hour code to the intended recipient privately.
 5. For remote access terminate TLS at a trusted reverse proxy. Preserve Host and Origin, forward the original scheme, allow the OAuth endpoints, pass Authorization and Range, disable caching of private content, and stream request and response bodies. Allow at least 5 MiB for the application API and a separate Git request limit appropriate for your pushes. Set appropriate transfer timeouts. Keep Git RPC, worker, volumes and PostgreSQL private. Never record authorization headers, token-bearing URLs, callback queries or request bodies in logs.
+6. Optional: to expose existing host directories, set MOUNT_ROOTS and bind the same directories into both web and worker. Create the host directories first and grant the container's node UID the access each mode needs. See [Mounted folders](mounted-folders.md) before registering anything writable.
 
 ## Git
 

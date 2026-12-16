@@ -1,0 +1,295 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Item, MountSummary, State } from '../../../contracts/src/client'
+import { Shell } from '../../../ui/src/Shell'
+import { day } from '../../../ui/src/Parts'
+import { Drive } from '../drive/Drive'
+import { collisions, destinations, filter } from '../drive/model'
+import { MountDialog } from './MountDialog'
+
+const uploads = vi.hoisted(() => [] as unknown[][])
+vi.mock('../../../contracts/src/client', async (actual) => ({
+  ...(await actual<object>()),
+  upload: async (...args: unknown[]) => {
+    uploads.push(args)
+  },
+}))
+
+const base: Item = {
+  id: 'root',
+  name: 'Media',
+  owner: 'mount:m',
+  parent: null,
+  head: 0,
+  kind: 'folder',
+  size: 0,
+  level: 1,
+  updated: '2026-01-01',
+  trashed: null,
+  tags: [],
+  star: false,
+  mount: 'm',
+}
+const file = (over: Partial<Item>): Item => ({
+  ...base,
+  id: 'f',
+  name: 'clip.mp4',
+  kind: 'file',
+  parent: 'root',
+  head: 1,
+  size: 10,
+  ...over,
+})
+const summary = (over: Partial<MountSummary> = {}): MountSummary => ({
+  id: 'm',
+  item: 'root',
+  name: 'Media',
+  writable: false,
+  available: true,
+  seen: '2026-01-01T00:00:00Z',
+  level: 1,
+  error: null,
+  ...over,
+})
+const state = (items: Item[], mounts: MountSummary[], admin = false): State => ({
+  instance: { name: 'DevDrive', banner: '', quota: 0, retention: 30 },
+  me: { id: 'me', handle: 'me', email: 'me@example.com', admin },
+  items,
+  mounts,
+  cursor: 0,
+  next: null,
+  usage: { max: 0, used: 0 },
+})
+let host: HTMLDivElement
+let root: ReturnType<typeof createRoot>
+const go = vi.fn()
+const find = (sel: string) => host.querySelector<HTMLElement>(sel)
+const text = () => host.textContent || ''
+const click = (el: HTMLElement | null) => act(async () => el!.click())
+const button = (label: string) =>
+  [...host.querySelectorAll<HTMLElement>('button')].find((b) =>
+    b.textContent?.trim().startsWith(label),
+  ) ?? null
+async function render(s: State, parts: string[], tree = false) {
+  await act(async () =>
+    root.render(
+      <Shell s={s} go={go} view={parts[0]} tree={vi.fn()} logout={vi.fn()}>
+        <Drive
+          s={s}
+          go={go}
+          parts={parts}
+          tree={tree}
+          refresh={async () => {}}
+          run={async (fn) => void (await fn())}
+          share={vi.fn()}
+        />
+      </Shell>,
+    ),
+  )
+}
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  uploads.length = 0
+})
+afterEach(async () => {
+  await act(() => root.unmount())
+  host.remove()
+  go.mockClear()
+  vi.unstubAllGlobals()
+})
+
+describe('model', () => {
+  const a = file({ id: 'a', name: 'A.txt' }),
+    sub = { ...base, id: 'sub', name: 'Sub', parent: 'root' },
+    mine = { ...base, id: 'mine', owner: 'me', mount: null }
+  it('keeps mounted items out of Shared and My Drive root', () => {
+    expect(filter([base, mine], 'shared', undefined, 'me', '', '', 'Name')).toEqual([])
+    expect(filter([base, mine], 'files', undefined, 'me', '', '', 'Name')).toEqual([mine])
+    expect(filter([base, a], 'mounts', undefined, 'me', '', '', 'Name')).toEqual([base])
+  })
+  it('finds collisions case-insensitively and same-mount destinations', () => {
+    expect(collisions([a], 'root', ['a.txt', 'b.txt'])).toEqual(['a.txt'])
+    expect(destinations([base, sub, a, mine], [a]).map((x) => x.id)).toEqual(['root', 'sub'])
+    expect(destinations([base, sub], [sub]).map((x) => x.id)).toEqual(['root'])
+    expect(destinations([base, mine], [mine])).toEqual([])
+  })
+})
+
+describe('mounted folders in Drive', () => {
+  it('hides navigation when there is nothing to open', async () => {
+    await render(state([], []), ['files'])
+    expect(button('Mounted folders')).toBeNull()
+    await render(state([base], [summary()]), ['files'])
+    expect(button('Mounted folders')).toBeTruthy()
+  })
+  it('shows read-only folders without upload, creation or change actions', async () => {
+    await render(state([base, file({})], [summary()]), ['files', 'root'])
+    expect(text()).toContain('Read-only')
+    expect(button('Upload')).toBeNull()
+    expect(button('New')).toBeNull()
+    await click(find('[aria-label="Actions for clip.mp4"]'))
+    const menu = find('dialog .menu')!.textContent
+    expect(menu).toContain('Download')
+    for (const hidden of ['Share', 'Rename', 'Move', 'Move to trash', 'Duplicate'])
+      expect(menu).not.toContain(hidden)
+  })
+  it('lets editors change files but never offers sharing', async () => {
+    const m = summary({ writable: true, level: 2 })
+    await render(state([{ ...base, level: 2 }, file({ level: 2 })], [m]), ['files', 'root'])
+    expect(button('Upload')).toBeTruthy()
+    await click(find('[aria-label="Actions for clip.mp4"]'))
+    const menu = find('dialog .menu')!.textContent
+    for (const shown of ['Rename', 'Move', 'Move to trash', 'Duplicate']) expect(menu).toContain(shown)
+    expect(menu).not.toContain('Share')
+  })
+  it('reports an outage instead of an empty folder', async () => {
+    await render(state([base], [summary({ available: false })]), ['files', 'root'])
+    expect(text()).toContain('This folder is unavailable')
+    expect(text()).toContain('Last connected')
+    expect(button('Try again')).toBeTruthy()
+    expect(text()).not.toContain('Nothing here yet')
+  })
+  it('offers permanent deletion only to administrators', async () => {
+    const trashed = file({ trashed: '2026-01-02', level: 2 })
+    await render(state([base, trashed], [summary({ writable: true, level: 2 })]), ['trash'])
+    await click(find('[aria-label="Actions for clip.mp4"]'))
+    expect(find('dialog .menu')!.textContent).not.toContain('Delete forever')
+    await act(() => root.unmount())
+    root = createRoot(host)
+    await render(
+      state([base, { ...trashed, level: 3 }], [summary({ writable: true, level: 3 })], true),
+      ['trash'],
+    )
+    await click(find('[aria-label="Actions for clip.mp4"]'))
+    expect(find('dialog .menu')!.textContent).toContain('Delete forever')
+    expect(find('dialog .menu')!.textContent).toContain('Restore to…')
+  })
+  it('asks about name conflicts and applies the choice to the upload', async () => {
+    const m = summary({ writable: true, level: 2 })
+    await render(state([{ ...base, level: 2 }, file({ level: 2 })], [m]), ['files', 'root'])
+    const input = find('input[type=file]') as HTMLInputElement
+    const files = [new File(['x'], 'clip.mp4'), new File(['y'], 'other.mp4')]
+    Object.defineProperty(input, 'files', { value: files, configurable: true })
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+    expect(text()).toContain('An item named “clip.mp4” already exists')
+    expect((find('input[value=keep]') as HTMLInputElement).checked).toBe(true)
+    await click(find('input[value=replace]'))
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    await act(async () => {})
+    expect(uploads.map((u) => [(u[0] as File).name, u[5]])).toEqual([
+      ['clip.mp4', 'replace'],
+      ['other.mp4', ''],
+    ])
+  })
+})
+
+describe('registration wizard', () => {
+  it('blocks overlapping directories, suggests a name and registers read-only by default', async () => {
+    const calls: Record<string, unknown>[] = []
+    const reply: Record<string, unknown> = {
+      roots: [{ name: 'media', available: true, writable: true, free: 100, total: 200 }],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body))
+        calls.push(body)
+        if (body.op === 'directories')
+          return Response.json({
+            root: 'media',
+            path: body.path,
+            name: body.path ? body.path.split('/').at(-1) : 'media',
+            writable: true,
+            free: 100,
+            total: 200,
+            mount: body.path === 'taken' ? 'Existing' : null,
+            blocked: null,
+            directories: body.path
+              ? []
+              : [
+                  { name: 'Movies', path: 'Movies', mount: null, blocked: null },
+                  { name: 'taken', path: 'taken', mount: 'Existing', blocked: null },
+                ],
+          })
+        return Response.json(reply[body.op] ?? { ok: true })
+      }),
+    )
+    const done = vi.fn()
+    await act(async () => root.render(<MountDialog close={vi.fn()} done={done} />))
+    await act(async () => {})
+    await click(button('taken'))
+    expect(text()).toContain('Already part of “Existing”')
+    expect((button('Next') as HTMLButtonElement).disabled).toBe(true)
+    await click(button('media'))
+    await click(button('Movies'))
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    expect((find('input[maxlength="80"]') as HTMLInputElement).value).toBe('Movies')
+    expect(text()).toContain('All administrators have access automatically')
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    expect(text()).toContain('DevDrive will never change files in this directory')
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    expect(calls.at(-1)).toMatchObject({
+      op: 'register',
+      root: 'media',
+      path: 'Movies',
+      name: 'Movies',
+      writable: false,
+      members: [],
+    })
+    expect(done).toHaveBeenCalled()
+  })
+})
+
+describe('trash', () => {
+  it('lists mounted and My Drive entries together with locations and expiry dates', async () => {
+    const gone = file({
+        id: 'gone',
+        name: 'old.mov',
+        trashed: '2026-03-01T00:00:00Z',
+        expires: '2026-03-31T12:00:00Z',
+      }),
+      mine = file({
+        id: 'mine',
+        name: 'notes.txt',
+        owner: 'me',
+        parent: null,
+        mount: null,
+        trashed: '2026-03-01T00:00:00Z',
+      })
+    await render(state([base, gone, mine], [summary()]), ['trash'])
+    expect(text()).toContain('old.mov')
+    expect(text()).toContain('notes.txt')
+    expect(text()).toContain('Deletes ' + day('2026-03-31T12:00:00Z'))
+    // My Drive trash follows the instance retention (30 days here).
+    expect(text()).toContain('Deletes ' + day(Date.parse('2026-03-01T00:00:00Z') + 30 * 86400000))
+    const location = find('select[aria-label="Location"]') as HTMLSelectElement
+    expect([...location.options].map((o) => o.text)).toEqual(['All locations', 'My Drive', 'Media'])
+    await act(async () => {
+      location.value = 'm'
+      location.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(text()).toContain('old.mov')
+    expect(text()).not.toContain('notes.txt')
+    await act(async () => {
+      location.value = 'drive'
+      location.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(text()).not.toContain('old.mov')
+    expect(text()).toContain('notes.txt')
+  })
+})

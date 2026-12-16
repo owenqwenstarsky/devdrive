@@ -3,7 +3,9 @@ import { db } from '../../../../../../packages/database/src/client'
 import { Fault, check } from '../../../../../../packages/domain/src/policy'
 import { command, list } from '../../../../../../packages/domain/src/items'
 import { gitAction } from '../../../../../../packages/domain/src/git'
-import { begin, download, limited, transfer } from '../../../../../../packages/storage/src/local'
+import { limited } from '../../../../../../packages/storage/src/local'
+import { begin, download, transfer } from '../../../../../../packages/storage/src/backend'
+import { browse, manage } from '../../../../../../packages/domain/src/mounts'
 import { ZodError } from 'zod'
 const json = (v: unknown, status = 200) =>
   new Response(
@@ -24,7 +26,7 @@ async function handle(r: Request) {
       const link = await db.shareLink.findFirst({ where: { id: hash(id), expires: { gt: new Date() } } })
       check(link, 'Link expired', 404)
       const file = await db.item.findUnique({ where: { id: link.item } })
-      check(file?.kind === 'file', 'File unavailable', 404)
+      check(file?.kind === 'file' && !file.mount, 'File unavailable', 404)
       url.search = '?save&v=' + link.version
       return await download(file.owner, file.id, new Request(url, { headers: r.headers }))
     }
@@ -35,6 +37,7 @@ async function handle(r: Request) {
     }
     if (r.method === 'GET') {
       if (route === 'download') return await download(user.id, id, r)
+      if (route === 'browse' && id) return json(await browse(user, id, url.searchParams))
       if (['items', 'search', 'changes'].includes(route)) return json(await list(user, url.searchParams))
     }
     if (route === 'uploads' && id)
@@ -42,6 +45,7 @@ async function handle(r: Request) {
     check(r.method === 'POST', 'Unknown route', 404)
     if (route === 'uploads') return json(await begin(user.id, await body()))
     if (route === 'git') return json(await gitAction(user.id, await body()))
+    if (route === 'mounts') return json(await manage(user, await body()))
     if (['items', 'shares'].includes(route)) return json(await command(user, await body()))
     throw new Fault('Unknown route', 404)
   } catch (e) {

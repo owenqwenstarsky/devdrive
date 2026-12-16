@@ -17,12 +17,18 @@ import {
   LogOut,
   File,
   CornerDownLeft,
+  HardDrive,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { State } from '../../contracts/src/client'
 import { views, routes, link } from '../../features/src/drive/model'
 import { Avatar } from './Parts'
-const pageIcons = [Folder, GitBranch, Clock3, Star, Users, Trash2]
+const pageIcons = [Folder, GitBranch, Clock3, Star, Users, HardDrive, Trash2]
+/** Navigation pages for this user. Mounted folders appear only when the user can open one. */
+export const pages = (s: State) =>
+  views
+    .map((name, i) => ({ name, route: routes[i], Icon: pageIcons[i] }))
+    .filter((p) => p.route !== 'mounts' || !!s.mounts?.length || s.me.admin)
 const kindNames: Record<string, string> = {
   folder: 'Folder',
   file: 'File',
@@ -103,7 +109,7 @@ export function Shell({
     modal !== 'Search'
       ? []
       : [
-          ...views.map((name, i) => ({ name, url: '/' + routes[i], Icon: pageIcons[i], hint: 'Page' })),
+          ...pages(s).map(({ name, route, Icon }) => ({ name, url: '/' + route, Icon, hint: 'Page' })),
           { name: 'Security', url: '/settings/security', Icon: Shield, hint: 'Settings' },
           ...s.items
             .filter((x) => !x.trashed)
@@ -173,20 +179,17 @@ export function Shell({
         <button className="flat" onClick={tree} aria-label="Folders">
           <Menu />
         </button>
-        {views.map((v, i) => {
-          const Icon = pageIcons[i]
-          return (
-            <button
-              key={v}
-              aria-current={routes[i] === view ? 'page' : undefined}
-              className={routes[i] === view ? 'active' : ''}
-              onClick={() => go('/' + routes[i])}
-            >
-              <Icon />
-              {v}
-            </button>
-          )
-        })}
+        {pages(s).map(({ name, route, Icon }) => (
+          <button
+            key={route}
+            aria-current={route === view ? 'page' : undefined}
+            className={route === view ? 'active' : ''}
+            onClick={() => go('/' + route)}
+          >
+            <Icon />
+            {name}
+          </button>
+        ))}
       </nav>
       {children}
       {modal && (
