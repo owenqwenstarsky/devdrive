@@ -99,7 +99,7 @@ export type RevisionInfo = {
 export type FormatInfo = {
   /** Format version of the head revision (1 for legacy rows, 0 when empty). */
   head: number
-  /** Version new writes must use for this kind. */
+  /** Version writes to this item must use: the kind's writer, never below the head's format. */
   write: number
   /** Versions this server accepts. */
   read: number[]
@@ -111,7 +111,7 @@ export type Detail = {
   body?: string
   head: number
   /** Most recent draft for this person (legacy field kept for older callers). */
-  draft?: { body: string; base: number }
+  draft?: DraftInfo
   /** Every draft this person has for the item, one per editor session. */
   drafts?: DraftInfo[]
   comments: CommentInfo[]
@@ -122,6 +122,38 @@ export type Detail = {
   live?: boolean
   /** People with access, for mentions and assignment. */
   members?: Member[]
+}
+/** Draft write acknowledgement. `sequence` is the durable sequence for this session. */
+export type DraftAck = { session: string; sequence: number; updated: string }
+/** Response to save and restoreVersion: the updated item and the revision that holds the content. */
+export type SaveResult = Item & { revision: number; session?: string; sequence?: number | null }
+/** A Drive item resolved by ID (for example an image inserted into a document). */
+export type AssetInfo = {
+  id: string
+  name: string
+  kind: string
+  head: number
+  size: number
+  updated: string
+}
+/**
+ * Request fields for draft and save (see packages/domain/src/items.ts).
+ * draft:  { id, base, value, session, sequence, writer, device } -> DraftAck
+ * save:   { id, base, value, session, sequence, writer, request, label? } -> SaveResult
+ */
+export type WriteRequest = {
+  id: string
+  /** Revision the body was edited from. Saves require it to be the current head. */
+  base: number
+  value: string
+  session?: string
+  sequence?: number
+  /** Format version the client writes (FormatInfo.write). Omitted means 1. */
+  writer?: number
+  device?: string
+  /** Idempotency key: retrying a save with the same key returns the same revision. */
+  request?: string
+  label?: string
 }
 /** Typed error codes returned with failures. */
 export type ErrorCode =
@@ -173,10 +205,32 @@ export async function request<T>(path: string, b?: object, method = b ? 'POST' :
     body: b instanceof Blob ? b : b ? JSON.stringify(b) : undefined,
     cache: 'no-store',
   })
-  const data = await res.json()
+  // Proxies and crashed servers may answer with HTML or nothing; never let parsing hide the status.
+  const text = await res.text()
+  let data: { error?: unknown; code?: ErrorCode; details?: Record<string, unknown> } | undefined
+  try {
+    data = text ? JSON.parse(text) : undefined
+  } catch {
+    data = undefined
+  }
   if (!res.ok)
-    throw new RequestError(data.error || 'Request failed', res.status, data.code, data.details)
-  return data
+    throw new RequestError(
+      typeof data?.error === 'string' && data.error ? data.error : failure(res.status),
+      res.status,
+      data?.code,
+      data?.details,
+    )
+  if (data === undefined) throw new RequestError('Unexpected response from server', res.status)
+  return data as T
+}
+/** Message for a failure without a usable JSON body. */
+export function failure(status: number) {
+  if (status === 401) return 'Sign in to continue'
+  if (status === 413) return 'Request too large'
+  if (status === 429) return 'Too many requests. Try again shortly.'
+  if (status === 507) return 'Server storage is full'
+  if (status >= 500) return 'Server unavailable. Try again.'
+  return 'Request failed (' + status + ')'
 }
 export const action = <T = Item>(op: string, data: object = {}) => request<T>('items', { ...data, op })
 export const detail = (id: string, base?: number) => action<Detail>('detail', { id, base })

@@ -1,5 +1,6 @@
 import type { Tx } from '../../database/src/client'
-import { check, access, chain, capabilities } from './policy'
+import type { Member } from '../../contracts/src/client'
+import { check, access, chain, capabilities, canComment, type NodeInfo } from './policy'
 export async function path(tx: Tx, id: string) {
   const list = [],
     seen = new Set<string>()
@@ -43,9 +44,36 @@ export async function visible(tx: Tx, user: string) {
         parent: list.length > 1 && access(list.slice(1), user) ? x.parent : null,
         size: Number(x.size),
         level,
+        comment: canComment(list, user, true),
+        live: x.live,
         star: stars.has(x.id),
       },
     ]
+  })
+}
+/** People with access through this path (owner plus grants up the folder chain), for mentions. */
+export function memberAccess(path: NodeInfo[]) {
+  if (!path.length) return []
+  const ids = new Set([path[0].owner, ...path.flatMap((x) => x.grants.map((g) => g.user))])
+  return [...ids].flatMap((id) => {
+    const caps = capabilities(path, id)
+    return caps.view ? [{ id, level: caps.level, comment: caps.comment }] : []
+  })
+}
+/** Resolve members to handles. Emails are shown only to people who can share (they manage access). */
+export async function members(tx: Tx, path: NodeInfo[], showEmail: boolean): Promise<Member[]> {
+  const list = memberAccess(path)
+  const users = new Map(
+    (
+      await tx.user.findMany({
+        where: { id: { in: list.map((m) => m.id) } },
+        select: { id: true, handle: true, email: true },
+      })
+    ).map((u) => [u.id, u]),
+  )
+  return list.flatMap((m) => {
+    const u = users.get(m.id)
+    return u ? [{ ...m, handle: u.handle, ...(showEmail && { email: u.email }) }] : []
   })
 }
 export async function quota(tx: Tx, owner: string, extra: bigint, except?: string) {

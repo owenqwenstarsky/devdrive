@@ -23,7 +23,7 @@ export async function limited(r: Request, max: number) {
     size += value.length
     if (size > max) {
       await reader.cancel()
-      throw new Fault('Too large', 413)
+      throw new Fault('Too large', 413, 'too_large')
     }
     chunks.push(Buffer.from(value))
   }
@@ -49,7 +49,7 @@ export async function begin(user: string, input: unknown) {
     const folder = !node && parent ? await need(tx, user, parent, 2) : null
     check(!folder || folder.kind === 'folder')
     const owner = node?.owner ?? folder?.owner ?? user
-    check((await quota(tx, owner, BigInt(b.size))).allowed, 'Storage quota exceeded', 409)
+    check((await quota(tx, owner, BigInt(b.size))).allowed, 'Storage quota exceeded', 409, 'quota')
     return tx.upload.create({
       data: {
         user,
@@ -114,7 +114,7 @@ export async function transfer(user: string, id: string, verb: string, start: nu
       ? await need(tx, user, u.item, 2)
       : await tx.item.create({ data: { owner: u.owner, parent: u.parent, name: u.name, kind: 'file' } })
     fresh(u.base, target.head)
-    check((await quota(tx, u.owner, u.size, id)).allowed, 'Storage quota exceeded', 409)
+    check((await quota(tx, u.owner, u.size, id)).allowed, 'Storage quota exceeded', 409, 'quota')
     await link(temp, file(id)).catch((err) => {
       if (err.code !== 'EEXIST') throw err
     })
