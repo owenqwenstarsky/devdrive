@@ -33,10 +33,15 @@
   box-sizing: border-box;
   transform-origin: center;
 }
+/* Sized here as well as by its attributes: the app's `button svg` rule (17px icons) would otherwise
+   shrink shapes in thumbnails that sit inside buttons (layout list, layout rail). */
 :is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-shape {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: visible;
+  stroke-width: 1;
 }
 :is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-text {
   position: absolute;
@@ -325,6 +330,15 @@
 .editor-root[data-kind='slides'] .sl-badge.is-active {
   outline: 2px solid #fff;
 }
+/* Compact pills: keep their icons at the size they ask for rather than the app's 17px button icons. */
+.editor-root[data-kind='slides'] .sl-badge svg {
+  width: 12px;
+  height: 12px;
+}
+.editor-root[data-kind='slides'] .sl-slide-badge svg {
+  width: 13px;
+  height: 13px;
+}
 .editor-root[data-kind='slides'] .sl-slide-badge {
   position: absolute;
   top: -12px;
@@ -446,6 +460,7 @@
 .editor-root[data-kind='slides'] .sl-table-edit input:focus {
   outline: calc(2px / var(--z, 1)) solid var(--accent);
   outline-offset: calc(-2px / var(--z, 1));
+  box-shadow: none;
 }
 
 /* Animation preview on the stage */
@@ -652,11 +667,13 @@
 
 /* ───────────────────────── Speaker notes ───────────────────────── */
 
+/* A <section>: the app's `section` rule adds 16px block margins. */
 .editor-root[data-kind='slides'] .sl-notes {
   position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
+  margin: 0;
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
@@ -727,6 +744,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  margin: 0;
   padding: 12px 14px 14px;
   border-bottom: 1px solid var(--line);
 }
@@ -771,6 +789,11 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+/* The app gives controls inside a <label> a 6px top margin (stacked form fields); these labels lay
+   their controls out in rows, where the margin pushes each control below its label. */
+.editor-root[data-kind='slides'] label :is(input, select, textarea) {
+  margin-top: 0;
 }
 .editor-root[data-kind='slides'] .sl-row-control > select,
 .editor-root[data-kind='slides'] .sl-row-control > input:not([type='checkbox'], [type='color']) {
@@ -1107,6 +1130,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-width: none;
+  margin: 0;
 }
 .editor-root[data-kind='slides'] .sl-form > label:not(.sl-check) {
   display: grid;
@@ -1363,6 +1388,12 @@
   min-height: 0;
   padding: 16px;
 }
+/* Sections and the jump form: the app's `section` and `form` rules add 16px block margins (and make
+   forms stacked flex columns). */
+.sl-presenter-doc .sl-presenter-main section,
+.sl-presenter-doc .sl-jump {
+  margin: 0;
+}
 .sl-presenter-doc .sl-presenter-current {
   display: flex;
   flex-direction: column;
@@ -1389,6 +1420,9 @@
   border-color: var(--accent-line, #ff762f8c);
   background: var(--accent-soft, #ff762f17);
   color: var(--accent-text, #ff9a63);
+}
+.sl-presenter-doc .sl-jump {
+  display: flex;
 }
 .sl-presenter-doc .sl-jump input {
   width: 96px;
@@ -1692,6 +1726,8 @@
   body:has(> .sl-print-root) > :not(.sl-print-root) {
     display: none !important;
   }
+  /* The app paints html and body dark; that shows on paper when background graphics are printed. */
+  html:has(> body > .sl-print-root),
   body:has(> .sl-print-root) {
     background: #fff !important;
   }
@@ -1705,11 +1741,13 @@
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
+  /* A <section>: the app's `section` rule adds 16px block margins. */
   .sl-print-root .sl-print-page {
     display: grid;
     align-content: start;
     justify-content: center;
     gap: 8mm 4mm;
+    margin: 0;
     break-after: page;
   }
   .sl-print-root .sl-print-page:last-child {

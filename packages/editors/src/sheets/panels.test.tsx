@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
@@ -301,5 +302,52 @@ describe('named ranges panel', () => {
     )
     expect(el.querySelector('form')).toBeNull()
     expect(el.textContent).toContain('View only')
+  })
+})
+
+/* The app stylesheet (packages/ui/src/tokens.css) styles bare elements globally; tests have no layout,
+   so these checks pin the resets that keep those rules off sheet markup. */
+describe('sheet styles vs the app’s global element rules', () => {
+  const css = (file: string) =>
+    readFileSync(new URL(file, import.meta.url), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\s+/g, ' ')
+  /** Declarations of the rule whose selector list is exactly `selector`. */
+  const rule = (src: string, selector: string) => {
+    const at = src.indexOf(selector + ' {')
+    expect(at, selector).toBeGreaterThanOrEqual(0)
+    return src.slice(at + selector.length + 2, src.indexOf('}', at))
+  }
+  const sheets = css('./sheets.css')
+  const panels = css('./panels.css')
+  const S = ".editor-root[data-kind='sheet']"
+
+  test('the name box form is neither a stacked flex column nor offset by form margins', () => {
+    const r = rule(sheets, S + ' .sg-namebox')
+    expect(r).toContain('display: block;')
+    expect(r).toContain('margin: 0;')
+    // Fixed-height fields opt out of the app's 36px control minimum.
+    expect(rule(sheets, S + ' .sg-namebox input')).toContain('min-height: 0;')
+    expect(rule(sheets, S + ' .sg-tab-rename input')).toContain('min-height: 0;')
+  })
+
+  test('panel sections, forms, rows and labelled controls reset the app’s form layout', () => {
+    expect(rule(panels, S + ' .sp')).toContain('margin: 0;')
+    expect(rule(panels, S + ' :is(.sp, .sp-popover-body) form')).toContain('margin: 0;')
+    // Some .sp-row elements are <form>s, which the app makes columns.
+    expect(rule(panels, S + ' .sp-row')).toContain('flex-direction: row;')
+    expect(rule(panels, S + ' label :is(input, select, textarea)')).toContain('margin-top: 0;')
+    expect(rule(panels, S + ' .sp-table :is(th, td)')).toContain('border: 0;')
+  })
+
+  test('print rules only hide the page while a sheet prints and reset the app’s cell styles', () => {
+    expect(panels).not.toContain('body > *:not(.sheet-print)')
+    expect(rule(panels, 'body:has(> .sheet-print) > :not(.sheet-print)')).toContain(
+      'display: none !important;',
+    )
+    const cells = rule(panels, '.sheet-print :is(th, td)')
+    expect(cells).toContain('border: 0;')
+    expect(cells).toContain('background: none;')
+    expect(rule(panels, '.sheet-print-page')).toContain('margin: 0;')
   })
 })

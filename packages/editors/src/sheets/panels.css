@@ -1,13 +1,25 @@
 /* Sheet panels, popovers, charts and print output. Scoped under the sheet editor root, except the
    print container, which is appended to <body> while printing. */
 
+/* Panels are <section>s and their forms <form>s: the app gives both 16px block margins (and forms a
+   600px max width), which add gaps around every panel and form. */
 .editor-root[data-kind='sheet'] .sp {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin: 0;
   padding: 12px;
   color: var(--text);
   font-size: 13px;
+}
+.editor-root[data-kind='sheet'] :is(.sp, .sp-popover-body) form {
+  max-width: none;
+  margin: 0;
+}
+/* The app puts a 6px top margin on controls inside a <label> (stacked fields); here the labels set
+   their own gaps, and in rows the margin pushes the control off the label's line. */
+.editor-root[data-kind='sheet'] label :is(input, select, textarea) {
+  margin-top: 0;
 }
 .editor-root[data-kind='sheet'] .sp-h {
   margin: 0;
@@ -30,8 +42,10 @@
   flex-direction: column;
   gap: 8px;
 }
+/* Row direction stated: some rows are <form>s, which the app makes columns. */
 .editor-root[data-kind='sheet'] .sp-row {
   display: flex;
+  flex-direction: row;
   align-items: flex-end;
   gap: 6px;
 }
@@ -89,6 +103,7 @@
   border-radius: var(--radius);
 }
 .editor-root[data-kind='sheet'] .sp-fieldset > legend {
+  margin: 0;
   padding: 0 4px;
   color: var(--muted);
   font-size: 12px;
@@ -253,8 +268,10 @@
   font-size: 12px;
   white-space: nowrap;
 }
+/* `border: 0` first: the app draws a full border around every th and td. */
 .editor-root[data-kind='sheet'] .sp-table :is(th, td) {
   padding: 3px 8px;
+  border: 0;
   border-bottom: 1px solid var(--line);
   text-align: left;
 }
@@ -313,6 +330,11 @@
 .editor-root[data-kind='sheet'] .sp-chip-x {
   padding: 0 8px 0 2px;
   color: var(--muted);
+}
+/* The app sizes every button icon at 17px, too big for a 26px pill. */
+.editor-root[data-kind='sheet'] .sp-chip-x svg {
+  width: 12px;
+  height: 12px;
 }
 .editor-root[data-kind='sheet'] .sp-popover {
   position: absolute;
@@ -444,6 +466,7 @@
 }
 .editor-root[data-kind='sheet'] .sp-chart-table :is(th, td) {
   padding: 2px 8px;
+  border: 0;
   border-bottom: 1px solid var(--line);
   text-align: right;
 }
@@ -467,8 +490,15 @@
   display: none;
 }
 @media print {
-  body > *:not(.sheet-print) {
+  /* Only while a sheet is printing: editors.css loads on every page, and an unconditional rule here
+     blanked every other print (slides, docs, any app page). */
+  body:has(> .sheet-print) > :not(.sheet-print) {
     display: none !important;
+  }
+  /* The app paints html and body dark; that shows on paper when background graphics are printed. */
+  html:has(> body > .sheet-print),
+  body:has(> .sheet-print) {
+    background: #fff !important;
   }
   .sheet-print {
     display: block;
@@ -478,18 +508,27 @@
       10pt system-ui,
       sans-serif;
   }
+  /* Pages are <section>s: the app makes sections flex columns with 16px block margins. */
   .sheet-print-page {
+    display: block;
+    margin: 0;
     break-after: page;
   }
   .sheet-print-page:last-child {
     break-after: auto;
   }
+  /* The app's `table { width: 100% }` would stretch the columns across the page; printSheet sets the
+     width from the column widths. */
   .sheet-print table {
     border-collapse: collapse;
     table-layout: fixed;
   }
+  /* Reset the app's th/td borders and dark header fill: without this, "gridlines off" still printed
+     gridlines and repeated header rows could print near-black. */
   .sheet-print :is(th, td) {
     padding: 1px 4px;
+    border: 0;
+    background: none;
     overflow: hidden;
     white-space: nowrap;
     text-align: left;

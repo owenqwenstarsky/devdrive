@@ -34,12 +34,19 @@
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
+/* A <form>: the app styles forms as stacked flex columns with 16px block margins and a max width,
+   which pushed the name box down and made the formula bar 32px taller. */
 .editor-root[data-kind='sheet'] .sg-namebox {
   position: relative;
+  display: block;
+  max-width: none;
+  margin: 0;
 }
+/* Inputs here set min-height too: the app's 36px control minimum would override their heights. */
 .editor-root[data-kind='sheet'] .sg-namebox input {
   width: 100%;
   height: 28px;
+  min-height: 0;
   padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -91,6 +98,8 @@
 .editor-root[data-kind='sheet'] .sg-namebox input:focus-visible {
   outline: 2px solid var(--sg-focus);
   outline-offset: -1px;
+  /* Without the app's orange focus glow on fields: one focus ring. */
+  box-shadow: none;
 }
 .editor-root[data-kind='sheet'] .sg-formula-info {
   grid-column: 3;
@@ -630,10 +639,14 @@
   display: flex;
   align-items: center;
 }
+/* Block, not the app's inline-flex buttons: text-overflow only ellipsizes text in a block container.
+   The line height centers the name above the 3px color bar. */
 .editor-root[data-kind='sheet'] .sg-tab {
+  display: block;
   height: 30px;
   max-width: 220px;
   padding: 0 12px;
+  line-height: 27px;
   border: 0;
   border-bottom: 3px solid var(--tab-color, transparent);
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
@@ -688,6 +701,7 @@
 .editor-root[data-kind='sheet'] .sg-tab-rename input {
   width: 140px;
   height: 26px;
+  min-height: 0;
   padding: 0 6px;
   border: 1px solid var(--sg-focus);
   border-radius: var(--radius-sm);

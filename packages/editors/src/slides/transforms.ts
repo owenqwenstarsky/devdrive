@@ -62,6 +62,23 @@ export function fitZoom(slide: Size, area: Size, padding = 24) {
   return clamp(Math.min(w / slide.width, h / slide.height), 0.05, 4)
 }
 
+/**
+ * The area fit zoom fills: the scrolling work area's border box. Its client box loses the width of
+ * any scrollbar, and those show up exactly when the stage is still at a previous, larger zoom (just
+ * after a panel opens or the window narrows); measuring them made the fit depend on stale state and
+ * settle over several frames. Null while the element has no size (hidden or not laid out yet).
+ */
+export function fitArea(el: {
+  offsetWidth: number
+  offsetHeight: number
+  clientWidth: number
+  clientHeight: number
+}): Size | null {
+  const width = Math.max(el.offsetWidth, el.clientWidth),
+    height = Math.max(el.offsetHeight, el.clientHeight)
+  return width > 0 && height > 0 ? { width, height } : null
+}
+
 /* ───────────────────────── Resize and rotate ───────────────────────── */
 
 export type Handle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'

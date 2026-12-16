@@ -21,6 +21,7 @@ import { boxOf } from './geometry'
 import { domToParagraphs, paragraphsToHtml } from './InlineText'
 import { makeShape } from './Insert'
 import { AudienceSurface } from './Presenter'
+import { PresenterView } from './PresenterView'
 import { audienceFrame } from './present'
 import { buildScene } from './scene'
 import { deterministicIds, mockSession, type MockSession } from './testkit'
@@ -212,6 +213,48 @@ describe('audience surface', () => {
     // The empty subtitle placeholder is not drawn for the audience.
     const sub = s.objects.find((o) => o.placeholder === 'subtitle')!
     expect(host.querySelector(`[data-object="${sub.id}"]`)).toBeNull()
+  })
+
+  test('the presenter laser maps the pointer through the slide, not the frame that centers it', () => {
+    const f = blankSlides()
+    const frame = audienceFrame(f, f.slides[0].id, 0)!
+    const pointAt = vi.fn()
+    const host = mount(
+      <PresenterView
+        current={frame}
+        next={null}
+        notes=""
+        position={1}
+        total={1}
+        elapsed={0}
+        slideElapsed={0}
+        paused={false}
+        onPause={() => {}}
+        onReset={() => {}}
+        controls={{
+          nav: () => {},
+          blank: null,
+          setBlank: () => {},
+          laser: true,
+          setLaser: () => {},
+          pointAt,
+          exit: () => {},
+        }}
+        laserAt={null}
+        ended={false}
+      />,
+    )
+    const rect = (left: number, top: number) => () =>
+      ({ left, top, right: left, bottom: top, width: 0, height: 0, x: left, y: top }) as DOMRect
+    // The frame fills its column; the 720px slide sits centered inside it.
+    const frameEl = host.querySelector<HTMLElement>('.sl-presenter-frame')!
+    frameEl.getBoundingClientRect = rect(0, 0)
+    frameEl.querySelector<HTMLElement>('.sl-scene-box')!.getBoundingClientRect = rect(40, 110)
+    const scale = 720 / f.size.width
+    pointer(frameEl, 'pointermove', 40 + 960 * scale, 110 + 540 * scale)
+    const p = pointAt.mock.calls.at(-1)![0]
+    expect(p.x).toBeCloseTo(960, 6)
+    expect(p.y).toBeCloseTo(540, 6)
   })
 })
 
@@ -518,6 +561,37 @@ describe('slides journey', () => {
     expect(strip.getAttribute('aria-label')).toBe('Slides')
     expect(j.el.querySelectorAll('.sl-film-item')).toHaveLength(2)
     expect(j.el.querySelectorAll('.sl-film-thumb .sl-scene-box')).toHaveLength(2)
+  })
+
+  test('a transition preview leaves the stage when it ends and does not replay on other slides', async () => {
+    let f = blankSlides()
+    f = applyOps(f, insertSlide(f, f.slides[0].id).ops).root
+    f = applyOps(f, [
+      set(['slides', f.slides[0].id, 'transition'], { type: 'push', duration: 400 }),
+      set(['slides', f.slides[1].id, 'transition'], { type: 'fade', duration: 400 }),
+    ]).root
+    const j = setup(f)
+    const wrap = () => j.el.querySelector<HTMLElement>('.sl-stage-wrap')!
+    expect(wrap().className).not.toMatch(/sl-tr/)
+    const panel = mount(<>{j.panels.get('motion')!.render()}</>)
+    const preview = [...panel.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Preview'),
+    )!
+    act(() => preview.click())
+    expect(wrap().classList).toContain('sl-tr-push')
+    // An animation ending inside the stage (an object's effect) is not the preview ending.
+    act(() => {
+      j.stage().dispatchEvent(new Event('animationend', { bubbles: true }))
+    })
+    expect(wrap().classList).toContain('sl-tr-push')
+    act(() => {
+      for (const type of ['animationend', 'webkitAnimationEnd'])
+        wrap().dispatchEvent(new Event(type, { bubbles: true }))
+    })
+    // The editor's reveal keeps a clip-path at its end that cuts off handles above the slide.
+    expect(wrap().className).not.toMatch(/sl-tr/)
+    expect(await j.run('slide.next')).toBe(true)
+    expect(wrap().className).not.toMatch(/sl-tr/)
   })
 
   test('read-only viewers can present and navigate but not edit', async () => {

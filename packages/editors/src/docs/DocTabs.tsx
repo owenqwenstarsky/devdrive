@@ -93,7 +93,17 @@ export function DocTabs({
   onMove,
 }: DocTabsProps) {
   const [menu, setMenu] = useState<string | null>(null)
+  // The menu is a fixed popover placed under its tab: an absolute one would be clipped by the
+  // strip, which scrolls horizontally.
+  const [menuAt, setMenuAt] = useState<{ top: number; left: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  const openMenu = (id: string, tab: Element | null) => {
+    const r = tab?.getBoundingClientRect()
+    setMenuAt(
+      r ? { top: r.bottom + 4, left: Math.max(8, Math.min(r.left, window.innerWidth - 196)) } : null,
+    )
+    setMenu(id)
+  }
   useEffect(() => {
     if (!menu) return
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setMenu(null)
@@ -123,7 +133,7 @@ export function DocTabs({
     }
   }
   return (
-    <div className="doc-tabs" ref={ref}>
+    <div className="doc-tabs" ref={ref} onScroll={() => menu && setMenu(null)}>
       <div role="tablist" aria-label="Document tabs">
         {tabs.map((t, i) => (
           <span key={t.id} className={'doc-tab-item' + (t.id === active ? ' is-active' : '')}>
@@ -139,7 +149,7 @@ export function DocTabs({
               onContextMenu={(e) => {
                 if (!canEdit) return
                 e.preventDefault()
-                setMenu(t.id)
+                openMenu(t.id, e.currentTarget.parentElement)
               }}
               title={t.title}
             >
@@ -152,7 +162,9 @@ export function DocTabs({
                 aria-label={'Options for ' + t.title}
                 aria-haspopup="menu"
                 aria-expanded={menu === t.id}
-                onClick={() => setMenu(menu === t.id ? null : t.id)}
+                onClick={(e) =>
+                  menu === t.id ? setMenu(null) : openMenu(t.id, e.currentTarget.parentElement)
+                }
               >
                 <ChevronDown size={14} />
               </button>
@@ -161,6 +173,7 @@ export function DocTabs({
               <div
                 className="doc-popover doc-menu doc-tab-popup"
                 role="menu"
+                style={menuAt ?? undefined}
                 onKeyDown={(e) => e.key === 'Escape' && setMenu(null)}
               >
                 {(

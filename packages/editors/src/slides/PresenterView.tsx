@@ -64,7 +64,10 @@ export function PresenterView({
   const scale = width / current.scene.width
   const move = (e: PointerEvent<HTMLDivElement>) => {
     if (!controls.laser) return
-    const r = e.currentTarget.getBoundingClientRect()
+    // Measure the slide, not the frame: the frame fills its column and centers the slide, so its
+    // corner is offset from the slide's by the centering margins.
+    const slide = e.currentTarget.querySelector('.sl-scene-box') ?? e.currentTarget
+    const r = slide.getBoundingClientRect()
     controls.pointAt({ x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale })
   }
   return (

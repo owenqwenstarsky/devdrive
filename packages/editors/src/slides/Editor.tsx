@@ -40,6 +40,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
+import { flushSync } from 'react-dom'
 import type { Item } from '../../../contracts/src/client'
 import { useCommands, useRegistry, type Command } from '../commands/registry'
 import { findShortcut } from '../commands/shortcuts'
@@ -131,7 +132,7 @@ import { shapeKinds, shapeLabels, type ShapeKind } from './shapes'
 import { ThemePanel } from './Theme'
 import { finalFrame } from './timeline'
 import { TransitionSection, transitionStyle, useReducedMotion } from './Transitions'
-import { fitZoom, type AlignMode } from './transforms'
+import { fitArea, fitZoom, type AlignMode } from './transforms'
 import { ZoomControl, stepZoom, zoomLabel, type ZoomSetting } from './Zoom'
 import { requestComment } from '../review/compose'
 
@@ -193,6 +194,10 @@ export function SlidesEditor({ host, session, setAnchors }: KindEditorProps<Slid
   const [findHit, setFindHit] = useState<FindMatch | null>(null)
   const [motion, setMotion] = useState<null | 'animations'>(null)
   const [transitionKey, setTransitionKey] = useState(0)
+  // The slide whose transition preview is playing. Cleared when the effect ends: its classes would
+  // otherwise stay on the stage, keeping the reveal's clip-path (which cuts off handles and badges
+  // above the slide) and replaying the effect when another slide with a different transition opens.
+  const [transitionPreview, setTransitionPreview] = useState<string | null>(null)
   const [sessionTimings, setAutoAdvance] = useState<Record<string, number> | null>(null)
   // Saved timings (slide.transition.advance) apply to everyone; fresh rehearsals win for this session.
   const savedTimings = useMemo(() => {
@@ -244,17 +249,27 @@ export function SlidesEditor({ host, session, setAnchors }: KindEditorProps<Slid
     if (cropping && !target.objects.some((o) => o.id === cropping)) setCropping(null)
   })
 
-  // Fit zoom follows the work area.
+  // Fit zoom follows the work area. The area is measured including scrollbars (fitArea), and resizes
+  // render synchronously: with a plain state update the browser paints one frame of the previous,
+  // larger stage, which overflows the narrowed viewport to the right and flashes scrollbars that then
+  // re-trigger the fit. Observing the border box keeps those scrollbars from re-firing the observer.
   useLayoutEffect(() => {
     const el = viewportRef.current
     if (!el) return
-    const update = () => {
-      if (el.clientWidth && el.clientHeight)
-        setFit(fitZoom(file.size, { width: el.clientWidth, height: el.clientHeight }, 32))
+    const fitNow = () => {
+      const area = fitArea(el)
+      return area && fitZoom(file.size, area, 32)
     }
-    update()
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null
-    ro?.observe(el)
+    const first = fitNow()
+    if (first) setFit(first)
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            const z = fitNow()
+            if (z) flushSync(() => setFit(z))
+          })
+        : null
+    ro?.observe(el, { box: 'border-box' })
     return () => ro?.disconnect()
   }, [file.size, notesShown, mode])
 
@@ -2136,7 +2151,10 @@ export function SlidesEditor({ host, session, setAnchors }: KindEditorProps<Slid
           slides={slidesForSettings}
           readOnly={readOnly}
           commit={(ops, label) => commit(ops, label)}
-          onPreview={() => setTransitionKey((k) => k + 1)}
+          onPreview={() => {
+            setTransitionKey((k) => k + 1)
+            setTransitionPreview(transitionStyle(slide.transition, reduce).className ? slide.id : null)
+          }}
           reduce={reduce}
         />
         <AnimationsSection
@@ -2273,7 +2291,10 @@ export function SlidesEditor({ host, session, setAnchors }: KindEditorProps<Slid
   )
 
   const slideBadge = badges.slides.get(slide.id)
-  const tr = transitionKey ? transitionStyle(slide.transition, reduce) : { className: '', style: {} }
+  const tr =
+    transitionPreview === slide.id
+      ? transitionStyle(slide.transition, reduce)
+      : { className: '', style: {} }
 
   return (
     <div className="sl-editor" ref={rootRef} data-mode={mode} data-readonly={readOnly || undefined}>
@@ -2314,7 +2335,14 @@ export function SlidesEditor({ host, session, setAnchors }: KindEditorProps<Slid
       )}
       <div className="sl-main">
         <div className="sl-viewport" ref={viewportRef}>
-          <div className={'sl-stage-wrap ' + tr.className} style={tr.style} key={'tr' + transitionKey}>
+          <div
+            className={'sl-stage-wrap ' + tr.className}
+            style={tr.style}
+            key={'tr' + transitionKey}
+            onAnimationEnd={(e) => {
+              if (e.target === e.currentTarget) setTransitionPreview(null)
+            }}
+          >
             <Canvas
               file={file}
               target={target}

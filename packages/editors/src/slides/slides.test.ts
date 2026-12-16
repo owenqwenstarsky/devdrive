@@ -1,6 +1,7 @@
 // Slides editor invariants (in-memory, deterministic IDs): transforms and their inverses, snapping,
 // grouping, ordering, duplication, theme inheritance, animation timeline, presenting, find/replace,
 // clipboard, comments anchors, version diff and v1 migration.
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { fixtures } from '../fixtures'
 import { blankSlides, defaultTheme } from '../model/defaults'
@@ -47,6 +48,8 @@ import { layoutText, shrinkToFit } from './text'
 import { themePresets } from './Theme'
 import { finalFrame, frameAt, schedule } from './timeline'
 import {
+  fitArea,
+  fitZoom,
   objectToScreen,
   resizeBox,
   rotateBoxes,
@@ -155,6 +158,35 @@ describe('transforms', () => {
       near(after.x, before.x)
       near(after.y, before.y)
     }
+  })
+
+  test('fit zoom measures the work area with its scrollbars, so it is the same whether or not they show', () => {
+    const slide = { width: 1920, height: 1080 }
+    const SCROLLBAR = 15
+    for (const [w, h] of [
+      [1180, 640],
+      [700, 900],
+      [2400, 600],
+      [361, 203],
+    ]) {
+      const plain = fitArea({ offsetWidth: w, offsetHeight: h, clientWidth: w, clientHeight: h })!
+      // Scrollbars from a stage still at a previous, larger zoom take room from the client box only.
+      const scrolled = fitArea({
+        offsetWidth: w,
+        offsetHeight: h,
+        clientWidth: w - SCROLLBAR,
+        clientHeight: h - SCROLLBAR,
+      })!
+      expect(scrolled).toEqual(plain)
+      const z = fitZoom(slide, plain, 32)
+      // The fitted stage plus the work area's 16px CSS padding fits even if a scrollbar shows
+      // (objects on the pasteboard can still overflow and add one).
+      expect(slide.width * z + 2 * 16).toBeLessThanOrEqual(w - SCROLLBAR)
+      expect(slide.height * z + 2 * 16).toBeLessThanOrEqual(h - SCROLLBAR)
+      // It fills one dimension up to the margin.
+      expect(Math.max((slide.width * z) / (w - 64), (slide.height * z) / (h - 64))).toBeCloseTo(1, 6)
+    }
+    expect(fitArea({ offsetWidth: 0, offsetHeight: 0, clientWidth: 0, clientHeight: 0 })).toBeNull()
   })
 
   test('resizing a rotated box keeps the opposite corner fixed in slide space', () => {
@@ -805,5 +837,39 @@ describe('session transactions', () => {
     const o = makeTextBox(f.size)
     valid(apply(f, insertObjects(slideTarget(f.slides[0]), [o])))
     expect(defaultTheme().id).toBeTruthy()
+  })
+})
+
+/* ───────────────────────── Stylesheet vs the app's element rules ───────────────────────── */
+
+// The app stylesheet (packages/ui/src/tokens.css) styles bare elements globally and tests have no
+// layout, so these checks pin the resets that keep those rules off slides markup.
+describe('slides styles vs the app’s global element rules', () => {
+  const css = readFileSync(new URL('./slides.css', import.meta.url), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\s+/g, ' ')
+  const rule = (selector: string) => {
+    const at = css.indexOf(selector + ' {')
+    expect(at, selector).toBeGreaterThanOrEqual(0)
+    return css.slice(at + selector.length + 2, css.indexOf('}', at))
+  }
+  const E = ".editor-root[data-kind='slides']"
+
+  test('shapes fill their object even inside buttons (`button svg` is 17px app-wide)', () => {
+    const r = rule(
+      ":is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-shape",
+    )
+    expect(r).toContain('width: 100%;')
+    expect(r).toContain('height: 100%;')
+  })
+
+  test('sections, forms and labelled controls drop the app’s form spacing', () => {
+    for (const s of [E + ' .sl-section', E + ' .sl-notes', E + ' .sl-form'])
+      expect(rule(s), s).toContain('margin: 0;')
+    expect(rule(E + ' label :is(input, select, textarea)')).toContain('margin-top: 0;')
+    expect(rule('.sl-presenter-doc .sl-presenter-main section, .sl-presenter-doc .sl-jump')).toContain(
+      'margin: 0;',
+    )
+    expect(rule('.sl-print-root .sl-print-page')).toContain('margin: 0;')
   })
 })

@@ -74,3 +74,30 @@ describe('block IDs', () => {
     expect(richTextIssues(e.getJSON())).toEqual([])
   })
 })
+
+describe('image resize', () => {
+  function resize(zoom: number) {
+    const e = makeEditor(
+      doc({ type: 'image', attrs: { id: 'bimg', src: 'https://example.com/a.png', width: 200 } }),
+    )
+    const dom = e.view.dom.querySelector<HTMLElement>('.doc-image')!
+    const handle = dom.querySelector<HTMLElement>('.doc-image-handle')!
+    // CSS zoom on the page: rects and pointer positions are zoomed, layout sizes are not.
+    dom.getBoundingClientRect = () => ({ width: 200 * zoom }) as DOMRect
+    Object.defineProperty(dom, 'offsetWidth', { value: 200 })
+    dom.parentElement!.getBoundingClientRect = () => ({ width: 600 * zoom }) as DOMRect
+    handle.setPointerCapture = () => {}
+    const fire = (type: string, clientX: number) =>
+      handle.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX }))
+    fire('pointerdown', 100)
+    fire('pointermove', 100 + 50 * zoom) // drag 50 CSS pixels on screen
+    fire('pointerup', 100 + 50 * zoom)
+    return e.getJSON().content?.[0]?.attrs?.width as number
+  }
+
+  it('drags by the on-screen distance at any page zoom', () => {
+    expect(resize(1)).toBe(250)
+    expect(resize(1.5)).toBe(250)
+    expect(resize(0.75)).toBe(250)
+  })
+})

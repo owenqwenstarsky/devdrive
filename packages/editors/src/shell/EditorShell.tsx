@@ -1511,7 +1511,7 @@ function ShellCommands({
           },
         ] satisfies Command[])
       : []),
-    // View. Page zoom scales docs and sheets with CSS zoom; slides fit their own canvas (Slides registers its own zoom).
+    // View. The shell's page zoom (CSS zoom, see editor.css); Sheets and Slides register their own zoom commands.
     ...(snap.item.kind !== 'slides'
       ? ([
           {

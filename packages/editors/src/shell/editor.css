@@ -215,6 +215,8 @@
   width: 26px;
   height: 26px;
   margin-left: -6px;
+  /* The overflow chip is also .more, which tokens.css pads for Drive's "more" buttons. */
+  padding: 0;
   border: 2px solid var(--ed-chrome);
   border-radius: 50%;
   color: #111;
@@ -723,7 +725,11 @@
 .editor-root .ed-live[hidden] {
   display: none;
 }
-.editor-root:not([data-kind='slides']) .ed-live {
+/* Page zoom. Docs zoom only their page area (docs.css): zooming the whole editor would also scale
+   its dialogs past the viewport and misplace its fixed-position popovers, whose coordinates come
+   from getBoundingClientRect and would be multiplied by the zoom again. Sheets and Slides register
+   their own zoom commands and scale their own canvases, so the shell zoom never applies to them. */
+.editor-root:not([data-kind='slides'], [data-kind='sheet']) .ed-live:not(:has(.doc-editor)) {
   zoom: var(--ed-zoom, 1);
 }
 .editor-root .ed-preview {
@@ -1382,7 +1388,10 @@
 .editor-root .ed-report th,
 .editor-root .ed-report td {
   padding: 6px 8px;
+  /* Row rules only: tokens.css boxes every cell and gives <th> a raised background. */
+  border: 0;
   border-bottom: 1px solid var(--line);
+  background: none;
   text-align: left;
   vertical-align: top;
 }
@@ -1531,6 +1540,9 @@
   border-top: 1px solid var(--line);
 }
 .editor-root[data-size='compact'] .ed-dock .ed-panel {
+  /* Fit the dock's 34dvh instead of overflowing it behind the page (and hiding the panel's end). */
+  flex: 0 1 auto;
+  max-height: none;
   border-top: 0;
   border-bottom: 1px solid var(--line);
 }
@@ -1577,308 +1589,7 @@
     border: 0;
     background: none;
   }
-}
-
-/* ==========================================================================
-   Kind editor styles moved from packages/ui/src/tokens.css
-   Wrapped in :where(.editor-root) so they only apply inside the editor and
-   keep their original specificity. Kind editors may move these into their
-   own docs.css, sheets.css and slides.css.
-   ========================================================================== */
-
-:where(.editor-root) .formatting button {
-  background: transparent;
-  border-color: transparent;
-  padding: 7px 9px;
-  color: var(--text-2);
-}
-:where(.editor-root) .formatting button:has(svg) {
-  padding: 8px;
-}
-:where(.editor-root) .formatting button:enabled:hover {
-  border-color: transparent;
-  color: var(--text);
-}
-:where(.editor-root) .formatting .text-button {
-  font-size: 13px;
-  gap: 7px;
-}
-
-/* Sheets */
-:where(.editor-root) .formula {
-  gap: 8px;
-}
-:where(.editor-root) .formula .cell-name {
-  display: inline-grid;
-  place-items: center;
-  min-width: 52px;
-  height: var(--control);
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--sunken);
-  font-family: var(--mono);
-  font-size: 13px;
-  font-weight: 600;
-}
-:where(.editor-root) .formula .fx {
-  color: var(--muted);
-  font-style: italic;
-  font-family: Georgia, serif;
-  padding: 0 2px;
-}
-:where(.editor-root) .chart-card {
-  margin: 16px var(--edge) 0;
-  padding: 12px 16px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--panel);
-}
-:where(.editor-root) .chart-card small {
-  margin-bottom: 4px;
-}
-:where(.editor-root) .chart {
-  display: block;
-  width: 100%;
-  height: 120px;
-}
-:where(.editor-root) .workbook {
-  overflow: auto;
-  max-height: 64vh;
-  margin: 16px var(--edge) 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: #101114;
-}
-:where(.editor-root) .workbook table {
-  width: max-content;
-  border-style: hidden;
-}
-:where(.editor-root) .workbook td {
-  padding: 0;
-  border-color: #26272b;
-}
-:where(.editor-root) .workbook input {
-  border: none;
-  background: none;
-  width: 124px;
-  min-height: 0;
-  border-radius: 0;
-  padding: 6px 8px;
-  font-variant-numeric: tabular-nums;
-}
-:where(.editor-root) .workbook input:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-  box-shadow: none;
-  background: #ff762f0d;
-}
-:where(.editor-root) .workbook th {
-  color: #9fa2ab;
-  font: 500 11.5px var(--mono);
-  padding: 7px 8px;
-  text-align: center;
-  background: #17181b;
-  border-color: #26272b;
-}
-:where(.editor-root) .workbook thead {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-}
-:where(.editor-root) .workbook tr > th:first-child {
-  position: sticky;
-  left: 0;
-  z-index: 1;
-  min-width: 46px;
-}
-:where(.editor-root) .workbook td:focus-within {
-  background: #ff762f12;
-}
-:where(.editor-root) .sheet-tabs {
-  margin: 12px var(--edge) 24px;
-  padding: 0;
-  gap: 4px;
-  border: 0;
-}
-:where(.editor-root) .sheet-tabs button {
-  border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 6px 12px;
-}
-:where(.editor-root) .sheet-tabs button.active {
-  border-color: var(--line-strong);
-  background: var(--panel);
-}
-:where(.editor-root) .sheet-tabs button.add {
-  color: var(--muted);
-  padding: 6px 9px;
-}
-
-/* Slides */
-:where(.editor-root) .slides-body > aside:first-child {
-  width: clamp(170px, 17vw, 260px);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-:where(.editor-root) .thumb {
-  display: grid !important;
-  grid-template-columns: 18px 1fr;
-  align-items: start;
-  gap: 8px;
-  padding: 6px !important;
-  margin: 0 !important;
-  font-size: 12px;
-  color: var(--muted) !important;
-}
-:where(.editor-root) .thumb .canvas {
-  border-radius: 4px;
-  box-shadow: 0 0 0 1px #ffffff14;
-  pointer-events: none;
-}
-:where(.editor-root) .thumb.chosen {
-  color: var(--text) !important;
-}
-:where(.editor-root) .slides-body > main {
-  padding-top: 24px;
-}
-:where(.editor-root) .slides-body > main > .canvas {
-  box-shadow:
-    0 0 0 1px #ffffff12,
-    0 14px 40px #0007;
-  border-radius: 6px;
-  max-width: 1100px;
-  margin: 0 auto;
-}
-:where(.editor-root) .slides-body > main > label {
-  display: block;
-  max-width: 1100px;
-  margin: 18px auto 0;
-}
-:where(.editor-root) .canvas {
-  container-type: inline-size;
-  aspect-ratio: 16/9;
-  position: relative;
-  overflow: hidden;
-  width: 100%;
-  font-weight: 700;
-  line-height: 1.1;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-:where(.editor-root) .canvas img {
-  width: 100%;
-}
-:where(.editor-root) .inspector section {
-  margin: 0;
-  gap: 12px;
-}
-:where(.editor-root) .inspector section + section {
-  margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
-}
-:where(.editor-root) .inspector h3 {
-  margin: 0;
-}
-:where(.editor-root) .inspector label {
-  display: block;
-}
-:where(.editor-root) .inspector .range-label {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 4px;
-}
-:where(.editor-root) .inspector .range-label output {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  font-weight: 400;
-}
-:where(.editor-root) .inspector input[type='range'] {
-  margin: 0;
-}
-:where(.editor-root) .inspector .color-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-:where(.editor-root) .inspector .color-row input {
-  display: inline-block;
-  flex: none;
-  width: 52px;
-  margin: 0;
-}
-:where(.editor-root) .inspector label.check {
-  display: flex;
-}
-:where(.editor-root) .inspector .actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-:where(.editor-root) .present {
-  position: fixed;
-  inset: 0;
-  z-index: 5;
-  background: black;
-  display: grid;
-  place-items: center;
-}
-:where(.editor-root) .present .canvas {
-  width: min(100vw, 160vh);
-  cursor: default;
-}
-:where(.editor-root) .present .row {
-  position: absolute;
-  bottom: 18px;
-  background: #101114e6;
-  backdrop-filter: blur(10px);
-  border: 1px solid #ffffff1a;
-  border-radius: 12px;
-  padding: 6px;
-  gap: 4px;
-  opacity: 0.6;
-  transition: opacity 0.2s;
-}
-:where(.editor-root) .present .row:hover,
-:where(.editor-root) .present .row:focus-within {
-  opacity: 1;
-}
-:where(.editor-root) .present .row span {
-  font-size: 13px;
-  color: var(--muted);
-  padding: 0 8px;
-  font-variant-numeric: tabular-nums;
-}
-:where(.editor-root) .fade {
-  animation: fade 0.25s;
-}
-@keyframes fade {
-  from {
-    opacity: 0.3;
-  }
-}
-
-@media (max-width: 760px) {
-  :where(.editor-root) .inspector,
-  :where(.editor-root) .discussion {
-    max-height: none !important;
-  }
-  :where(.editor-root) .slides-body > aside:first-child {
-    flex-direction: row;
-    align-items: flex-start;
-    overflow-x: auto;
-    max-height: none;
-  }
-  :where(.editor-root) .slides-body > aside:first-child > button.secondary {
-    margin-top: 0 !important;
-    flex: none;
-  }
-  :where(.editor-root) .slides-body > aside:first-child .thumb {
-    width: 150px;
-    flex: none;
+  .editor-root .ed-live {
+    zoom: 1 !important;
   }
 }

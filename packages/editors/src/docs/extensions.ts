@@ -656,13 +656,17 @@ function imageView(
     if (!editor.isEditable) return
     e.preventDefault()
     const startX = e.clientX
-    const startW = dom.getBoundingClientRect().width
+    // Page zoom (CSS zoom on the canvas) makes rects and pointer positions zoomed pixels, while the
+    // stored width is in unzoomed CSS pixels: convert with the element's own rendered/layout ratio.
+    const rect = dom.getBoundingClientRect()
+    const scale = rect.width > 0 && dom.offsetWidth > 0 ? rect.width / dom.offsetWidth : 1
+    const startW = rect.width / scale
     const ratio = img.naturalWidth && img.naturalHeight ? img.naturalHeight / img.naturalWidth : null
-    const max = (dom.parentElement?.getBoundingClientRect().width || 2000) * 1.0
+    const max = (dom.parentElement?.getBoundingClientRect().width || 2000 * scale) / scale
     handle.setPointerCapture(e.pointerId)
     let width = startW
     const move = (ev: PointerEvent) => {
-      width = Math.round(Math.min(max, Math.max(24, startW + ev.clientX - startX)))
+      width = Math.round(Math.min(max, Math.max(24, startW + (ev.clientX - startX) / scale)))
       dom.style.width = width + 'px'
     }
     const up = () => {

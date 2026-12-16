@@ -43,6 +43,8 @@
   border-radius: var(--radius-sm);
 }
 .editor-root .doc-tab-item > [role='tab'] {
+  /* Block, not the global inline-flex: text-overflow only applies to block containers. */
+  display: block;
   max-width: 220px;
   padding: 4px 10px;
   border: 0;
@@ -67,11 +69,8 @@
   height: 24px;
   padding: 0;
 }
-.editor-root .doc-tab-popup {
-  top: 100%;
-  left: 0;
-  position: absolute;
-}
+/* The tab menu is a fixed .doc-popover placed by DocTabs from the tab's rectangle. An absolute
+   popup would be clipped by the strip's horizontal scrolling (overflow-x: auto). */
 
 .editor-root .doc-mode-note {
   flex: none;
@@ -94,14 +93,20 @@
 .editor-root .doc-canvas {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  /* Safe: a page wider than the view (narrow window, side panels, zoom) starts at the left edge
+     and scrolls, instead of overflowing both sides with its left part out of reach. */
+  align-items: safe center;
   min-height: 100%;
   padding: 24px 16px 96px;
+}
+/* View › Zoom scales the page area only (see the .ed-live rule in shell/editor.css). */
+.editor-root .doc-scroll > .doc-canvas {
+  zoom: var(--ed-zoom, 1);
 }
 .editor-root .doc-paper-row {
   display: flex;
   align-items: flex-start;
-  justify-content: center;
+  justify-content: safe center;
   gap: 16px;
   width: 100%;
 }
@@ -110,6 +115,13 @@
   flex: none;
   max-width: 100%;
   color: var(--doc-ink);
+  /* Light paper: native controls inside it (task checkboxes) must not use the app's dark scheme. */
+  color-scheme: light;
+}
+/* A page keeps its size. Squeezing it would reflow the text while sheets, page gaps and the
+   measured scale (PageView) still assume the page width, so breaks and print would be wrong. */
+.editor-root .doc-paper[data-mode='paged'] {
+  max-width: none;
 }
 .editor-root .doc-paper[data-mode='pageless'] {
   flex: 1 1 auto;
@@ -190,6 +202,15 @@
 }
 .editor-root .doc-prose :where(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, pre, table, figure) {
   margin: 0;
+}
+/* Undo the app's UI type settings (tokens.css) on document text: tight heading letter-spacing,
+   overflow-wrap: anywhere and semibold <strong>. Word and print use neither. */
+.editor-root .doc-prose :where(p, h1, h2, h3, h4, h5, h6) {
+  letter-spacing: normal;
+  overflow-wrap: inherit;
+}
+.editor-root .doc-prose :where(strong, b) {
+  font-weight: bold;
 }
 .editor-root .doc-prose p {
   padding: var(--doc-normal-before, 0) 0 var(--doc-normal-after, 6pt);
@@ -315,6 +336,9 @@
 .editor-root .doc-prose ul[data-type='taskList'] li > label {
   flex: none;
   padding-top: 0.2em;
+  /* Not the app's 13px form-label type. */
+  font: inherit;
+  color: inherit;
 }
 .editor-root .doc-prose ul[data-type='taskList'] li > div {
   flex: 1;
@@ -330,6 +354,8 @@
 }
 .editor-root .doc-prose pre {
   padding: 10px 12px;
+  /* tokens.css frames <pre> and inline <code> with dark UI borders. */
+  border: 0;
   border-radius: 6px;
   background: #f4f5f7;
   color: #24292f;
@@ -338,6 +364,7 @@
 }
 .editor-root .doc-prose code {
   padding: 0.1em 0.3em;
+  border: 0;
   border-radius: 4px;
   background: #f1f3f4;
   color: #b3261e;
@@ -572,7 +599,10 @@
   text-indent: -1.6em;
 }
 .editor-root .doc-prose :is(.doc-toc, .doc-bibliography) .hint {
+  /* .hint is also the app's 13px padded UI hint (tokens.css). */
+  padding: 0;
   color: #80868b;
+  font-size: inherit;
   font-style: italic;
 }
 .editor-root .doc-prose .footnote-ref {
@@ -615,6 +645,10 @@
 }
 
 .editor-root .doc-footnotes {
+  /* A <section>: tokens.css makes sections flex columns with a 16px margin and a 14px gap, which
+     PageView does not measure (the margins collapse out of the trailing box). */
+  display: block;
+  margin: 0;
   padding-top: 12pt;
   color: var(--doc-ink);
   font-size: 9pt;
@@ -834,6 +868,9 @@
   display: flex;
   align-items: center;
   gap: 2px;
+  /* The link editor is a <form>: tokens.css would push it 16px below its computed top. */
+  max-width: none;
+  margin: 0;
   padding: 4px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
@@ -933,9 +970,18 @@
   background: var(--ed-pop, var(--raised));
   box-shadow: var(--shadow-sm);
 }
+/* The bar sits 34px above the table (Tables.tsx): keep its controls 26px tall instead of the
+   global 36px control height and 33px icon buttons, or it covers the table's first row. */
 .editor-root .doc-table-bar select {
+  min-height: 0;
   height: 26px;
+  padding: 0 6px;
   font-size: 12px;
+}
+.editor-root .doc-table-bar button.icon {
+  width: 26px;
+  height: 26px;
+  padding: 0;
 }
 .editor-root .doc-swatches {
   display: flex;
@@ -1017,6 +1063,8 @@
 }
 .editor-root .doc-outline-link {
   flex: 1;
+  /* Block, not the global inline-flex: text-overflow only applies to block containers. */
+  display: block;
   justify-content: flex-start;
   padding: 4px 6px;
   border: 0;
@@ -1042,6 +1090,13 @@
   padding: 8px;
   color: var(--muted);
 }
+/* The tree is nested <ul>/<li>: without this, browser list styles add bullets, 40px indents and
+   1em margins on top of the 12px-per-level indent. */
+.editor-root .doc-outline :is(ul, li) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .editor-root .doc-review {
   display: flex;
   flex-direction: column;
@@ -1060,6 +1115,12 @@
   gap: 6px;
   margin-right: auto;
   font-size: 12px;
+}
+/* tokens.css stacks a label's select under its text (block, width 100%, 6px margin): in this row
+   it would be squeezed to the label's width and sit low. */
+.editor-root .doc-review-bar label select {
+  width: auto;
+  margin-top: 0;
 }
 .editor-root .doc-review-list {
   display: flex;
@@ -1113,6 +1174,10 @@
   gap: 4px;
   font-size: 13px;
 }
+/* The gap spaces the field; drop the global 6px label-field margin on top of it. */
+.editor-root .doc-form label > :is(input, select, textarea) {
+  margin-top: 0;
+}
 .editor-root .doc-form label.doc-check,
 .editor-root .doc-check {
   flex-direction: row;
@@ -1142,8 +1207,12 @@
 .editor-root .doc-form-row > label {
   flex: 1 1 120px;
 }
+/* fieldset.doc-radios outranks `.doc-form fieldset` (bordered column) for the radio groups inside
+   doc forms (page setup, cross-reference): they stay one borderless wrapping row. */
+.editor-root fieldset.doc-radios,
 .editor-root .doc-radios {
   display: flex;
+  flex-direction: row;
   flex-wrap: wrap;
   gap: 14px;
   border: 0;
@@ -1177,6 +1246,10 @@
   color: var(--warning);
   font-size: 13px;
 }
+.editor-root .doc-losses ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
 .editor-root .doc-file-pick {
   position: relative;
   display: flex;
@@ -1191,6 +1264,9 @@
 .editor-root .doc-file-pick input {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
   opacity: 0;
   cursor: pointer;
 }
@@ -1295,7 +1371,10 @@
 }
 .editor-root .doc-wc :is(th, td) {
   padding: 6px 4px;
+  /* Row rules only: tokens.css boxes every cell and gives <th> a raised background. */
+  border: 0;
   border-bottom: 1px solid var(--line);
+  background: none;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -1394,24 +1473,34 @@
 
 /* ───────────── Print ───────────── */
 
-.doc-print-frame {
+/* The print frame (PrintPreview.tsx) copies every app stylesheet. Two classes so this outranks
+   print rules aimed at other body children, such as `body > *:not(.sheet-print)` (0,1,1). */
+.editor-root.doc-print-frame {
   display: block !important;
   height: auto !important;
   overflow: visible !important;
   background: #fff !important;
+}
+/* One sheet per physical page. !important because PageView sets the gap inline on the paper,
+   which beats any normal stylesheet value (and the value inherited from the frame root). */
+.editor-root.doc-print-frame .doc-paper {
+  --doc-page-gap: 0px !important;
 }
 @media print {
   .editor-root .doc-editor {
     display: block;
   }
   .editor-root .doc-paper {
-    --doc-page-gap: 0px;
+    --doc-page-gap: 0px !important;
   }
   .editor-root .doc-scroll {
     overflow: visible;
   }
   .editor-root .doc-canvas {
     padding: 0;
+  }
+  .editor-root .doc-scroll > .doc-canvas {
+    zoom: 1;
   }
   .editor-root
     :is(

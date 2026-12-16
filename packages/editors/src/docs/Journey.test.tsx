@@ -283,6 +283,16 @@ describe('Docs journey', () => {
     expect(trackedAnchors(editorOf().state)[0]?.lost).toBe(false)
     // The tab's text undo history was kept across the switch.
     expect(undoDepth(editorOf().state)).toBeGreaterThan(0)
+    // The tab menu is a fixed popover placed under its tab, not an absolute popup that the
+    // horizontally scrolling tab strip would clip in a browser.
+    const options = container.querySelector<HTMLButtonElement>('[aria-label="Options for Notes"]')!
+    await act(async () => options.click())
+    const popup = container.querySelector<HTMLElement>('.doc-tab-popup')!
+    expect(popup.classList.contains('doc-popover')).toBe(true)
+    expect(popup.style.top).toMatch(/px$/)
+    expect(popup.style.left).toMatch(/px$/)
+    await act(async () => options.click())
+    expect(container.querySelector('.doc-tab-popup')).toBeNull()
     // Deleting the only tab is refused by the operations helper (covered in PageSetup.test.ts).
   })
 })
