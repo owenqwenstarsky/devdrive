@@ -49,6 +49,7 @@ import {
 import { MenuPopup, menuEntries } from '../shell/Menu'
 import { LOCATION_EVENT } from '../shell/EditorShell'
 import { FRAGMENT_MIME, type Fragment } from '../interop/fragments'
+import { writeSystem } from '../clipboard'
 import {
   axisIndex,
   cellKey,
@@ -1061,21 +1062,56 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
       )
       return
     }
+    // Reading the clipboard from a menu needs the async clipboard API and the person's permission.
+    // It is missing on insecure origins and can be refused, so failure only explains the shortcut.
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+    const data: Record<string, string> = {}
     try {
-      const items = await navigator.clipboard.read()
-      const data: Record<string, string> = {}
-      for (const item of items)
-        for (const type of item.types)
-          if (type === 'text/html' || type === 'text/plain')
-            data[type] = await (await item.getType(type)).text()
-      pasteRead((m) => data[m] ?? '', mode, transpose)
+      if (clipboard?.read) {
+        for (const item of await clipboard.read())
+          for (const type of item.types)
+            if (type === 'text/html' || type === 'text/plain')
+              data[type] = await (await item.getType(type)).text()
+      } else if (clipboard?.readText) data['text/plain'] = await clipboard.readText()
+      else throw new Error('Clipboard reading is unavailable')
     } catch {
       notify(
         'Use ' +
           (isMac() ? '⌘V' : 'Ctrl+V') +
           ' to paste. This browser does not allow reading the clipboard from a menu.',
       )
+      return
     }
+    if (!data['text/plain'] && !data['text/html']) {
+      notify('The clipboard has nothing that can be pasted into cells.')
+      return
+    }
+    pasteRead((m) => data[m] ?? '', mode, transpose)
+  }
+  /**
+   * Menu Copy and Cut. The copy command fires onCopy, which fills the clipboard event's data
+   * synchronously. Where the browser refuses the command, the copy is kept for pasting here and
+   * written to the system clipboard when the browser allows it.
+   */
+  function menuCopy(cut: boolean) {
+    focusGrid()
+    let ok = false
+    try {
+      ok = typeof document.execCommand === 'function' && document.execCommand(cut ? 'cut' : 'copy')
+    } catch {
+      ok = false
+    }
+    if (ok) return
+    const data: Record<string, string> = {}
+    if (!writeCopy((m, d) => void (data[m] = d), cut)) return
+    void writeSystem({ text: data['text/plain'] ?? '', html: data['text/html'] }).then((written) => {
+      if (!written)
+        notify(
+          'Copied for pasting in this spreadsheet. To copy to other apps, use ' +
+            (isMac() ? (cut ? '⌘X' : '⌘C') : cut ? 'Ctrl+X' : 'Ctrl+C') +
+            '.',
+        )
+    })
   }
 
   /* ───────────── Edits from commands ───────────── */
@@ -1953,10 +1989,7 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
       menu: 'edit',
       group: 'clipboard',
       context: ['grid'],
-      run: () => {
-        focusGrid()
-        document.execCommand('cut')
-      },
+      run: () => menuCopy(true),
     },
     {
       id: 'edit.copy',
@@ -1966,7 +1999,7 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
       group: 'clipboard',
       requires: 'view',
       context: ['grid'],
-      run: () => void (focusGrid(), document.execCommand('copy')),
+      run: () => menuCopy(false),
     },
     {
       id: 'edit.paste',
@@ -3195,6 +3228,8 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
           <div
             className="sg-popover"
             style={{ left: popover.x, top: popover.y }}
+            key={popover.x + ',' + popover.y}
+            ref={keepInViewport}
             role="dialog"
             aria-label="Filter column"
           >
@@ -3208,7 +3243,12 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
           </div>
         )}
         {popover?.kind === 'list' && (
-          <div className="sg-popover" style={{ left: popover.x, top: popover.y }}>
+          <div
+            className="sg-popover"
+            style={{ left: popover.x, top: popover.y }}
+            key={popover.x + ',' + popover.y}
+            ref={keepInViewport}
+          >
             <ListDropdown
               r={popover.r}
               c={popover.c}
@@ -3233,7 +3273,12 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
           </div>
         )}
         {popover?.kind === 'context' && (
-          <div className="sg-context" style={{ left: popover.x, top: popover.y }}>
+          <div
+            className="sg-context"
+            style={{ left: popover.x, top: popover.y }}
+            key={popover.x + ',' + popover.y}
+            ref={keepInViewport}
+          >
             <MenuPopup
               entries={menuEntries(registry.all(), (c) => !!c.context?.includes('grid'))}
               registry={registry}
@@ -3252,6 +3297,23 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
       </div>
     </SheetCtx.Provider>
   )
+}
+
+/**
+ * Ref for menus and popovers opened at a pointer or cell (fixed at client coordinates): moves them
+ * back inside the window when they would open past its right or bottom edge, where the editor clips
+ * them (it fills the window with overflow hidden). Measures the first child, since a menu is
+ * positioned absolutely inside its zero-size anchor. Remount (key) to re-measure for a new position.
+ */
+export function keepInViewport(el: HTMLElement | null) {
+  if (!el) return
+  const r = (el.firstElementChild ?? el).getBoundingClientRect()
+  const m = 8
+  const shift = (start: number, end: number, limit: number) =>
+    end > limit - m ? Math.max(m - start, limit - m - end) : 0
+  const dx = shift(r.left, r.right, window.innerWidth),
+    dy = shift(r.top, r.bottom, window.innerHeight)
+  if (dx || dy) el.style.translate = `${dx}px ${dy}px`
 }
 
 /** Custom number format panel: pattern with a live preview on the active cell. */
@@ -3312,7 +3374,7 @@ function NumberFormatPanel() {
       </p>
       <button
         type="button"
-        className="sp-btn primary"
+        className="sp-btn sp-primary"
         disabled={ctx.readOnly}
         title={ctx.readOnly ? ctx.readOnlyReason : undefined}
         onClick={() =>

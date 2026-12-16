@@ -246,6 +246,33 @@ export async function snapshot() {
   }
   return s
 }
+/**
+ * Upload IDs kept in sessionStorage so a reload resumes the upload. Storage can be disabled or full
+ * (some private modes throw on access); the upload then simply starts over next time.
+ */
+const resumable = {
+  get(key: string) {
+    try {
+      return globalThis.sessionStorage?.getItem(key) ?? null
+    } catch {
+      return null
+    }
+  },
+  set(key: string, id: string) {
+    try {
+      globalThis.sessionStorage?.setItem(key, id)
+    } catch {
+      // Not resumable after a reload.
+    }
+  },
+  remove(key: string) {
+    try {
+      globalThis.sessionStorage?.removeItem(key)
+    } catch {
+      // Nothing stored.
+    }
+  },
+}
 export async function upload(
   file: File,
   parent: string | null,
@@ -254,7 +281,7 @@ export async function upload(
   scope = '',
 ) {
   const key = JSON.stringify([scope, parent, x?.id, x?.head, file.name, file.size, file.lastModified])
-  let id = sessionStorage.getItem(key)
+  let id = resumable.get(key)
   if (!id) {
     id = (
       await request<{ id: string }>('uploads', {
@@ -265,7 +292,7 @@ export async function upload(
         base: x?.head,
       })
     ).id
-    sessionStorage.setItem(key, id)
+    resumable.set(key, id)
   }
   const path = 'uploads/' + id
   try {
@@ -276,10 +303,10 @@ export async function upload(
       progress(offset / file.size)
     }
     await request(path, {})
-    sessionStorage.removeItem(key)
+    resumable.remove(key)
   } catch (e) {
     if (e instanceof RequestError && [404, 409].includes(e.status)) {
-      sessionStorage.removeItem(key)
+      resumable.remove(key)
       await request(path, undefined, 'DELETE').catch(() => {})
     }
     throw e

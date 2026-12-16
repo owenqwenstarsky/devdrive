@@ -67,12 +67,18 @@ export function printSheet(ctx: SheetContext, override?: PrintSetup) {
     table.className = setup.gridlines ? 'sheet-print-grid' : ''
     table.style.zoom = String(scale)
     const colgroup = document.createElement('colgroup')
+    let width = 0
     for (const c of page.cols) {
       const col = document.createElement('col')
-      col.style.width = ctx.geometry.colWidth(c) / z + 'px'
+      const w = ctx.geometry.colWidth(c) / z
+      col.style.width = w + 'px'
+      width += w
       colgroup.appendChild(col)
     }
     table.appendChild(colgroup)
+    // An explicit width keeps the planned column widths: the app's global `table { width: 100% }`
+    // would otherwise stretch a fixed-layout table's columns across the page.
+    table.style.width = width + 'px'
     const addRows = (rows: number[], parent: HTMLElement, header: boolean) => {
       for (const r of rows) {
         const tr = document.createElement('tr')
@@ -100,17 +106,22 @@ export function printSheet(ctx: SheetContext, override?: PrintSetup) {
   style.textContent = `@page { size: ${setup.size} ${setup.orientation}; margin: 0.5in; }`
   document.head.appendChild(style)
   document.body.appendChild(root)
+  let fallback: ReturnType<typeof setTimeout> | undefined
   const cleanup = () => {
+    clearTimeout(fallback)
     root.remove()
     style.remove()
     window.removeEventListener('afterprint', cleanup)
   }
   window.addEventListener('afterprint', cleanup)
+  // afterprint normally cleans up. print() does not block everywhere (Safari, some desktop shells),
+  // so the fallback waits long enough not to empty a print dialog that is still open; the pages are
+  // hidden on screen meanwhile, and the next print replaces them.
+  fallback = setTimeout(cleanup, 60_000)
   try {
     window.print()
-  } finally {
-    // Some browsers do not fire afterprint; print() blocks until the dialog closes in most of them.
-    setTimeout(cleanup, 1000)
+  } catch {
+    cleanup()
   }
   return pages.length
 }

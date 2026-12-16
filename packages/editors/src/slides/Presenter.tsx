@@ -90,6 +90,30 @@ export type PresentationProps = {
   notify?: (message: string) => void
 }
 
+/**
+ * Ask for full screen. Resolves false when the browser lacks the API, refuses (no user gesture,
+ * permission denied, iframe without allowfullscreen) or throws; never rejects.
+ */
+export async function enterFullscreen(el: Element): Promise<boolean> {
+  try {
+    if (typeof el.requestFullscreen !== 'function') return false
+    await el.requestFullscreen()
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Leave full screen if this document is in it; never throws or rejects. */
+export function leaveFullscreen() {
+  try {
+    if (typeof document === 'undefined' || !document.fullscreenElement) return
+    void Promise.resolve(document.exitFullscreen?.()).catch(() => {})
+  } catch {
+    // Already out of full screen.
+  }
+}
+
 function copyStyles(from: Document, to: Document) {
   from
     .querySelectorAll('link[rel="stylesheet"], style')
@@ -138,13 +162,18 @@ export function Presentation(props: PresentationProps) {
     if (slideId && props.rehearse)
       timings.current[slideId] = (timings.current[slideId] ?? 0) + (Date.now() - slideStart)
     popup?.win.close()
-    if (typeof document !== 'undefined' && document.fullscreenElement)
-      void document.exitFullscreen?.().catch(() => {})
+    leaveFullscreen()
     props.onExit({
       slide: slideId ?? props.start ?? file.slides[0].id,
       ...(props.rehearse ? { timings: { ...timings.current } } : {}),
     })
   }, [popup, slideId, slideStart, props, file.slides])
+  // The fullscreenchange listener lives for the whole presentation; it must end with the current
+  // slide and timings, not the ones from when presenting started.
+  const exitRef = useRef(exit)
+  useLayoutEffect(() => {
+    exitRef.current = exit
+  }, [exit])
 
   const go = useCallback(
     (a: NavAction) => {
@@ -208,20 +237,13 @@ export function Presentation(props: PresentationProps) {
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
-    const request = el.requestFullscreen?.bind(el)
-    if (!request) {
-      setFullscreenNote(true)
-      return
-    }
-    try {
-      request()
-        .then(() => (enteredFullscreen.current = true))
-        .catch(() => setFullscreenNote(true))
-    } catch {
-      setFullscreenNote(true)
-    }
+    // Requested during the click that started presenting; refusal keeps presenting in the window.
+    void enterFullscreen(el).then((ok) => {
+      if (ok) enteredFullscreen.current = true
+      else setFullscreenNote(true)
+    })
     const onChange = () => {
-      if (enteredFullscreen.current && !document.fullscreenElement) exit()
+      if (enteredFullscreen.current && !document.fullscreenElement) exitRef.current()
     }
     document.addEventListener('fullscreenchange', onChange)
     return () => document.removeEventListener('fullscreenchange', onChange)
@@ -448,15 +470,14 @@ export function Presentation(props: PresentationProps) {
           <button
             type="button"
             className="flat"
-            onClick={() =>
-              root.current
-                ?.requestFullscreen?.()
-                .then(() => {
-                  enteredFullscreen.current = true
-                  setFullscreenNote(false)
-                })
-                .catch(() => {})
-            }
+            onClick={() => {
+              if (!root.current) return
+              void enterFullscreen(root.current).then((ok) => {
+                if (!ok) return notify?.('Full screen isn’t available here. Presenting in this window.')
+                enteredFullscreen.current = true
+                setFullscreenNote(false)
+              })
+            }}
           >
             <Maximize size={16} /> Full screen
           </button>

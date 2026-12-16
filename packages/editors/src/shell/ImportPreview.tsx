@@ -5,6 +5,7 @@
 import { FileUp, LoaderCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { upload, type Item } from '../../../contracts/src/client'
+import { downloadBlob } from '../../../ui/src/platform'
 import type { NativeFile } from '../model/v2'
 import type { ConversionReport, FeatureStatus } from '../interop/report'
 import { createWithBody } from './Templates'
@@ -19,14 +20,7 @@ export function download(
   const blob = new Blob([typeof content === 'string' ? content : (content as Uint8Array<ArrayBuffer>)], {
     type,
   })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = filename
-  a.rel = 'noopener'
-  document.body.append(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  downloadBlob(blob, filename)
 }
 
 const statusLabels: Record<FeatureStatus, string> = {

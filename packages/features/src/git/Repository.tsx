@@ -28,7 +28,8 @@ import {
 import type { Open } from '../App'
 import { request, detail, action, type Detail } from '../../../contracts/src/client'
 import { Dialog } from '../../../ui/src/Shell'
-import { Avatar, CopyField, Empty, Loading } from '../../../ui/src/Parts'
+import { Avatar, CopyField, Empty, Loading, useInstanceOrigin } from '../../../ui/src/Parts'
+import { COPY_FAILED, copyText } from '../../../ui/src/platform'
 type Entry = {
   id: number
   number: number
@@ -79,8 +80,8 @@ export function Repository({ x, go, run, parts, share }: Open) {
     [comment, comments] = useState<Detail>(),
     [discussion, talk] = useState(false),
     [strategy, method] = useState('merge'),
-    [origin, host] = useState(location.origin),
-    [copied, copy] = useState(false)
+    origin = useInstanceOrigin(),
+    [copied, copy] = useState<'copied' | 'failed' | ''>('')
   const root = '/repositories/' + x.id,
     tab = parts[2] || '',
     path = tab === 'tree' ? parts.slice(3).map(decodeURIComponent).join('/') : ''
@@ -89,7 +90,6 @@ export function Repository({ x, go, run, parts, share }: Open) {
   const load = async () => set(await call<Info>('browse'))
   useEffect(() => {
     void run(load)
-    window.desktop?.instance().then(host)
   }, [path, target, tab])
   const queue = info?.queue.filter((t) => !!t.merged === history) || []
   const q = queue.find((t) => t.number === Number(parts[3])) || queue[0]
@@ -139,15 +139,17 @@ export function Repository({ x, go, run, parts, share }: Open) {
         {info.repo.protected && <span className="badge accent">Protected</span>}
         <span className="end" />
         <button
+          title={copied === 'failed' ? COPY_FAILED : clone}
           onClick={() =>
-            run(async () => {
-              await navigator.clipboard.writeText(clone)
-              copy(true)
-              setTimeout(() => copy(false), 1600)
+            // Copy inside the click (a user gesture); a refused clipboard is not an error.
+            void copyText(clone).then((ok) => {
+              copy(ok ? 'copied' : 'failed')
+              setTimeout(() => copy(''), ok ? 1600 : 6000)
             })
           }
         >
-          {copied ? <Check /> : <Copy />} {copied ? 'Copied' : 'Copy clone URL'}
+          {copied === 'copied' ? <Check /> : <Copy />}{' '}
+          {copied === 'copied' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy clone URL'}
         </button>
         {x.level === 3 && (
           <button onClick={() => share(x)}>

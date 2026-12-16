@@ -1,6 +1,7 @@
 // CSV/TSV import with a preview (delimiter, encoding, inferred types, leading zeros, destination) and
 // safe CSV export of displayed values.
 import { useMemo, useState } from 'react'
+import { downloadBlob } from '../../../ui/src/platform'
 import { columnName } from './addresses'
 import { useSheet, type SheetContext } from './context'
 import { exportCsv, importCsvOps, previewCsv, type CsvPreview, type ImportOptions } from './csv'
@@ -32,13 +33,10 @@ const TYPE_LABEL: Record<string, string> = {
 /** Download the current tab (used range) as CSV of displayed values with formula-like text escaped. */
 export function downloadCsv(ctx: SheetContext) {
   const text = exportCsv(ctx.file, ctx.engine, ctx.tab.id)
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }))
-  a.download = (ctx.tab.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Sheet') + '.csv'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  downloadBlob(
+    new Blob([text], { type: 'text/csv;charset=utf-8' }),
+    (ctx.tab.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Sheet') + '.csv',
+  )
 }
 
 export function CsvImportPanel() {

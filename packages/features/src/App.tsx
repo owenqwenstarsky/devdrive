@@ -11,6 +11,7 @@ import {
 } from '../../contracts/src/client'
 import { Brand, Shell, Dialog } from '../../ui/src/Shell'
 import { Avatar, CopyField, Empty } from '../../ui/src/Parts'
+import { instanceOrigin } from '../../ui/src/platform'
 import { Drive } from './drive/Drive'
 import { driveViews, isEditorItem } from './drive/model'
 import { Viewer } from './preview/Viewer'
@@ -406,11 +407,7 @@ export default function App() {
                   onClick={() =>
                     run(async () => {
                       const { code } = await action<{ code: string }>('link', { id: shared.id })
-                      setPublic(
-                        ((await window.desktop?.instance()) || location.origin) +
-                          '/api/v1/public/' +
-                          code,
-                      )
+                      setPublic((await instanceOrigin()) + '/api/v1/public/' + code)
                     })
                   }
                 >

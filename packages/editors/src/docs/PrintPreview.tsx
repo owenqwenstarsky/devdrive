@@ -31,7 +31,6 @@ export function printCss(page: PageSetup) {
     g.height +
     'px; margin: 0 }\n' +
     'html, body { margin: 0; padding: 0; background: #fff; }\n' +
-    '.doc-print-frame { --doc-page-gap: 0px; }\n' +
     '.doc-print-frame .doc-paper { box-shadow: none !important; margin: 0 !important; }\n' +
     '.doc-print-frame .doc-sheet { box-shadow: none !important; border: 0 !important; }\n' +
     '.doc-print-frame .doc-anchor, .doc-print-frame .doc-match { background: none !important; outline: 0 !important; }\n' +
@@ -52,6 +51,8 @@ export async function printPaper(
   frame.tabIndex = -1
   frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden'
   document.body.appendChild(frame)
+  // Removed after printing, or after two minutes whatever happens (including a failed print).
+  setTimeout(() => frame.isConnected && frame.remove(), 120_000)
   const doc = frame.contentDocument
   const win = frame.contentWindow
   if (!doc || !win) {
@@ -97,7 +98,6 @@ export async function printPaper(
   await Promise.race([doc.fonts?.ready, new Promise((r) => setTimeout(r, 1500))])
   const cleanup = () => setTimeout(() => frame.remove(), 500)
   win.addEventListener('afterprint', cleanup, { once: true })
-  setTimeout(() => frame.isConnected && frame.remove(), 120_000)
   win.focus()
   win.print()
 }
@@ -145,11 +145,15 @@ export function PrintPreview({
   const [busy, setBusy] = useState(false)
   const printed = useRef(false)
   const vars = styleVars(model.styles) as Record<string, string>
+  /** Resolves false when printing failed (the preview then stays open so Print can be retried). */
   const print = async () => {
-    if (!paper.current || busy) return
+    if (!paper.current || busy) return false
     setBusy(true)
     try {
       await printPaper(paper.current, model.page, title, vars)
+      return true
+    } catch {
+      return false
     } finally {
       setBusy(false)
     }
@@ -157,7 +161,7 @@ export function PrintPreview({
   useEffect(() => {
     if (!autoPrint || printed.current || !info) return
     printed.current = true
-    const t = setTimeout(() => void print().then(onClose), 120)
+    const t = setTimeout(() => void print().then((ok) => ok && onClose()), 120)
     return () => clearTimeout(t)
   }, [autoPrint, info])
   return (

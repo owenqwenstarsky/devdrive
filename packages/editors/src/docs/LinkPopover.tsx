@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { Editor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import type { Node as PMNode } from '@tiptap/pm/model'
+import { COPY_FAILED, copyText, selectText } from '../../../ui/src/platform'
 import { linkActivation } from '../interop/links'
 import { isSafeLink } from '../model/richtext'
 import { headingsOf } from './extensions'
@@ -122,6 +123,11 @@ function activate(href: string): string | null {
   return href
 }
 
+function copyLabel(copied: { href: string; ok: boolean } | null, href: string) {
+  if (!copied || copied.href !== href) return 'Copy link'
+  return copied.ok ? 'Link copied' : COPY_FAILED
+}
+
 export function LinkPopover({
   editor,
   editing,
@@ -138,12 +144,15 @@ export function LinkPopover({
   const rect = useSelectionRect(editor)
   const current = rect ? linkRange(editor) : null
   const [confirming, setConfirming] = useState<string | null>(null)
+  const [copied, setCopied] = useState<{ href: string; ok: boolean } | null>(null)
+  const hrefRef = useRef<HTMLAnchorElement>(null)
   if (!rect || (!current && !editing)) return null
   const style = { top: rect.bottom + 8, left: Math.max(8, Math.min(rect.left, window.innerWidth - 380)) }
   if (!editing && current)
     return (
       <div className="doc-popover doc-link-view" style={style} role="dialog" aria-label="Link">
         <a
+          ref={hrefRef}
           href={current.href}
           className="doc-link-href"
           title={current.href}
@@ -161,9 +170,16 @@ export function LinkPopover({
         <button
           type="button"
           className="flat icon"
-          aria-label="Copy link"
-          title="Copy link"
-          onClick={() => void navigator.clipboard?.writeText(current.href)}
+          aria-label={copyLabel(copied, current.href)}
+          title={copyLabel(copied, current.href)}
+          onClick={() => {
+            const href = current.href
+            // Copy inside the click; when the browser refuses, select the address to copy by hand.
+            void copyText(href).then((ok) => {
+              if (!ok) selectText(hrefRef.current)
+              setCopied({ href, ok })
+            })
+          }}
         >
           <Copy size={15} />
         </button>

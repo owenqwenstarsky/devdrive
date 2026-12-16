@@ -4,10 +4,16 @@ const alphabet = '0123456789abcdefghijklmnopqrstuvwxyz'
 
 export const ID_PATTERN = /^[A-Za-z0-9_-]{1,40}$/
 
-/** A new random identifier (10 base36 characters, ~51 bits). */
+/**
+ * A new random identifier (10 base36 characters, ~51 bits). Uses crypto.getRandomValues, which
+ * (unlike crypto.randomUUID) also exists on plain-HTTP origins; Math.random covers runtimes with no
+ * Web Crypto at all. IDs only need to be unique within a file, which freshIds checks.
+ */
 export function newId(prefix = ''): string {
   const bytes = new Uint8Array(10)
-  globalThis.crypto.getRandomValues(bytes)
+  const crypto = globalThis.crypto as Crypto | undefined
+  if (typeof crypto?.getRandomValues === 'function') crypto.getRandomValues(bytes)
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
   let out = prefix
   for (const b of bytes) out += alphabet[b % 36]
   return out

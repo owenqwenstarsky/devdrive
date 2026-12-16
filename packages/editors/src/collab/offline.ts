@@ -2,6 +2,7 @@
 // live operations in an app-managed directory under userData, scoped to the signed-in instance and
 // account and kept apart from synced folders. The renderer only sees this narrow, validated API.
 import {
+  Journal,
   JournalError,
   type JournalEntry,
   type JournalKey,
@@ -78,6 +79,15 @@ export function desktopJournal(cache: DesktopEditorCache | null = desktopCache()
     delete: (key: JournalKey) => guard(() => cache.delete(key.account, key.item, key.session)),
     clear: (scope: JournalScope) => guard(() => cache.clear(scope.account)),
   }
+}
+
+/**
+ * The editor session's local journal: the desktop app's offline cache when running there (so unsaved
+ * work survives a crash or quit in the account-scoped `editor-cache` folder), otherwise IndexedDB.
+ */
+export function openDeviceJournal(cache: DesktopEditorCache | null = desktopCache()): Promise<Journal> {
+  const store = desktopJournal(cache)
+  return store ? Promise.resolve(new Journal(store, 'ok')) : Journal.open()
 }
 
 /* ───────────────────────── Validation (shared with the desktop main process) ───────────────────────── */

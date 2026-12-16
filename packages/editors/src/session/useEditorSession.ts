@@ -25,6 +25,7 @@ import { measure } from '../model/validate'
 import type { NativeFile } from '../model/v2'
 import { openBody } from '../schema'
 import { newId } from '../model/ids'
+import { webStorage } from '../../../ui/src/platform'
 import { connectLive, type LiveProvider, type PendingState } from '../collab/provider'
 import {
   AutosaveQueue,
@@ -47,6 +48,7 @@ import {
   type JournalStatus,
 } from './journal'
 import { buildRecovery, type Recovery, type RecoveryChoice } from './recovery'
+import { openDeviceJournal } from '../collab/offline'
 import { access as accessOf, capabilities, readOnly as readOnlyAccess, type Access } from './permissions'
 import type { DiffResult } from './diff'
 import type { EditorHost, EditorSession, LiveSession, Location, SaveState, Transaction } from './types'
@@ -366,7 +368,7 @@ export class SessionController {
     this.origin = await this.resolveOrigin()
     const [d, journal] = await Promise.all([
       this.transport.detail(item.id),
-      this.journal ?? Promise.resolve(this.options.journal ?? Journal.open()),
+      this.journal ?? Promise.resolve(this.options.journal ?? openDeviceJournal()),
     ])
     if (gen !== this.generation) return
     this.journal = journal
@@ -513,12 +515,9 @@ export class SessionController {
 
   private async findRecovery(gen: number, d: Detail, journal: Journal) {
     const scope = { origin: this.origin, account: this.host.state.me.id }
+    // webStorage() returns null where reading localStorage itself throws (storage disabled).
     const storage =
-      this.options.legacyStorage === undefined
-        ? typeof localStorage === 'undefined'
-          ? null
-          : localStorage
-        : this.options.legacyStorage
+      this.options.legacyStorage === undefined ? webStorage('local') : this.options.legacyStorage
     if (storage) {
       const r = await importLegacyDraft({
         storage,

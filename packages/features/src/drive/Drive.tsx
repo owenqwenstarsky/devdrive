@@ -42,6 +42,7 @@ import type { Props } from '../App'
 import { filter, trail, link, views, routes, select } from './model'
 import { Dialog } from '../../../ui/src/Shell'
 import { day } from '../../../ui/src/Parts'
+import { readStored, writeStored } from '../../../ui/src/platform'
 import { extractText } from '../../../editors/src/model/extractText'
 import { TemplatePicker, createFromTemplate, createWithBody } from '../../../editors/src/shell/Templates'
 const icons = {
@@ -65,9 +66,7 @@ function Tile({ x }: { x: Item }) {
   const ref = useRef<HTMLDivElement>(null)
   const Icon = icons[x.kind as keyof typeof icons]
   useEffect(() => {
-    const ob = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return
-      ob.disconnect()
+    const load = () => {
       if (x.kind === 'file' && /\.(txt|ts|tsx|rs|json|md|py|js|css|go)$/i.test(x.name))
         fetch(media(x), { headers: { Range: 'bytes=0-1499' } })
           .then((r) => (r.ok ? r.text() : ''))
@@ -77,8 +76,16 @@ function Tile({ x }: { x: Item }) {
         detail(x.id)
           .then((d) => set(d.body ? extractText(d.body).slice(0, 1500) : ''))
           .catch(() => {})
+    }
+    // Previews load when scrolled into view; without IntersectionObserver tiles keep their icons
+    // rather than fetching every item at once.
+    if (typeof IntersectionObserver === 'undefined' || !ref.current) return
+    const ob = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return
+      ob.disconnect()
+      load()
     })
-    ob.observe(ref.current!)
+    ob.observe(ref.current)
     return () => ob.disconnect()
   }, [x.id, x.head])
   return (
@@ -97,7 +104,7 @@ function Tile({ x }: { x: Item }) {
 }
 export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tree: boolean }) {
   const [view = 'files', id] = parts,
-    [layout, layoutSet] = useState(localStorage.getItem('layout') || 'grid'),
+    [layout, layoutSet] = useState(() => readStored('layout') || 'grid'),
     [sort, sortSet] = useState('Modified'),
     [kind, kindSet] = useState(''),
     [q, query] = useState(''),
@@ -324,7 +331,7 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 aria-pressed={layout === t}
                 onClick={() => {
                   layoutSet(t)
-                  localStorage.setItem('layout', t)
+                  writeStored('layout', t)
                 }}
               >
                 {t === 'grid' ? <LayoutGrid /> : <List />}

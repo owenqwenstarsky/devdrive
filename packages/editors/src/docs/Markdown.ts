@@ -3,6 +3,7 @@
 import type { Editor } from '@tiptap/core'
 import type { RichNode } from '../model/richtext'
 import { richTextIssues } from '../model/richtext'
+import { downloadBlob } from '../../../ui/src/platform'
 import { acceptAllSuggestions, listSuggestions } from './suggestionsCore'
 
 export type MarkdownSummary = {
@@ -159,10 +160,5 @@ export function toMarkdown(editor: Editor, doc: RichNode): string {
 
 /** Trigger a browser download. */
 export function downloadText(text: string, name: string, type = 'text/markdown') {
-  const url = URL.createObjectURL(new Blob([text], { type: type + ';charset=utf-8' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  downloadBlob(new Blob([text], { type: type + ';charset=utf-8' }), name)
 }

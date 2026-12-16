@@ -7,6 +7,16 @@ import type { Scene, SceneObject, SceneParagraph } from './scene'
 import { chartSvg, shapePath } from './shapes'
 import type { Frame, ObjectFrame } from './timeline'
 
+/**
+ * A slide link that may open in a new tab: http(s) and mailto only. Files can carry any string
+ * (imported or edited elsewhere), so other schemes (javascript:, data:, file:, app-relative paths
+ * that would resolve against drive://app in the desktop app) render as inert text.
+ */
+export function openableLink(link: string | undefined): string | undefined {
+  const v = link?.trim()
+  return v && v.length <= 2000 && /^(https?:\/\/|mailto:)/i.test(v) ? v : undefined
+}
+
 export type SceneViewProps = {
   scene: Scene
   /** Rendered width = scene.width × scale. */
@@ -68,7 +78,7 @@ export function Paragraphs({ paragraphs, scale }: { paragraphs: SceneParagraph[]
               r.link ? (
                 <a
                   key={j}
-                  href={r.link}
+                  href={openableLink(r.link)}
                   target="_blank"
                   rel="noreferrer noopener"
                   style={runStyle(r, scale)}

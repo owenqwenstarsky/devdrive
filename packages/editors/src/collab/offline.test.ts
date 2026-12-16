@@ -5,6 +5,7 @@ import {
   checkCacheRecord,
   desktopJournal,
   mergeRecords,
+  openDeviceJournal,
   type CacheRecord,
   type DesktopEditorCache,
 } from './offline'
@@ -95,6 +96,19 @@ describe('desktop offline cache', () => {
     await j.clear({ origin: 'x', account: 'u1' })
     expect(await j.list({ origin: 'x', account: 'u1' })).toHaveLength(0)
     expect(await j.list({ origin: 'x', account: 'u2' })).toHaveLength(1)
+  })
+
+  test('editor sessions in the desktop app journal to the offline cache', async () => {
+    const cache = memoryCache()
+    const journal = await openDeviceJournal(cache)
+    expect(journal.status).toBe('ok')
+    await journal.write(entry('s1'))
+    expect(cache.data.get('u1/i1')).toHaveLength(1)
+    const { entries } = await journal.entries({ origin: 'drive://app', account: 'u1', item: 'i1' })
+    expect(entries.map((e) => e.session)).toEqual(['s1'])
+    // Outside the desktop app (no cache) the browser journal is used instead.
+    const browser = await openDeviceJournal(null)
+    expect(browser.status).not.toBe('ok') // no IndexedDB in the node test environment: memory fallback
   })
 
   test('cache failures surface as journal errors', async () => {

@@ -1,5 +1,6 @@
 // Per-slide image export: render a scene to a standalone SVG (text laid out with the same estimator
 // that sizes text boxes), then rasterize to PNG through a canvas when the platform allows it.
+import { downloadBlob } from '../../../ui/src/platform'
 import { cropLayout } from './geometry'
 import { measureParagraphs, type Scene, type SceneObject } from './scene'
 import { chartSvg, escapeXml as esc, shapePath } from './shapes'
@@ -184,7 +185,8 @@ export async function svgToPng(
   if (!ctx) return null
   canvas.width = Math.round(width * scale)
   canvas.height = Math.round(height * scale)
-  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
+  // A data: URL rather than a blob: URL: the desktop renderer's CSP allows `img-src 'self' data:`.
+  const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
   try {
     const img = new Image()
     await new Promise<void>((resolve, reject) => {
@@ -196,15 +198,7 @@ export async function svgToPng(
     return await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/png'))
   } catch {
     return null
-  } finally {
-    URL.revokeObjectURL(url)
   }
 }
 
-export function downloadBlob(blob: Blob, name: string) {
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = name
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
-}
+export { downloadBlob }

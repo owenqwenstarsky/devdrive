@@ -13,7 +13,7 @@ import type { AnchorAdapter, EditorHost, EditorSession, Transaction } from '../s
 import { SlotsContext, type FindAdapter, type PanelSpec, type ShellSlots } from '../shell/slots'
 import { keyOf, sheetFrom } from './calc/testkit'
 import { cellDomId } from './Grid'
-import { Workbook } from './Workbook'
+import { keepInViewport, Workbook } from './Workbook'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -331,6 +331,56 @@ describe('Workbook', () => {
     ])
       expect(rec.panels.has(id)).toBe(true)
   })
+
+  test('print tables keep their planned width instead of the app-wide table { width: 100% }', () => {
+    mount(sheetFrom({ Budget: { A1: 'a', C3: 'c' } }, { rows: 5, cols: 5 }))
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+    act(() => void rec.registry.run('file.print'))
+    expect(print).toHaveBeenCalled()
+    const tables = [...document.querySelectorAll<HTMLTableElement>('.sheet-print table')]
+    expect(tables.length).toBeGreaterThan(0)
+    for (const t of tables) {
+      const cols = [...t.querySelectorAll('col')].map((c) => parseFloat(c.style.width))
+      expect(parseFloat(t.style.width)).toBeCloseTo(
+        cols.reduce((a, b) => a + b, 0),
+        6,
+      )
+    }
+    act(() => void window.dispatchEvent(new Event('afterprint')))
+    expect(document.querySelector('.sheet-print')).toBeNull()
+    print.mockRestore()
+  })
+
+  test('menus opened near the window edge move back inside it', () => {
+    const at = (left: number, top: number, width: number, height: number) => () =>
+      ({
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+        x: left,
+        y: top,
+      }) as DOMRect
+    const anchor = document.createElement('div')
+    const menu = anchor.appendChild(document.createElement('div'))
+    const { innerWidth: w, innerHeight: h } = window
+    // Opened at the pointer, 40px from the bottom-right corner: a 240×300 menu would be clipped.
+    menu.getBoundingClientRect = at(w - 40, h - 40, 240, 300)
+    keepInViewport(anchor)
+    expect(anchor.style.translate).toBe(`${-(240 - 40 + 8)}px ${-(300 - 40 + 8)}px`)
+    // Taller than the window: keep the top on screen.
+    const tall = document.createElement('div')
+    tall.appendChild(document.createElement('div')).getBoundingClientRect = at(10, 100, 200, h + 50)
+    keepInViewport(tall)
+    expect(tall.style.translate).toBe(`0px ${8 - 100}px`)
+    // Room to spare: untouched.
+    const fits = document.createElement('div')
+    fits.appendChild(document.createElement('div')).getBoundingClientRect = at(100, 100, 200, 200)
+    keepInViewport(fits)
+    expect(fits.style.translate || '').toBe('')
+  })
 })
 
 test('mounting does not log React errors', () => {
@@ -339,4 +389,40 @@ test('mounting does not log React errors', () => {
   expect(cellText(0, 0)).toBe('#DIV/0!')
   expect(spy).not.toHaveBeenCalled()
   spy.mockRestore()
+})
+
+describe('menu clipboard where the browser refuses access', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete (document as { execCommand?: unknown }).execCommand
+  })
+  const refuse = () => {
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true })
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      clipboard: {
+        writeText: () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')),
+        read: () => Promise.reject(new DOMException('Read permission denied.', 'NotAllowedError')),
+      },
+    })
+  }
+
+  test('Paste from the menu explains the shortcut when reading is refused', async () => {
+    refuse()
+    mount(sheetFrom({ Budget: { A1: 'x' } }, { rows: 5, cols: 5 }))
+    await act(async () => void (await rec.registry.run('edit.paste')))
+    expect(rec.notes.some((n) => /to paste\. This browser does not allow/.test(n))).toBe(true)
+    expect(rec.txs).toHaveLength(0)
+  })
+
+  test('Copy from the menu still copies within the sheet and says how to copy elsewhere', async () => {
+    refuse()
+    mount(sheetFrom({ Budget: { A1: 'x' } }, { rows: 5, cols: 5 }))
+    await act(async () => void (await rec.registry.run('edit.copy')))
+    await flush()
+    expect(rec.notes.some((n) => n.startsWith('Copied for pasting in this spreadsheet'))).toBe(true)
+    key('ArrowRight')
+    await act(async () => void (await rec.registry.run('edit.paste')))
+    expect(raw('B1')).toBe('x')
+  })
 })
