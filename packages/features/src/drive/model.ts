@@ -1,6 +1,11 @@
 import type { Item } from '../../../contracts/src/client'
 export const views = ['All files', 'Repositories', 'Recent', 'Starred', 'Shared', 'Trash']
 export const routes = ['files', 'repositories', 'recent', 'starred', 'shared', 'trash']
+/** Drive views an editor's Back can return to. */
+export const driveViews = ['files', 'repositories', 'recent', 'starred', 'shared']
+/** Native editor kinds (open in the focused editor workspace). */
+export const editorKinds = ['doc', 'sheet', 'slides']
+export const isEditorItem = (x: Pick<Item, 'kind'>) => editorKinds.includes(x.kind)
 export const link = (x: Item) =>
   '/' +
   ({ repo: 'repositories', folder: 'files', doc: 'docs', sheet: 'sheets', slides: 'slides' }[x.kind] ||

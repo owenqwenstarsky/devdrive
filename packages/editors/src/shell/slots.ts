@@ -40,7 +40,16 @@ export type ShellSlots = {
   openFind: (replace?: boolean) => void
   /** Show a transient, non-blocking message (for example what a paste transformed). */
   notify: (message: string, action?: { label: string; run: () => void }) => void
+  /**
+   * Open the Drive asset picker (images by default). Resolves with the chosen asset, or null when
+   * cancelled. Optional: absent outside the editor shell.
+   */
+  pickAsset?: (options?: PickAssetOptions) => Promise<PickedAsset | null>
 }
+
+export type PickAssetOptions = { accept?: 'image' | 'any'; title?: string }
+/** A Drive item chosen in the asset picker, resolved by ID with the viewer's permissions. */
+export type PickedAsset = { id: string; name: string; head: number; kind?: string }
 
 const noop = () => {}
 export const SlotsContext = createContext<ShellSlots>({
@@ -54,6 +63,12 @@ export const SlotsContext = createContext<ShellSlots>({
 })
 
 export const useSlots = () => useContext(SlotsContext)
+
+/** Open the shell's asset picker; resolves null when unavailable or cancelled. */
+export function usePickAsset() {
+  const { pickAsset } = useSlots()
+  return (options?: PickAssetOptions) => (pickAsset ? pickAsset(options) : Promise.resolve(null))
+}
 
 /** Show content in the status bar while the caller is mounted. */
 export function useStatus(owner: string, content: ReactNode | null) {

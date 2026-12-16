@@ -2,6 +2,7 @@
 @import './shell/editor.css';
 @import './docs/docs.css';
 @import './sheets/sheets.css';
+@import './sheets/panels.css';
 @import './slides/slides.css';
 @import './review/review.css';
 @import './interop/interop.css';

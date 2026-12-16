@@ -53,32 +53,43 @@ type Listener = () => void
 export class CommandRegistry {
   private map = new Map<string, Command>()
   private owners = new Map<string, symbol>()
+  /** Commands used only while no primary command with the same ID is registered (shell defaults). */
+  private fallbacks = new Map<string, Command>()
+  private fallbackOwners = new Map<string, symbol>()
   private listeners = new Set<Listener>()
   private version = 0
   /** Capabilities used to compute enabled state. */
   can: (r: Requirement) => boolean = () => true
   readOnlyReason = 'View only'
 
-  register(list: Command[], owner = Symbol('commands')) {
+  /**
+   * Register commands. With `{ fallback: true }` they act as defaults: an editor registering the same
+   * ID (in any order) takes precedence, and the default returns when that editor unregisters.
+   */
+  register(list: Command[], owner = Symbol('commands'), options: { fallback?: boolean } = {}) {
+    const map = options.fallback ? this.fallbacks : this.map
+    const owners = options.fallback ? this.fallbackOwners : this.owners
     for (const c of list) {
-      this.map.set(c.id, c)
-      this.owners.set(c.id, owner)
+      map.set(c.id, c)
+      owners.set(c.id, owner)
     }
     this.bump()
     return () => {
       for (const c of list)
-        if (this.owners.get(c.id) === owner) {
-          this.map.delete(c.id)
-          this.owners.delete(c.id)
+        if (owners.get(c.id) === owner) {
+          map.delete(c.id)
+          owners.delete(c.id)
         }
       this.bump()
     }
   }
   get(id: string) {
-    return this.map.get(id)
+    return this.map.get(id) ?? this.fallbacks.get(id)
   }
   all() {
-    return [...this.map.values()]
+    const out = [...this.map.values()]
+    for (const [id, c] of this.fallbacks) if (!this.map.has(id)) out.push(c)
+    return out
   }
   /** true when the command may run now, otherwise the reason. */
   state(c: Command): true | string {
@@ -88,7 +99,7 @@ export class CommandRegistry {
     return c.enabled ? c.enabled() : true
   }
   async run(id: string, arg?: string) {
-    const c = this.map.get(id)
+    const c = this.get(id)
     if (!c || this.state(c) !== true) return false
     await c.run(arg)
     this.bump()
@@ -123,8 +134,9 @@ export function useRegistryVersion(r = useRegistry()) {
  * Register commands for the lifetime of the calling component. The latest closures are always used,
  * so handlers can read fresh state without re-registering.
  */
-export function useCommands(list: Command[]) {
+export function useCommands(list: Command[], options: { fallback?: boolean } = {}) {
   const r = useRegistry()
+  const fallback = !!options.fallback
   const latest = useRef(list)
   latest.current = list
   const ids = list.map((c) => c.id).join('|')
@@ -143,11 +155,15 @@ export function useCommands(list: Command[]) {
         run: (arg) => live().run(arg),
       }
     })
-    return r.register(proxies)
-  }, [r, ids])
+    return r.register(proxies, undefined, { fallback })
+  }, [r, ids, fallback])
   // Refresh checked/value displays after each render of the owner.
   useEffect(() => r.bump())
 }
+
+/** Every shortcut a command declares (primary first). */
+export const shortcutsOf = (c: Command) =>
+  [c.shortcut, ...(c.shortcuts ?? [])].filter((s): s is string => !!s)
 
 /** Fuzzy-ish search over labels, aliases and menu names. Exact and prefix matches rank first. */
 export function searchCommands(list: Command[], query: string) {

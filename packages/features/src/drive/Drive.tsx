@@ -26,6 +26,7 @@ import {
   RotateCcw,
   HardDrive,
   LoaderCircle,
+  LayoutTemplate,
 } from 'lucide-react'
 import {
   action,
@@ -41,6 +42,8 @@ import type { Props } from '../App'
 import { filter, trail, link, views, routes, select } from './model'
 import { Dialog } from '../../../ui/src/Shell'
 import { day } from '../../../ui/src/Parts'
+import { extractText } from '../../../editors/src/model/extractText'
+import { TemplatePicker, createFromTemplate, createWithBody } from '../../../editors/src/shell/Templates'
 const icons = {
   folder: Folder,
   file: File,
@@ -70,16 +73,9 @@ function Tile({ x }: { x: Item }) {
           .then((r) => (r.ok ? r.text() : ''))
           .then(set)
           .catch(() => {})
-      if (x.head && x.kind !== 'file')
+      if (x.head && ['doc', 'sheet', 'slides'].includes(x.kind))
         detail(x.id)
-          .then((d) =>
-            set(
-              (d.body || '')
-                .match(/"text":"[^"]+"/g)
-                ?.map((t) => t.slice(8, -1))
-                .join(' ') || '',
-            ),
-          )
+          .then((d) => set(d.body ? extractText(d.body).slice(0, 1500) : ''))
           .catch(() => {})
     })
     ob.observe(ref.current!)
@@ -107,7 +103,8 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
     [q, query] = useState(''),
     [selected, set] = useState<string[]>([]),
     [modal, show] = useState(''),
-    [progress, report] = useState('')
+    [progress, report] = useState(''),
+    [creating, setCreating] = useState(false)
   const files = useRef<HTMLInputElement>(null),
     grid = useRef<HTMLDivElement>(null)
   const [hits, match] = useState<Item[]>([])
@@ -467,6 +464,38 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 <button className="primary">{modal === 'Duplicate' ? 'Duplicate' : 'Save'}</button>
               </div>
             </form>
+          ) : modal === 'From template' ? (
+            <>
+              <TemplatePicker
+                busy={creating}
+                onPick={(choice) =>
+                  void run(async () => {
+                    setCreating(true)
+                    try {
+                      const x =
+                        'template' in choice
+                          ? await createFromTemplate(choice.template, { parent: destination })
+                          : await createWithBody({
+                              name:
+                                'Untitled ' + kinds[choice.blank as keyof typeof kinds].toLowerCase(),
+                              kind: choice.blank,
+                              parent: destination,
+                            })
+                      show('')
+                      await refresh()
+                      go(link(x))
+                    } finally {
+                      setCreating(false)
+                    }
+                  })
+                }
+              />
+              <div className="dialog-actions">
+                <button type="button" onClick={() => show('New')}>
+                  Back
+                </button>
+              </div>
+            </>
           ) : modal === 'New' ? (
             <form
               onSubmit={(e) => {
@@ -506,6 +535,9 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 <input name="name" required autoFocus placeholder="Untitled" />
               </label>
               <div className="dialog-actions">
+                <button type="button" className="flat" onClick={() => show('From template')}>
+                  <LayoutTemplate /> From template…
+                </button>
                 <button type="button" onClick={() => show('')}>
                   Cancel
                 </button>
