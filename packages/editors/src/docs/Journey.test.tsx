@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Editor } from '@tiptap/react'
 import { undoDepth } from '@tiptap/pm/history'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import type { Item, State } from '../../../contracts/src/client'
 import { CommandRegistry, RegistryContext } from '../commands/registry'
 import { blankDoc } from '../model/defaults'
@@ -67,7 +67,7 @@ const state: State = {
 const host: EditorHost = {
   item,
   state,
-  go: () => {},
+  go: vi.fn<(url: string) => void>(),
   run: async (fn) => void (await fn()),
   refresh: async () => {},
   share: () => {},
@@ -167,6 +167,7 @@ beforeEach(async () => {
   const registry = new CommandRegistry()
   undoSpy = vi.fn<() => void>()
   h = { registry, model: () => initial(), applied: [], anchors: () => adapter, undo: undoSpy }
+  vi.mocked(host.go).mockClear()
   root = createRoot(container)
   await act(async () => {
     root.render(
@@ -294,5 +295,202 @@ describe('Docs journey', () => {
     await act(async () => options.click())
     expect(container.querySelector('.doc-tab-popup')).toBeNull()
     // Deleting the only tab is refused by the operations helper (covered in PageSetup.test.ts).
+  })
+})
+
+/** Insert `text` with a link to `href` at the end of the first paragraph. */
+function addLink(e: Editor, text: string, href: string) {
+  const at = e.state.doc.child(0).nodeSize - 1
+  e.view.dispatch(e.state.tr.insert(at, e.schema.text(text, [e.schema.marks.link.create({ href })])))
+  return at
+}
+const caretIn = (e: Editor, pos: number) =>
+  e.view.dispatch(e.state.tr.setSelection(TextSelection.create(e.state.doc, pos)))
+
+describe('Docs links', () => {
+  it('navigates DevDrive links in the app and confirms external links in a neutral prompt', async () => {
+    const e = editorOf()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    await act(async () => void addLink(e, ' Spec', '/files/abc'))
+    const internal = container.querySelector<HTMLAnchorElement>('.doc-prose a[href="/files/abc"]')!
+    // A plain click while editing does not follow the link.
+    await act(
+      async () =>
+        void internal.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+    )
+    expect(host.go).not.toHaveBeenCalled()
+    // Ctrl/Cmd+click navigates in the app through the host: no reload, no new window.
+    await act(
+      async () =>
+        void internal.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }),
+        ),
+    )
+    expect(host.go).toHaveBeenLastCalledWith('/files/abc')
+    // The popover's open button does the same.
+    const at = occurrences(e, 'Spec')[0]
+    await act(async () => caretIn(e, at + 2))
+    const openButton = container.querySelector<HTMLButtonElement>('[aria-label="Open link"]')!
+    await act(async () => openButton.click())
+    expect(host.go).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('.doc-link-confirm')).toBeNull()
+
+    // External: Mod+click asks first, in a labelled group (not an alert) with focus on Open.
+    await act(async () => void addLink(e, ' Site', 'https://example.org/page'))
+    const site = occurrences(e, 'Site')[0]
+    await act(async () => caretIn(e, site + 2))
+    const external = container.querySelector<HTMLAnchorElement>(
+      '.doc-prose a[href="https://example.org/page"]',
+    )!
+    await act(
+      async () =>
+        void external.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }),
+        ),
+    )
+    const prompt = container.querySelector<HTMLElement>('.doc-link-confirm')!
+    expect(prompt.getAttribute('role')).toBe('group')
+    expect(container.querySelector('.doc-link-view [role="alert"]')).toBeNull()
+    expect(document.getElementById(prompt.getAttribute('aria-labelledby')!)?.textContent).toBe(
+      'Open example.org? This link leaves DevDrive.',
+    )
+    expect(document.activeElement?.textContent).toBe('Open')
+    await act(async () => (document.activeElement as HTMLButtonElement).click())
+    expect(open).toHaveBeenCalledWith('https://example.org/page', '_blank', 'noopener,noreferrer')
+    expect(host.go).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('.doc-link-confirm')).toBeNull()
+    open.mockRestore()
+  })
+})
+
+describe('Docs floating controls', () => {
+  it('follow the scroll area: hidden while the anchor is out of view, never over the toolbar', async () => {
+    const e = editorOf()
+    e.commands.setTextSelection(e.state.doc.content.size - 1)
+    await run('insert.table', '3x2')
+    const cellPos = (() => {
+      let found = -1
+      e.state.doc.descendants((n, pos) => {
+        if (found < 0 && n.type.name === 'tableCell') found = pos + 2
+      })
+      return found
+    })()
+    await act(async () => caretIn(e, cellPos))
+    // Stubbed layout: the scroll area starts at y=120 under the shell's toolbar.
+    let table = new DOMRect(100, 300, 600, 120)
+    let cell = new DOMRect(100, 300, 200, 40)
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains('doc-scroll')) return new DOMRect(0, 120, 1000, 600)
+      if (this.tagName === 'TABLE') return table
+      if (this.tagName === 'TD' || this.tagName === 'TH') return cell
+      return new DOMRect()
+    })
+    const scroller = container.querySelector<HTMLElement>('.doc-scroll')!
+    const scroll = () => act(async () => void scroller.dispatchEvent(new Event('scroll')))
+    const top = (sel: string) => container.querySelector<HTMLElement>(sel)?.style.top
+    try {
+      await scroll()
+      // In view: the bar and column handle sit above the table, the row handle beside the cell.
+      expect(top('.doc-table-bar')).toBe('266px')
+      expect(top('.doc-table-handle.is-col')).toBe('274px')
+      expect(top('.doc-table-handle.is-row')).toBe('308px')
+
+      // Scrolled so the table's top is under the toolbar but the cell is still visible: the bar
+      // and column handle stay inside the scroll area.
+      table = new DOMRect(100, 100, 600, 120)
+      cell = new DOMRect(100, 140, 200, 40)
+      await scroll()
+      expect(top('.doc-table-bar')).toBe('124px')
+      expect(top('.doc-table-handle.is-col')).toBe('132px')
+      expect(top('.doc-table-handle.is-row')).toBe('148px')
+
+      // Scrolled further: the cell is out of view and the controls hide.
+      table = new DOMRect(100, -20, 600, 120)
+      cell = new DOMRect(100, 20, 200, 40)
+      await scroll()
+      expect(container.querySelector('.doc-table-bar')).toBeNull()
+      expect(container.querySelector('.doc-table-handle')).toBeNull()
+
+      // Back in view.
+      table = new DOMRect(100, 300, 600, 120)
+      cell = new DOMRect(100, 300, 200, 40)
+      await scroll()
+      expect(top('.doc-table-bar')).toBe('266px')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('hides the format bar while the selection is scrolled out of view', async () => {
+    const e = editorOf()
+    let sel = new DOMRect(200, 400, 80, 20)
+    const rangeRects = Range.prototype.getClientRects
+    const rangeBox = Range.prototype.getBoundingClientRect
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList
+    Range.prototype.getBoundingClientRect = () => sel
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return this.classList.contains('doc-scroll') ? new DOMRect(0, 120, 1000, 600) : sel
+    })
+    const scroller = container.querySelector<HTMLElement>('.doc-scroll')!
+    const scroll = () => act(async () => void scroller.dispatchEvent(new Event('scroll')))
+    try {
+      await act(async () => {
+        e.view.focus()
+        selectText(e, 'Agenda')
+      })
+      await scroll()
+      const bar = () => container.querySelector<HTMLElement>('.doc-format-bar')
+      expect(bar()?.style.top).toBe('356px')
+      // Near the top of the scroll area: below the selection instead of over the toolbar.
+      sel = new DOMRect(200, 130, 80, 20)
+      await scroll()
+      expect(bar()?.style.top).toBe('158px')
+      // Out of view (under the toolbar): hidden.
+      sel = new DOMRect(200, 60, 80, 20)
+      await scroll()
+      expect(bar()).toBeNull()
+    } finally {
+      spy.mockRestore()
+      Range.prototype.getClientRects = rangeRects
+      Range.prototype.getBoundingClientRect = rangeBox
+    }
+  })
+
+  it('hides the image toolbar while the image is out of view and keeps it under the toolbar', async () => {
+    const e = editorOf()
+    await act(async () => {
+      e.view.dispatch(
+        e.state.tr.insert(0, e.schema.nodes.image.create({ src: 'https://example.com/a.png' })),
+      )
+      e.view.dispatch(e.state.tr.setSelection(NodeSelection.create(e.state.doc, 0)))
+    })
+    let img = new DOMRect(100, 400, 300, 200)
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains('doc-scroll')) return new DOMRect(0, 120, 1000, 600)
+      return this.tagName === 'IMG' ? img : new DOMRect()
+    })
+    const scroller = container.querySelector<HTMLElement>('.doc-scroll')!
+    const scroll = () => act(async () => void scroller.dispatchEvent(new Event('scroll')))
+    const bar = () => container.querySelector<HTMLElement>('.doc-image-bar')
+    try {
+      await scroll()
+      expect(bar()?.style.top).toBe('356px')
+      // Top of the image under the toolbar, the rest visible: the bar stays in the scroll area.
+      img = new DOMRect(100, 60, 300, 200)
+      await scroll()
+      expect(bar()?.style.top).toBe('124px')
+      // Entirely above the scroll area: hidden.
+      img = new DOMRect(100, -150, 300, 200)
+      await scroll()
+      expect(bar()).toBeNull()
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

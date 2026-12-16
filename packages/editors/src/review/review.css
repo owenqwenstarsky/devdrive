@@ -377,6 +377,15 @@
   white-space: nowrap;
   user-select: none;
 }
+/* In a table's first row the label would sit above the table, where the scrolling table wrapper
+   clips it (bindings.ts): show it inside the line, just right of the caret, instead. */
+.live-caret-label.is-inside {
+  top: 0;
+  bottom: auto;
+  left: 1px;
+  border-radius: 0 4px 4px 4px;
+  opacity: 0.92;
+}
 @media (prefers-reduced-motion: reduce) {
   .review-thread,
   .review-comment-actions {

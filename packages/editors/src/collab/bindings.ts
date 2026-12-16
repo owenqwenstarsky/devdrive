@@ -219,6 +219,18 @@ const isSelection = (s: unknown): s is TextSelectionPresence =>
   !!(s as TextSelectionPresence).anchor &&
   !!(s as TextSelectionPresence).head
 
+/**
+ * True when `pos` is in the first row of a table. Tables scroll sideways in a wrapper
+ * (`.tableWrapper`, overflow-x: auto), which also clips anything above the first row, so a caret
+ * there labels itself inside the line instead of above it.
+ */
+export function inFirstTableRow(doc: PMNode, pos: number): boolean {
+  const $pos = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)))
+  for (let d = $pos.depth; d > 0; d--)
+    if ($pos.node(d).type.name === 'tableRow') return $pos.index(d - 1) === 0
+  return false
+}
+
 /** Decorations for other people's selections in this tab: a labeled caret and a tinted range. */
 export function peerDecorations(doc: PMNode, tab: string, peers: readonly Peer[]) {
   const decorations: Decoration[] = []
@@ -231,6 +243,7 @@ export function peerDecorations(doc: PMNode, tab: string, peers: readonly Peer[]
     const from = Math.min(anchor, head),
       to = Math.max(anchor, head)
     const style = '--peer:' + peer.color
+    const inside = inFirstTableRow(doc, head)
     if (to > from) decorations.push(Decoration.inline(from, to, { class: 'live-selection', style }))
     decorations.push(
       Decoration.widget(
@@ -241,12 +254,16 @@ export function peerDecorations(doc: PMNode, tab: string, peers: readonly Peer[]
           caret.setAttribute('style', style)
           caret.setAttribute('aria-hidden', 'true')
           const label = document.createElement('span')
-          label.className = 'live-caret-label'
+          label.className = 'live-caret-label' + (inside ? ' is-inside' : '')
           label.textContent = peer.name
           caret.appendChild(label)
           return caret
         },
-        { key: peer.client + ':' + head + ':' + peer.color, side: 1, ignoreSelection: true },
+        {
+          key: peer.client + ':' + head + ':' + peer.color + (inside ? ':in' : ''),
+          side: 1,
+          ignoreSelection: true,
+        },
       ),
     )
   }

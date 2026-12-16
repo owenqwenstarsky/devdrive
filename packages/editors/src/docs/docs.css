@@ -1194,6 +1194,8 @@
   border-radius: var(--radius);
 }
 .editor-root .doc-form legend {
+  /* Not tokens.css's 8px legend margin: the fieldset's padding and gap space its content. */
+  margin: 0;
   padding: 0 4px;
   color: var(--muted);
   font-size: 12px;
@@ -1218,6 +1220,11 @@
   border: 0;
   padding: 0;
   margin: 0;
+}
+/* Borderless: the legend is a caption above the row, flush with the options. */
+.editor-root .doc-radios > legend {
+  margin: 0 0 6px;
+  padding: 0;
 }
 .editor-root .doc-radios label {
   display: flex;
@@ -1522,10 +1529,13 @@
     background: none;
   }
 }
+/* A confirmation prompt (role="group"), not an error: neutral text, unlike tokens.css's red
+   [role='alert']. */
 .editor-root .doc-link-confirm {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0 4px;
+  color: var(--text);
   font-size: 12px;
 }

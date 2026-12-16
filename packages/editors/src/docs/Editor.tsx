@@ -42,7 +42,7 @@ import { MarkdownExportDialog, MarkdownImportDialog, TableDialog, TabRenameDialo
 import { addTabOps, DocTabs, duplicateTabOps, moveTabOps, removeTabOps, renameTabOps } from './DocTabs'
 import { docExtensions, findTarget, fixBlockIds, selectAt } from './extensions'
 import { FormatBar } from './FormatBar'
-import { LinkPopover } from './LinkPopover'
+import { activateLink, LinkPopover } from './LinkPopover'
 import { parseMarkdown } from './Markdown'
 import {
   ImageAltDialog,
@@ -145,6 +145,15 @@ export function DocEditor({ host, session, setAnchors }: KindEditorProps<DocFile
   const [dialog, setDialog] = useState<DocDialog | null>(null)
   const [autoPrint, setAutoPrint] = useState(false)
   const [linkEditing, setLinkEditing] = useState(false)
+  /** An external link activated in the text, for the link popover to confirm. */
+  const [linkRequest, setLinkRequest] = useState<{ href: string } | null>(null)
+  /** Activate a link from the text: DevDrive links navigate in the app, others ask first. */
+  const openLink = (href: string) => {
+    const pending = activateLink(href, host.go)
+    if (pending) setLinkRequest({ href: pending })
+  }
+  const openLinkRef = useRef(openLink)
+  openLinkRef.current = openLink
   const [paint, setPaint] = useState<PaintFormat | null>(null)
   const [ruler, setRulerState] = useState(readRuler)
   const [view, setView] = useState<SuggestView>('markup')
@@ -227,8 +236,9 @@ export function DocEditor({ host, session, setAnchors }: KindEditorProps<DocFile
         },
         handleDOMEvents: {
           click: (_view, event) => {
-            // Links never navigate from the text; the link popover opens them (with confirmation
-            // for destinations outside DevDrive, see interop/links.ts).
+            // Links never navigate by themselves. When reading, or with Mod+click while editing,
+            // DevDrive links navigate inside the app (EditorHost.go) and other links ask for
+            // confirmation in the link popover (interop/links.ts); otherwise the popover opens them.
             const any = (event.target as HTMLElement | null)?.closest?.(
               'a[href]',
             ) as HTMLAnchorElement | null
@@ -238,7 +248,9 @@ export function DocEditor({ host, session, setAnchors }: KindEditorProps<DocFile
               !any.classList.contains('doc-xref')
             ) {
               event.preventDefault()
-              return false
+              if (latest.current.editable && !(event.metaKey || event.ctrlKey)) return false
+              openLinkRef.current(any.getAttribute('href') ?? '')
+              return true
             }
             const a = (event.target as HTMLElement | null)?.closest?.(
               'a[data-target], a.doc-xref, a[href^="#"]',
@@ -810,6 +822,8 @@ export function DocEditor({ host, session, setAnchors }: KindEditorProps<DocFile
         setEditing={setLinkEditing}
         editable={editable}
         jump={jumpTo}
+        go={host.go}
+        request={linkRequest}
       />
       <TableControls editor={editor} editable={editable} />
       <ImageToolbar editor={editor} editable={editable} />

@@ -97,6 +97,104 @@
   flex-direction: column;
   gap: 10px;
 }
+
+/* Icons. tokens.css sizes every `button svg` (and nav, .button, .meta svg) to 17px, overriding the
+   size given to lucide icons (`size` renders width/height attributes; the default is 24). In the
+   editors an explicitly sized icon keeps its size and a default-size icon (width="24") stays 17px.
+   These rules are (0,1,1): above `button svg`, and as they load after tokens.css, above equal rules
+   such as `.small svg`, `.badge svg` and `.menu svg`; the editors' own component rules
+   (`.editor-root .ed-tool svg` and the like) still win. */
+:where(.editor-root) svg:where(.lucide)[width='10'] {
+  width: 10px;
+}
+:where(.editor-root) svg:where(.lucide)[height='10'] {
+  height: 10px;
+}
+:where(.editor-root) svg:where(.lucide)[width='11'] {
+  width: 11px;
+}
+:where(.editor-root) svg:where(.lucide)[height='11'] {
+  height: 11px;
+}
+:where(.editor-root) svg:where(.lucide)[width='12'] {
+  width: 12px;
+}
+:where(.editor-root) svg:where(.lucide)[height='12'] {
+  height: 12px;
+}
+:where(.editor-root) svg:where(.lucide)[width='13'] {
+  width: 13px;
+}
+:where(.editor-root) svg:where(.lucide)[height='13'] {
+  height: 13px;
+}
+:where(.editor-root) svg:where(.lucide)[width='14'] {
+  width: 14px;
+}
+:where(.editor-root) svg:where(.lucide)[height='14'] {
+  height: 14px;
+}
+:where(.editor-root) svg:where(.lucide)[width='15'] {
+  width: 15px;
+}
+:where(.editor-root) svg:where(.lucide)[height='15'] {
+  height: 15px;
+}
+:where(.editor-root) svg:where(.lucide)[width='16'] {
+  width: 16px;
+}
+:where(.editor-root) svg:where(.lucide)[height='16'] {
+  height: 16px;
+}
+:where(.editor-root) svg:where(.lucide)[width='17'] {
+  width: 17px;
+}
+:where(.editor-root) svg:where(.lucide)[height='17'] {
+  height: 17px;
+}
+:where(.editor-root) svg:where(.lucide)[width='18'] {
+  width: 18px;
+}
+:where(.editor-root) svg:where(.lucide)[height='18'] {
+  height: 18px;
+}
+:where(.editor-root) svg:where(.lucide)[width='19'] {
+  width: 19px;
+}
+:where(.editor-root) svg:where(.lucide)[height='19'] {
+  height: 19px;
+}
+:where(.editor-root) svg:where(.lucide)[width='20'] {
+  width: 20px;
+}
+:where(.editor-root) svg:where(.lucide)[height='20'] {
+  height: 20px;
+}
+:where(.editor-root) svg:where(.lucide)[width='21'] {
+  width: 21px;
+}
+:where(.editor-root) svg:where(.lucide)[height='21'] {
+  height: 21px;
+}
+:where(.editor-root) svg:where(.lucide)[width='22'] {
+  width: 22px;
+}
+:where(.editor-root) svg:where(.lucide)[height='22'] {
+  height: 22px;
+}
+:where(.editor-root) svg:where(.lucide)[width='23'] {
+  width: 23px;
+}
+:where(.editor-root) svg:where(.lucide)[height='23'] {
+  height: 23px;
+}
+
+/* tokens.css gives text in labelled fields 14px. In Docs and the shell's panels and dialogs a field
+   takes its label's size (13px, or 12px in compact bars), as unlabelled fields take their
+   container's. (0,1,2) like the tokens rule, which it follows. */
+.editor-root :where(.doc-editor, .ed-panel, .ed-dialog) label :is(input, select, textarea) {
+  font-size: inherit;
+}
 .editor-root .ed-badge {
   display: inline-flex;
   align-items: center;

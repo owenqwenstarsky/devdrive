@@ -1,7 +1,7 @@
 // Link popover: shows the link under the caret (open, copy, edit, remove) and edits links with
 // suggestions for headings and bookmarks in this document (internal links use #<block id>).
 import { Copy, ExternalLink, Link2Off, Pencil } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import type { Node as PMNode } from '@tiptap/pm/model'
@@ -9,6 +9,7 @@ import { COPY_FAILED, copyText, selectText } from '../../../ui/src/platform'
 import { linkActivation } from '../interop/links'
 import { isSafeLink } from '../model/richtext'
 import { headingsOf } from './extensions'
+import { anchorVisible, clampTop, useScrollArea } from './viewport'
 
 /** Client rectangle of the selection, kept current through edits and scrolling. */
 export function useSelectionRect(editor: Editor, active = true) {
@@ -111,16 +112,44 @@ function linkRange(editor: Editor) {
 }
 
 /**
- * Activate a link: DevDrive and same-origin links open directly; anything else needs confirmation
- * (interop/links.ts). Returns the href awaiting confirmation, or null when it was handled.
+ * The in-app path of an internal link: a DevDrive path (/files/…), a devdrive:<item> reference (the
+ * item's page) or a same-origin URL reduced to its path, query and hash. Null for anything else
+ * (in-document #anchors, other origins).
  */
-function activate(href: string): string | null {
-  const a = linkActivation(href, location.origin)
-  if (a.kind === 'internal') {
-    if (!/^devdrive:/i.test(a.href)) window.open(a.href, '_blank', 'noopener,noreferrer')
+export function appPath(href: string, origin: string = location.origin): string | null {
+  const h = href.trim()
+  if (h.startsWith('/') && !h.startsWith('//')) return h
+  const item = /^devdrive:([A-Za-z0-9-]{1,100})$/i.exec(h)
+  if (item) return '/files/' + item[1]
+  if (!/^https?:\/\//i.test(h)) return null
+  try {
+    const u = new URL(h)
+    return u.origin === new URL(origin).origin ? u.pathname + u.search + u.hash : null
+  } catch {
     return null
   }
-  return href
+}
+
+/**
+ * Activate a link: DevDrive and same-origin links navigate inside the app through the host (so the
+ * session's unsaved-change protection applies and nothing reloads); anything else needs confirmation
+ * (interop/links.ts). Returns the href awaiting confirmation, or null when it was handled.
+ */
+export function activateLink(
+  href: string,
+  go: (path: string) => void,
+  origin: string = location.origin,
+): string | null {
+  const a = linkActivation(href, origin)
+  if (a.kind !== 'internal') return href
+  const path = appPath(a.href, origin)
+  if (path) go(path)
+  return null
+}
+
+/** Open a confirmed external link in a new browsing context without access to this page. */
+export function openExternal(href: string) {
+  window.open(href, '_blank', 'noopener,noreferrer')
 }
 
 function copyLabel(copied: { href: string; ok: boolean } | null, href: string) {
@@ -134,20 +163,47 @@ export function LinkPopover({
   setEditing,
   editable,
   jump,
+  go,
+  request,
 }: {
   editor: Editor
   editing: boolean
   setEditing: (on: boolean) => void
   editable: boolean
   jump: (id: string) => void
+  /** In-app navigation (EditorHost.go). */
+  go: (path: string) => void
+  /** An external link activated in the text (Mod+click), to confirm here. */
+  request?: { href: string } | null
 }) {
   const rect = useSelectionRect(editor)
+  const area = useScrollArea(editor)
   const current = rect ? linkRange(editor) : null
   const [confirming, setConfirming] = useState<string | null>(null)
   const [copied, setCopied] = useState<{ href: string; ok: boolean } | null>(null)
   const hrefRef = useRef<HTMLAnchorElement>(null)
+  const confirmId = useId()
+  const confirmRef = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    if (request) setConfirming(request.href)
+  }, [request])
+  // A confirmation is a prompt, not an error: move focus to its primary button (or Cancel).
+  useEffect(() => {
+    if (!confirming) return
+    confirmRef.current?.querySelector<HTMLButtonElement>('button.primary, button')?.focus()
+  }, [confirming])
+  const cancel = () => {
+    setConfirming(null)
+    editor.view.focus()
+  }
   if (!rect || (!current && !editing)) return null
-  const style = { top: rect.bottom + 8, left: Math.max(8, Math.min(rect.left, window.innerWidth - 380)) }
+  // The link view hides while its link is scrolled out of the document's scroll area; the editor
+  // (with typed input) stays, clamped inside the scroll area so it never covers the toolbar.
+  if (!editing && !anchorVisible(rect, area)) return null
+  const style = {
+    top: clampTop(rect.bottom + 8, area, 40),
+    left: Math.max(8, Math.min(rect.left, window.innerWidth - 380)),
+  }
   if (!editing && current)
     return (
       <div className="doc-popover doc-link-view" style={style} role="dialog" aria-label="Link">
@@ -159,7 +215,7 @@ export function LinkPopover({
           onClick={(e) => {
             e.preventDefault()
             if (current.href.startsWith('#')) jump(current.href.slice(1))
-            else setConfirming(activate(current.href))
+            else setConfirming(activateLink(current.href, go))
           }}
         >
           {current.href.startsWith('#')
@@ -189,23 +245,36 @@ export function LinkPopover({
             className="flat icon"
             aria-label="Open link"
             title="Open link"
-            onClick={() => setConfirming(activate(current.href))}
+            onClick={() => setConfirming(activateLink(current.href, go))}
           >
             <ExternalLink size={15} />
           </button>
         )}
         {confirming && (
-          <span className="doc-link-confirm" role="alert">
+          <span
+            ref={confirmRef}
+            className="doc-link-confirm"
+            role="group"
+            aria-labelledby={confirmId}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                cancel()
+              }
+            }}
+          >
             {linkActivation(confirming, location.origin).kind === 'unsafe' ? (
-              'This link can’t be opened.'
+              <span id={confirmId}>This link can’t be opened.</span>
             ) : (
               <>
-                {(linkActivation(confirming, location.origin) as { confirm?: string }).confirm}
+                <span id={confirmId}>
+                  {(linkActivation(confirming, location.origin) as { confirm?: string }).confirm}
+                </span>
                 <button
                   type="button"
                   className="small primary"
                   onClick={() => {
-                    window.open(confirming, '_blank', 'noopener,noreferrer')
+                    openExternal(confirming)
                     setConfirming(null)
                   }}
                 >
@@ -213,7 +282,7 @@ export function LinkPopover({
                 </button>
               </>
             )}
-            <button type="button" className="small flat" onClick={() => setConfirming(null)}>
+            <button type="button" className="small flat" onClick={cancel}>
               Cancel
             </button>
           </span>

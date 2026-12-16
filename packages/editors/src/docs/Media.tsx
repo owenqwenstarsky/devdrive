@@ -24,6 +24,7 @@ import { newId } from '../model/ids'
 import type { AssetResolver, ImageAttrs } from './extensions'
 import { selectedImage } from './commands'
 import { useSelectionRect } from './LinkPopover'
+import { anchorVisible, clampTop, useScrollArea } from './viewport'
 
 export const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp|avif|svg\+xml)$/i
 export const IMAGE_NAME = /\.(png|jpe?g|gif|webp|avif|svg)$/i
@@ -42,14 +43,26 @@ export function makeResolver(items: readonly Item[]): AssetResolver {
   }
 }
 
-/** Only http(s) URLs can be linked as images. */
-export function imageUrlIssue(url: string): string | null {
+/** The page's own protocol ('https:' when unknown, so plain http stays refused). */
+const pageProtocol = () => (typeof location === 'undefined' ? 'https:' : location.protocol)
+
+/**
+ * Only https URLs can be linked as images. Plain http: is mixed content on a secure page (https
+ * sites, and always the desktop app, whose drive://app origin is secure) and would not load, so it is
+ * accepted only when the page itself is served over http:.
+ */
+export function imageUrlIssue(url: string, protocol: string = pageProtocol()): string | null {
   const v = url.trim()
   if (!v) return 'Enter an image address'
+  const insecurePage = protocol === 'http:'
   try {
     const u = new URL(v)
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'Use an http or https address'
-    return null
+    if (u.protocol === 'https:' || (insecurePage && u.protocol === 'http:')) return null
+    if (u.protocol === 'http:')
+      return 'Use an address that starts with https://. Images from http:// addresses are blocked on this secure page.'
+    return insecurePage
+      ? 'Use an address that starts with https:// or http://'
+      : 'Use an address that starts with https://'
   } catch {
     return 'That is not a valid web address'
   }
@@ -319,6 +332,7 @@ export function ImageDialog({
               placeholder="https://"
               data-autofocus
               aria-invalid={!!url && !!urlIssue}
+              aria-describedby={url && urlIssue ? 'doc-image-url-issue' : undefined}
             />
           </label>
           <label>
@@ -331,7 +345,11 @@ export function ImageDialog({
             />
           </label>
           <p className="ed-note">The image stays on the other site and loads from there each time.</p>
-          {url && urlIssue && <p className="doc-error">{urlIssue}</p>}
+          {url && urlIssue && (
+            <p id="doc-image-url-issue" className="doc-error">
+              {urlIssue}
+            </p>
+          )}
           <div className="dialog-actions">
             <button type="button" className="flat" onClick={onClose}>
               Cancel
@@ -433,6 +451,7 @@ export function ImageToolbar({ editor, editable }: { editor: Editor; editable: b
   const registry = useRegistry()
   useRegistryVersion(registry)
   useSelectionRect(editor)
+  const area = useScrollArea(editor, editable && editor.state.selection instanceof NodeSelection)
   if (!editable || !(editor.state.selection instanceof NodeSelection)) return null
   const sel = selectedImage(editor.state)
   if (!sel) return null
@@ -440,6 +459,9 @@ export function ImageToolbar({ editor, editable }: { editor: Editor; editable: b
   const target = dom?.querySelector('img, .doc-image') ?? dom
   if (!target) return null
   const r = (target as HTMLElement).getBoundingClientRect()
+  // Hidden while the image is scrolled out of the document's scroll area; otherwise above it, kept
+  // inside the scroll area so it never covers the editor toolbar.
+  if (!anchorVisible(r, area)) return null
   const a = sel.node.attrs as ImageAttrs
   const textButton = (id: string, label: string) => {
     const c = registry.get(id)
@@ -456,7 +478,7 @@ export function ImageToolbar({ editor, editable }: { editor: Editor; editable: b
       role="toolbar"
       aria-label="Image"
       style={{
-        top: Math.max(8, r.top - 44),
+        top: clampTop(Math.max(8, r.top - 44), area, 40),
         left: Math.max(8, Math.min(r.left, window.innerWidth - 420)),
       }}
       onMouseDown={(e) => e.preventDefault()}

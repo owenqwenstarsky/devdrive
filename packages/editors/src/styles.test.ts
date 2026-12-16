@@ -2,6 +2,9 @@
 // app's global element styles (packages/ui/src/tokens.css) only show in a browser. editors.css is
 // loaded on every page, so its rules must stay inside the editor.
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { Copy } from 'lucide-react'
 import { describe, expect, it } from 'vitest'
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -101,5 +104,36 @@ describe('editor stylesheets', () => {
     const docs = read('./docs/docs.css').replace(/\s+/g, ' ')
     expect(shell).toContain('.ed-live:not(:has(.doc-editor)) { zoom: var(--ed-zoom, 1); }')
     expect(docs).toContain('.editor-root .doc-scroll > .doc-canvas { zoom: var(--ed-zoom, 1); }')
+  })
+
+  it('let explicitly sized lucide icons keep their size over the app-wide 17px `button svg`', () => {
+    // lucide-react renders `size` as width/height attributes (24 by default) and a `lucide` class.
+    const sized = renderToStaticMarkup(createElement(Copy, { size: 14 }))
+    const plain = renderToStaticMarkup(createElement(Copy))
+    expect(sized).toMatch(/^<svg [^>]*width="14" height="14"[^>]*class="lucide /)
+    expect(plain).toMatch(/^<svg [^>]*width="24" height="24"/)
+    const shell = read('./shell/editor.css').replace(/\s+/g, ' ')
+    expect(read('../../ui/src/tokens.css').replace(/\s+/g, ' ')).toContain(
+      'button svg, nav svg, .button svg, .meta svg { flex: none; width: 17px; height: 17px;',
+    )
+    for (const n of [11, 12, 13, 14, 15, 16]) {
+      expect(shell).toContain(`:where(.editor-root) svg:where(.lucide)[width='${n}'] { width: ${n}px; }`)
+      expect(shell).toContain(
+        `:where(.editor-root) svg:where(.lucide)[height='${n}'] { height: ${n}px; }`,
+      )
+    }
+    // Default-size icons keep the app's 17px.
+    expect(shell).not.toMatch(/\[(width|height)='24'\]/)
+  })
+
+  it('reset form styles from tokens.css that leak into editor dialogs and prompts', () => {
+    const shell = read('./shell/editor.css').replace(/\s+/g, ' ')
+    const docs = read('./docs/docs.css').replace(/\s+/g, ' ')
+    expect(shell).toContain(
+      '.editor-root :where(.doc-editor, .ed-panel, .ed-dialog) label :is(input, select, textarea) { font-size: inherit; }',
+    )
+    expect(docs).toMatch(/\.editor-root \.doc-form legend \{[^}]*margin: 0;/)
+    // The link confirmation is a neutral prompt, not tokens.css's red [role='alert'].
+    expect(docs).toMatch(/\.editor-root \.doc-link-confirm \{[^}]*color: var\(--text\);/)
   })
 })

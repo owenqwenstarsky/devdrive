@@ -8,6 +8,7 @@ import { CellSelection } from '@tiptap/pm/tables'
 import { useRegistry, useRegistryVersion } from '../commands/registry'
 import { inTable } from './commands'
 import { useSelectionRect } from './LinkPopover'
+import { anchorVisible, EDGE, useScrollArea } from './viewport'
 
 type Rects = { table: DOMRect; cell: DOMRect } | null
 
@@ -37,6 +38,7 @@ export function TableControls({ editor, editable }: { editor: Editor; editable: 
   const registry = useRegistry()
   useRegistryVersion(registry)
   useSelectionRect(editor) // re-render on selection, edits and scroll
+  const area = useScrollArea(editor, editable && inTable(editor.state))
   const [menu, setMenu] = useState<'row' | 'col' | 'more' | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -51,6 +53,14 @@ export function TableControls({ editor, editable }: { editor: Editor; editable: 
   const rects = currentRects(editor)
   if (!rects) return null
   const { table, cell } = rects
+  // Hidden while the caret's cell is scrolled out of the document's scroll area. When the top of the
+  // table is scrolled away, the column handle, bar and their menus move down with the visible top so
+  // they never cover the editor toolbar above the scroll area.
+  if (!anchorVisible(cell, area)) return null
+  const shift = area ? Math.max(0, area.top + EDGE - (table.top - 34)) : 0
+  const rowTop = area
+    ? Math.max(area.top + EDGE, Math.min(cell.top + cell.height / 2 - 12, area.bottom - 24 - EDGE))
+    : cell.top + cell.height / 2 - 12
   const selectAxis = (axis: 'row' | 'col') => {
     const $cell =
       editor.state.selection instanceof CellSelection ? editor.state.selection.$anchorCell : null
@@ -101,7 +111,7 @@ export function TableControls({ editor, editable }: { editor: Editor; editable: 
       <button
         type="button"
         className="doc-table-handle is-row"
-        style={{ top: cell.top + cell.height / 2 - 12, left: table.left - 26 }}
+        style={{ top: rowTop, left: table.left - 26 }}
         aria-label="Row actions"
         aria-haspopup="menu"
         aria-expanded={menu === 'row'}
@@ -115,7 +125,7 @@ export function TableControls({ editor, editable }: { editor: Editor; editable: 
       <button
         type="button"
         className="doc-table-handle is-col"
-        style={{ top: table.top - 26, left: cell.left + cell.width / 2 - 12 }}
+        style={{ top: table.top - 26 + shift, left: cell.left + cell.width / 2 - 12 }}
         aria-label="Column actions"
         aria-haspopup="menu"
         aria-expanded={menu === 'col'}
@@ -128,7 +138,7 @@ export function TableControls({ editor, editable }: { editor: Editor; editable: 
       </button>
       <div
         className="doc-table-bar"
-        style={{ top: table.top - 34, left: Math.max(8, table.right - 230) }}
+        style={{ top: table.top - 34 + shift, left: Math.max(8, table.right - 230) }}
       >
         {fill && (
           <span className="doc-swatches" role="group" aria-label="Cell background">
@@ -175,10 +185,13 @@ export function TableControls({ editor, editable }: { editor: Editor; editable: 
           role="menu"
           style={
             menu === 'row'
-              ? { top: cell.top, left: table.left - 26 - 190 > 8 ? table.left - 216 : table.left + 8 }
+              ? {
+                  top: area ? Math.max(area.top + EDGE, cell.top) : cell.top,
+                  left: table.left - 26 - 190 > 8 ? table.left - 216 : table.left + 8,
+                }
               : menu === 'col'
-                ? { top: table.top - 26 + 28, left: cell.left }
-                : { top: table.top - 4, left: Math.max(8, table.right - 200) }
+                ? { top: table.top - 26 + 28 + shift, left: cell.left }
+                : { top: table.top - 4 + shift, left: Math.max(8, table.right - 200) }
           }
           onKeyDown={(e) => e.key === 'Escape' && setMenu(null)}
         >

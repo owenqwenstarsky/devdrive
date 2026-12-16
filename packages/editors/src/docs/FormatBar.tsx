@@ -6,6 +6,7 @@ import { NodeSelection } from '@tiptap/pm/state'
 import { useRegistry, useRegistryVersion } from '../commands/registry'
 import { formatShortcut } from '../commands/shortcuts'
 import { useSelectionRect } from './LinkPopover'
+import { anchorVisible, clampTop, EDGE, useScrollArea } from './viewport'
 
 const IDS = [
   'format.bold',
@@ -26,6 +27,7 @@ export function FormatBar({ editor, hidden }: { editor: Editor; hidden?: boolean
   const show =
     !hidden && !sel.empty && !(sel instanceof NodeSelection) && !pointerDown && editor.isFocused
   const rect = useSelectionRect(editor, !sel.empty)
+  const area = useScrollArea(editor, !sel.empty)
   useEffect(() => {
     const dom = editor.view.dom
     const down = () => setPointerDown(true)
@@ -38,12 +40,15 @@ export function FormatBar({ editor, hidden }: { editor: Editor; hidden?: boolean
     }
   }, [editor])
   const key = sel.from + ':' + sel.to
-  if (!show || !rect || dismissed === key) return null
+  // Hidden while the selection is scrolled out of the document's scroll area.
+  if (!show || !rect || dismissed === key || !anchorVisible(rect, area)) return null
   const commands = IDS.map((id) => registry.get(id)).filter(
     (c) => c && !c.hidden && registry.state(c) === true,
   )
   if (!commands.length) return null
-  const top = rect.top - 44 < 8 ? rect.bottom + 8 : rect.top - 44
+  // Above the selection, or below it when there is no room under the top of the scroll area.
+  const min = area ? area.top + EDGE : 8
+  const top = clampTop(rect.top - 44 < min ? rect.bottom + 8 : rect.top - 44, area, 40)
   return (
     <div
       className="doc-popover doc-format-bar"
