@@ -9,13 +9,34 @@ import {
   nativeImage,
   Notification,
   dialog,
+  shell,
+  clipboard,
+  type WebContents,
+  type MenuItemConstructorOptions,
 } from 'electron'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
+import { createWriteStream } from 'node:fs'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { authorized, login, logout, restore, origin } from './oauth'
 import { sync, syncing, unwatch } from './filesystem'
+import {
+  allowPermission,
+  attachmentName,
+  contextMenuItems,
+  destination,
+  downloadAction,
+  proxyFailure,
+  proxyPath,
+  proxyRequestHeaders,
+  proxyResponseHeaders,
+  windowOpen,
+  type ContextItem,
+} from './policy'
 import { z } from 'zod'
 import {
   ACCOUNT_PATTERN,
@@ -135,45 +156,172 @@ async function editorCache(op: unknown, account: unknown, item: unknown, entry: 
       throw Error('Unknown operation')
   }
 }
+// External links (validated by policy.destination) open in the system browser or mail app, never
+// inside the app.
+function openExternal(url: string) {
+  shell.openExternal(url).catch(() => {})
+}
+// API file downloads (Download buttons, version downloads, the PDF viewer's save button) go through
+// the authenticated proxy: the request needs the account's token, which only the main process has.
+let downloading = 0
+async function saveDownload(path: string) {
+  const fail = (detail: string) =>
+    dialog.showMessageBox(win, { type: 'error', message: 'Download failed', detail }).catch(() => {})
+  let response: Response
+  try {
+    response = await authorized(path)
+  } catch (e) {
+    return fail(
+      proxyFailure(e) === 'network'
+        ? 'Could not reach your instance.'
+        : 'Sign in to your instance again.',
+    )
+  }
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {})
+    return fail(
+      response.status === 404 ? 'The file is no longer available.' : 'The server refused the download.',
+    )
+  }
+  const name = attachmentName(response.headers.get('content-disposition'))
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: join(app.getPath('downloads'), name),
+  })
+  if (canceled || !filePath) return response.body.cancel().catch(() => {})
+  const temp = filePath + '.devdrive-download'
+  const total = Number(response.headers.get('content-length')) || 0
+  let received = 0
+  downloading++
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body as unknown as NodeReadableStream<Uint8Array>),
+      new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          received += chunk.length
+          if (total && !win.isDestroyed()) win.setProgressBar(Math.min(1, received / total))
+          done(null, chunk)
+        },
+      }),
+      createWriteStream(temp),
+    )
+    await rename(temp, filePath)
+  } catch {
+    await rm(temp, { force: true }).catch(() => {})
+    await fail('The download was interrupted.')
+  } finally {
+    if (--downloading === 0 && !win.isDestroyed()) win.setProgressBar(-1)
+  }
+}
+// Native context menu for text fields and selections the renderer does not handle itself.
+function showContextMenu(contents: WebContents, params: Electron.ContextMenuParams) {
+  const template = contextMenuItems(params).map((item: ContextItem): MenuItemConstructorOptions => {
+    switch (item.type) {
+      case 'separator':
+        return { type: 'separator' }
+      case 'role':
+        return { role: item.role, enabled: item.enabled }
+      case 'spelling':
+        return { label: item.word, click: () => contents.replaceMisspelling(item.word) }
+      case 'learn':
+        return {
+          label: 'Learn Spelling',
+          click: () => contents.session.addWordToSpellCheckerDictionary(item.word),
+        }
+      case 'copyLink':
+        return { label: 'Copy Link', click: () => clipboard.writeText(item.url) }
+    }
+  })
+  if (template.length) Menu.buildFromTemplate(template).popup()
+}
+// Navigation, new windows and context menus for the main window (app) and the presenter popup.
+// Neither may ever leave drive://app: external links open in the system browser, API downloads
+// are saved through the proxy and everything else is refused.
+function secure(contents: WebContents, main: boolean) {
+  contents.setWindowOpenHandler((details) => {
+    const target = windowOpen(details, main)
+    switch (target.kind) {
+      case 'presenter':
+        // Slides presenter view: a blank same-origin popup the opener renders into. Same
+        // isolation as the main window; it gets no permissions and no IPC (both check the main
+        // window's main frame).
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            backgroundColor: '#0c0d0f',
+            autoHideMenuBar: true,
+            webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+          },
+        }
+      case 'external':
+        openExternal(target.url)
+        break
+      case 'download':
+        void saveDownload(target.path)
+        break
+      case 'app':
+        // In-app links ("open" on a DevDrive link in a document) show the page in the main
+        // window; the editor's unload guard and the offline journal protect unsent changes.
+        if (main) void contents.loadURL(target.url).catch(() => {})
+        break
+    }
+    return { action: 'deny' }
+  })
+  contents.on('did-create-window', (child) => secure(child.webContents, false))
+  // Renderer-initiated navigations: anchors, form submissions, dropped files, location changes.
+  // Same-origin page loads are refused as well, so a stray submit or file drop cannot reload the
+  // app and drop in-memory state; in-app routing uses the History API.
+  contents.on('will-navigate', (e) => {
+    e.preventDefault()
+    const target = destination(e.url)
+    if (target.kind === 'external') openExternal(target.url)
+    else if (target.kind === 'download') void saveDownload(target.path)
+  })
+  // beforeunload in the editors (unsent changes) would otherwise silently cancel quitting and
+  // reloading in Electron; ask instead, as a browser does.
+  contents.on('will-prevent-unload', (e) => {
+    const choice = dialog.showMessageBoxSync(BrowserWindow.fromWebContents(contents) ?? win, {
+      type: 'warning',
+      buttons: ['Leave', 'Stay'],
+      defaultId: 1,
+      cancelId: 1,
+      message: 'Leave with unsaved changes?',
+      detail: 'Some changes have not been saved to the server or to this Mac yet.',
+    })
+    if (choice === 0) e.preventDefault()
+    // Staying cancels a quit: closing the window must hide it again, not destroy it.
+    else quitting = false
+  })
+  contents.on('context-menu', (_e, params) => showContextMenu(contents, params))
+}
 app.whenReady().then(async () => {
   await restore()
   protocol.handle('drive', async (req) => {
     const url = new URL(req.url)
     if (url.host !== 'app') return new Response(null, { status: 403 })
-    if (url.pathname.startsWith('/api/v1/') || url.pathname.startsWith('/api/collab/')) {
+    const path = proxyPath(url)
+    if (path) {
       if (!origin) return Response.json({ error: 'Sign in' }, { status: 401 })
-      const headers = new Headers()
-      const range = req.headers.get('range')
-      if (range) headers.set('Range', range)
-      // Live editing posts JSON and reads Server-Sent Events.
-      for (const k of ['content-type', 'accept']) {
-        const v = req.headers.get(k)
-        if (v && url.pathname.startsWith('/api/collab/')) headers.set(k, v)
-      }
       try {
-        const r = await authorized(url.pathname + url.search, {
+        const r = await authorized(path, {
           method: req.method,
-          headers,
+          headers: proxyRequestHeaders(req.headers),
           body: ['GET', 'HEAD'].includes(req.method) ? undefined : await req.arrayBuffer(),
         })
-        const h = new Headers()
-        for (const k of [
-          'content-type',
-          'cache-control',
-          'content-range',
-          'accept-ranges',
-          'content-length',
-          'content-disposition',
-        ]) {
-          const v = r.headers.get(k)
-          if (v) h.set(k, v)
-        }
-        h.set('content-security-policy', "sandbox; default-src 'none'")
-        return new Response(r.body, { status: r.status, headers: h })
-      } catch {
+        // Streams pass through, including live editing's Server-Sent Events.
+        return new Response([204, 205, 304].includes(r.status) ? null : r.body, {
+          status: r.status,
+          headers: proxyResponseHeaders(r.headers),
+        })
+      } catch (e) {
+        // Offline or unreachable: a network error, as fetch() reports it on the web, so callers
+        // retry and keep unsent changes. Only credential failures ask to sign in again.
+        if (proxyFailure(e) === 'network') return Response.error()
         return Response.json({ error: 'Reconnect to your instance' }, { status: 401 })
       }
     }
+    // Other API routes (web sign-in and sign-out) are not available here.
+    if (url.pathname === '/api' || url.pathname.startsWith('/api/'))
+      return Response.json({ error: 'Not available in the desktop app' }, { status: 404 })
     const file = url.pathname.slice(1)
     return net.fetch(pathToFileURL(join(__dirname, assets.has(file) ? file : 'index.html')).href)
   })
@@ -185,12 +333,45 @@ app.whenReady().then(async () => {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      // Enables Chromium's built-in PDF viewer for file previews (Viewer.tsx shows PDFs in an
+      // iframe). No third-party plugins exist in current Chromium.
+      plugins: true,
       preload: join(__dirname, 'preload.cjs'),
     },
   })
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  win.webContents.on('will-navigate', (e) => e.preventDefault())
-  win.webContents.session.setPermissionRequestHandler((_c, _p, done) => done(false))
+  secure(win.webContents, true)
+  // Permissions: see ALLOWED_PERMISSIONS in policy.ts for the decision on each permission. Only
+  // the main frame of the main window at drive://app gets clipboard access and fullscreen.
+  const ses = win.webContents.session
+  ses.setPermissionRequestHandler((contents, permission, done, details) =>
+    done(
+      allowPermission(permission, {
+        appWindow: contents === win.webContents,
+        isMainFrame: details.isMainFrame,
+        url: details.requestingUrl,
+      }),
+    ),
+  )
+  ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
+    allowPermission(permission, {
+      appWindow: !!contents && contents === win.webContents,
+      isMainFrame: details.isMainFrame,
+      origin: requestingOrigin,
+      url: details.requestingUrl,
+      embeddingOrigin: details.embeddingOrigin,
+    }),
+  )
+  // Exports the renderer builds (blob: URLs) use the normal save dialog. API file downloads are
+  // redirected through the authenticated proxy; anything else is cancelled.
+  ses.on('will-download', (e, item) => {
+    const action = downloadAction(item.getURL())
+    if (action === 'allow') return
+    e.preventDefault()
+    if (action === 'proxy') {
+      const target = destination(item.getURL())
+      if (target.kind === 'download') void saveDownload(target.path)
+    }
+  })
   win.on('close', (e) => {
     if (!quitting) {
       e.preventDefault()
