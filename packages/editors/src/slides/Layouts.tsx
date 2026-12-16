@@ -5,9 +5,14 @@ import type { Op } from '../model/ops'
 import type { Layout, Slide, SlidesFile } from '../model/v2'
 import { applyLayout, resetLayout } from './edits'
 import { Section } from './controls'
+import { useClientSize } from './measure'
 import { buildScene, layoutAsSlide, layoutOf, type SceneEnv } from './scene'
 import { SceneView } from './SceneView'
 
+/**
+ * A layout thumbnail, `width` pixels wide at most and never wider than the box it sits in: a narrow
+ * panel shrinks the whole slide instead of cutting off its right edge.
+ */
 export function LayoutPreview({
   file,
   layout,
@@ -19,12 +24,16 @@ export function LayoutPreview({
   env: SceneEnv
   width?: number
 }) {
+  const [measure, box] = useClientSize<HTMLDivElement>()
+  const fit = box?.width ? Math.min(width, box.width) : width
   return (
-    <SceneView
-      scene={buildScene(file, layoutAsSlide(layout), 'edit', env)}
-      scale={width / file.size.width}
-      hints
-    />
+    <div ref={measure} className="sl-layout-thumb">
+      <SceneView
+        scene={buildScene(file, layoutAsSlide(layout), 'edit', env)}
+        scale={fit / file.size.width}
+        hints
+      />
+    </div>
   )
 }
 

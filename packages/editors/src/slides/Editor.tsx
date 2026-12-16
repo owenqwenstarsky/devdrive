@@ -91,8 +91,9 @@ import {
   withDerived,
   type Target,
 } from './edits'
-import { downloadBlob, inlineImages, sceneToSvg, svgToPng } from './export'
+import { downloadBlob, inlineImages, missingImagesNote, sceneToSvg, svgToPng } from './export'
 import { Filmstrip } from './Filmstrip'
+import { openableLink } from './SceneView'
 import { findMatches, replaceMatches, type FindMatch } from './find'
 import { boundsOf, boxOf, type Size } from './geometry'
 import { Inspector } from './Inspector'
@@ -399,7 +400,8 @@ export function SlidesEditor({ host, session, setAnchors }: KindEditorProps<Slid
         ops = formatRuns(target, ids, () => ({ font: value || undefined }))
         break
       case 'link':
-        ops = formatRuns(target, ids, () => ({ link: value || undefined }))
+        // Only links a slide can open (SceneView/InlineText use the same rule).
+        ops = formatRuns(target, ids, () => ({ link: openableLink(value) }))
         break
       case 'clear':
         ops = formatRuns(target, ids, () => ({
@@ -623,9 +625,13 @@ export function SlidesEditor({ host, session, setAnchors }: KindEditorProps<Slid
           downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), name + '.svg')
           return
         }
-        const png = await svgToPng(await inlineImages(svg), s.width, s.height, 1)
-        if (png) downloadBlob(png, name + '.png')
-        else {
+        const inlined = await inlineImages(svg)
+        const png = await svgToPng(inlined.svg, s.width, s.height, 1)
+        if (png) {
+          downloadBlob(png, name + '.png')
+          const note = missingImagesNote(inlined.missing)
+          if (note) notify(note)
+        } else {
           downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), name + '.svg')
           notify('PNG export isn’t available here, so the slide was downloaded as SVG.')
         }

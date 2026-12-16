@@ -2,19 +2,22 @@
 // Renders logical slide pixels inside a box scaled with a CSS transform, so every surface shows the
 // same geometry at any size.
 import { memo, useState, type CSSProperties, type ReactNode } from 'react'
+import { classifyHref } from '../interop/links'
 import { cropLayout } from './geometry'
 import type { Scene, SceneObject, SceneParagraph } from './scene'
 import { chartSvg, shapePath } from './shapes'
 import type { Frame, ObjectFrame } from './timeline'
 
 /**
- * A slide link that may open in a new tab: http(s) and mailto only. Files can carry any string
+ * The one link policy in Slides (stage, audience, presenter, print and the inline text editor): a
+ * link gets an href only for http(s), mailto and tel, the schemes the editors offer and the desktop
+ * app opens (classifyHref's external links, judged without an origin). Files can carry any string
  * (imported or edited elsewhere), so other schemes (javascript:, data:, file:, app-relative paths
  * that would resolve against drive://app in the desktop app) render as inert text.
  */
 export function openableLink(link: string | undefined): string | undefined {
   const v = link?.trim()
-  return v && v.length <= 2000 && /^(https?:\/\/|mailto:)/i.test(v) ? v : undefined
+  return v && classifyHref(v) === 'external' ? v : undefined
 }
 
 export type SceneViewProps = {

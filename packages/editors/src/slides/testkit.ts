@@ -123,3 +123,41 @@ export function deterministicIds() {
     globalThis.crypto.getRandomValues = original
   }
 }
+
+/**
+ * jsdom does no layout: a ResizeObserver stand-in that tests drive. `install()` puts it on globalThis
+ * and returns a restore function; `resize(el, w, h)` sets the element's client size and runs the
+ * callbacks of observers watching it (wrap in act() when React state follows).
+ */
+export class FakeResizeObserver {
+  static live = new Set<FakeResizeObserver>()
+  targets = new Set<Element>()
+  constructor(private callback: ResizeObserverCallback) {}
+  observe(el: Element) {
+    this.targets.add(el)
+    FakeResizeObserver.live.add(this)
+  }
+  unobserve(el: Element) {
+    this.targets.delete(el)
+  }
+  disconnect() {
+    this.targets.clear()
+    FakeResizeObserver.live.delete(this)
+  }
+  static install() {
+    const g = globalThis as { ResizeObserver?: unknown }
+    const prev = g.ResizeObserver
+    g.ResizeObserver = FakeResizeObserver
+    return () => {
+      FakeResizeObserver.live.clear()
+      if (prev === undefined) delete g.ResizeObserver
+      else g.ResizeObserver = prev
+    }
+  }
+  static resize(el: HTMLElement, width: number, height: number) {
+    Object.defineProperty(el, 'clientWidth', { value: width, configurable: true })
+    Object.defineProperty(el, 'clientHeight', { value: height, configurable: true })
+    for (const ro of [...FakeResizeObserver.live])
+      if (ro.targets.has(el)) ro.callback([], ro as unknown as ResizeObserver)
+  }
+}

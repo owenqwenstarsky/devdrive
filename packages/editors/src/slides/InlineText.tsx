@@ -7,6 +7,7 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } fro
 import type { Paragraph, TextRun } from '../model/v2'
 import type { SceneObject, SceneText } from './scene'
 import { INDENT } from './scene'
+import { openableLink } from './SceneView'
 import { escapeXml as esc } from './shapes'
 
 /* ───────────────────────── Serialization ───────────────────────── */
@@ -67,7 +68,11 @@ export function paragraphsToHtml(paragraphs: Paragraph[], text?: SceneText): str
               let h = esc(r.text).replace(/\n/g, '<br>')
               const css = runCss(r)
               if (css) h = `<span style="${esc(css)}">${h}</span>`
-              if (r.link) h = `<a href="${esc(r.link)}">${h}</a>`
+              // Same policy as SceneView: only openable links get an href. Any other stored link
+              // keeps its text and value (inert, so editing the text doesn't drop it).
+              const href = openableLink(r.link)
+              if (href) h = `<a href="${esc(href)}">${h}</a>`
+              else if (r.link) h = `<a data-sl-link="${esc(r.link)}">${h}</a>`
               return h
             })
             .join('')
@@ -89,8 +94,9 @@ function marksOf(el: HTMLElement, base: Marks): Marks {
   if (tag === 'SUP') m.baseline = 'super'
   if (tag === 'SUB') m.baseline = 'sub'
   if (tag === 'A') {
-    const href = el.getAttribute('href')
-    if (href) m.link = href
+    // Pasted or browser-made links count only when openable; a kept inert link round-trips as is.
+    const link = openableLink(el.getAttribute('href') ?? undefined) ?? el.getAttribute('data-sl-link')
+    if (link) m.link = link
   }
   if (tag === 'FONT') {
     const c = normColor(el.getAttribute('color'))
@@ -440,8 +446,12 @@ export function InlineText({ object, paragraphs, onChange, onExit, caret, handle
         }
         break
       case 'link':
-        if (value) exec(doc, 'createLink', value)
-        else exec(doc, 'unlink')
+        {
+          const href = openableLink(value)
+          if (href) exec(doc, 'createLink', href)
+          else if (!value) exec(doc, 'unlink')
+          break
+        }
         break
       case 'clear':
         exec(doc, 'removeFormat')

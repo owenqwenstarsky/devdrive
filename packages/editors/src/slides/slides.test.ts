@@ -872,4 +872,17 @@ describe('slides styles vs the app’s global element rules', () => {
     )
     expect(rule('.sl-print-root .sl-print-page')).toContain('margin: 0;')
   })
+
+  test('narrow presenter windows stack the panes; measured preview boxes never grow with content', () => {
+    const narrow = /@media \(max-width: 760px\) \{(.*?\}) \}/.exec(css)?.[1] ?? ''
+    expect(narrow).toContain(
+      '.sl-presenter-doc .sl-presenter-main { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); grid-template-columns: minmax(0, 1fr);',
+    )
+    expect(narrow).toContain('.sl-presenter-doc .sl-presenter-side { flex-direction: row;')
+    expect(rule('.sl-presenter-doc .sl-presenter-frame')).toContain('min-height: 0;')
+    expect(
+      rule('.sl-presenter-doc .sl-presenter-next, .sl-presenter-doc .sl-presenter-next-frame'),
+    ).toContain('min-width: 0;')
+    expect(rule(E + ' .sl-layout-thumb')).toContain('min-width: 0;')
+  })
 })

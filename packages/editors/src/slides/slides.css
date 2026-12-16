@@ -1000,6 +1000,11 @@
 .editor-root[data-kind='slides'] .sl-layout-list li {
   position: relative;
 }
+/* Layout thumbnails (Layouts panel and layout rail) are measured and scaled to this box's width. */
+.editor-root[data-kind='slides'] .sl-layout-thumb {
+  min-width: 0;
+  max-width: 100%;
+}
 .editor-root[data-kind='slides'] .sl-layout-list .sl-scene-box {
   max-width: 100%;
   border-radius: 3px;
@@ -1448,11 +1453,43 @@
   border-radius: 4px;
   box-shadow: 0 0 0 1px var(--line, #2a2b2e);
 }
+/* Measured for the next-slide preview's width; its content must not widen it. */
+.sl-presenter-doc .sl-presenter-next,
+.sl-presenter-doc .sl-presenter-next-frame {
+  min-width: 0;
+}
 .sl-presenter-doc .sl-presenter-notes {
   display: flex;
   flex: 1;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+}
+/* Narrow presenter windows (down to about 480px): the next slide and notes move below the current
+   slide, side by side. The previews are sized from the space they get (PresenterView). */
+@media (max-width: 760px) {
+  .sl-presenter-doc .sl-presenter-bar {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 8px 12px;
+  }
+  .sl-presenter-doc .sl-presenter-timer {
+    font-size: 18px;
+  }
+  .sl-presenter-doc .sl-presenter-main {
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+  }
+  .sl-presenter-doc .sl-presenter-side {
+    flex-direction: row;
+    gap: 12px;
+    min-width: 0;
+  }
+  .sl-presenter-doc .sl-presenter-next {
+    flex: 0 0 40%;
+  }
 }
 .sl-presenter-doc .sl-presenter-notes-text {
   flex: 1;

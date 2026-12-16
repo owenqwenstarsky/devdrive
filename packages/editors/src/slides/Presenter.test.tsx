@@ -10,7 +10,7 @@ import type { SlidesFile } from '../model/v2'
 import { insertSlide } from './edits'
 import { enterFullscreen, leaveFullscreen, Presentation, type PresentResult } from './Presenter'
 import { openableLink } from './SceneView'
-import { deterministicIds } from './testkit'
+import { deterministicIds, FakeResizeObserver } from './testkit'
 
 beforeAll(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -139,12 +139,69 @@ describe('full screen', () => {
   })
 })
 
-test('slide links open only http(s) and mailto destinations', () => {
+test('slide links open only http(s), mailto and tel destinations', () => {
   expect(openableLink('https://example.com/a')).toBe('https://example.com/a')
+  expect(openableLink('HTTP://example.com/a')).toBe('HTTP://example.com/a')
   expect(openableLink(' mailto:a@example.com ')).toBe('mailto:a@example.com')
+  expect(openableLink('tel:+1 555 1234')).toBe('tel:+1 555 1234')
   expect(openableLink('javascript:alert(1)')).toBeUndefined()
+  expect(openableLink(' JavaScript:alert(1)')).toBeUndefined()
+  expect(openableLink('vbscript:x')).toBeUndefined()
+  expect(openableLink('#slide-2')).toBeUndefined()
+  expect(openableLink('devdrive:item/1')).toBeUndefined()
+  expect(openableLink('//evil.example.com')).toBeUndefined()
+  expect(openableLink('https://example.com/' + 'a'.repeat(2000))).toBeUndefined()
   expect(openableLink('data:text/html,<p>x</p>')).toBeUndefined()
   expect(openableLink('file:///etc/passwd')).toBeUndefined()
   expect(openableLink('/files/a')).toBeUndefined()
   expect(openableLink(undefined)).toBeUndefined()
+})
+
+describe('audience sizing', () => {
+  let restoreRO: () => void
+  let innerWidth: PropertyDescriptor | undefined
+  let innerHeight: PropertyDescriptor | undefined
+  beforeEach(() => {
+    restoreRO = FakeResizeObserver.install()
+    innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    innerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+  })
+  afterEach(() => {
+    restoreRO()
+    if (innerWidth) Object.defineProperty(window, 'innerWidth', innerWidth)
+    if (innerHeight) Object.defineProperty(window, 'innerHeight', innerHeight)
+    Reflect.deleteProperty(document.documentElement, 'clientWidth')
+    Reflect.deleteProperty(document.documentElement, 'clientHeight')
+  })
+
+  test('the slide fits the presentation box without scrollbars, not the window', async () => {
+    // The window's inner size includes a 15px vertical scrollbar and a 15px horizontal one.
+    Object.defineProperty(window, 'innerWidth', { value: 1935, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 1095, configurable: true })
+    for (const [k, v] of [
+      ['clientWidth', 1920],
+      ['clientHeight', 1080],
+    ] as const)
+      Object.defineProperty(document.documentElement, k, { value: v, configurable: true })
+    const file = deck()
+    const { el } = present(file)
+    await settle()
+    const box = () => el.querySelector<HTMLElement>('.sl-audience .sl-scene-box')!
+    const size = () => [parseFloat(box().style.width), parseFloat(box().style.height)]
+    // Before the presentation box is measured: the viewport without scrollbars.
+    expect(size()[0]).toBeCloseTo(1920)
+    expect(size()[1]).toBeCloseTo(1080)
+    const stage = el.querySelector<HTMLElement>('.sl-present')!
+    act(() => FakeResizeObserver.resize(stage, 1900, 1060))
+    expect(size()[0]).toBeLessThanOrEqual(1900)
+    expect(size()[1]).toBeLessThanOrEqual(1060)
+    expect(size()[1]).toBeCloseTo(1060)
+    // Resizing the presentation box (a window resize, or scrollbars appearing) refits the slide.
+    act(() => FakeResizeObserver.resize(stage, 1000, 800))
+    const [w, h] = size()
+    expect(w).toBeLessThanOrEqual(1000)
+    expect(h).toBeLessThanOrEqual(800)
+    expect(w).toBeCloseTo(1000)
+    expect(h).toBeCloseTo((1000 * file.size.height) / file.size.width)
+  })
 })

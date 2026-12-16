@@ -19,6 +19,7 @@ import {
   type NavAction,
   type PresentState,
 } from './present'
+import { useClientSize } from './measure'
 import { PresenterView, type PresenterControls } from './PresenterView'
 import type { SceneEnv } from './scene'
 import { SceneView } from './SceneView'
@@ -114,6 +115,16 @@ export function leaveFullscreen() {
   }
 }
 
+/** The layout viewport without scrollbars, before the presentation box is measured. */
+function viewportSize() {
+  const d = typeof document !== 'undefined' ? document.documentElement : null
+  const w = typeof window !== 'undefined' ? window : null
+  return {
+    width: d?.clientWidth || w?.innerWidth || 1280,
+    height: d?.clientHeight || w?.innerHeight || 720,
+  }
+}
+
 function copyStyles(from: Document, to: Document) {
   from
     .querySelectorAll('link[rel="stylesheet"], style')
@@ -132,16 +143,22 @@ export function Presentation(props: PresentationProps) {
   const [windowNote, setWindowNote] = useState<string | null>(null)
   const [fullscreenNote, setFullscreenNote] = useState(false)
   const [controls, setControls] = useState(true)
-  const [size, setSize] = useState(() => ({
-    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
-    h: typeof window !== 'undefined' ? window.innerHeight : 720,
-  }))
+  // The audience slide fits the presentation's client box, which excludes scrollbars (the window's
+  // innerWidth/innerHeight include them, so a slide sized from those could overflow).
+  const [measureRoot, measured] = useClientSize<HTMLDivElement>()
   const [now, setNow] = useState(() => Date.now())
   const [timer, setTimer] = useState({ start: Date.now(), pausedAt: 0 as number, pausedTotal: 0 })
   const [slideStart, setSlideStart] = useState(() => Date.now())
   const [from, setFrom] = useState<AudienceFrame | null>(null)
   const timings = useRef<Record<string, number>>({})
-  const root = useRef<HTMLDivElement>(null)
+  const root = useRef<HTMLDivElement | null>(null)
+  const setRoot = useCallback(
+    (el: HTMLDivElement | null) => {
+      root.current = el
+      measureRoot(el)
+    },
+    [measureRoot],
+  )
   const exiting = useRef(false)
   const enteredFullscreen = useRef(false)
   const reduce = useReducedMotion()
@@ -225,13 +242,6 @@ export function Presentation(props: PresentationProps) {
     }, ms)
     return () => clearTimeout(t)
   }, [slideId, state?.ended, props.autoAdvance, state])
-
-  // Window size → audience scale.
-  useEffect(() => {
-    const on = () => setSize({ w: window.innerWidth, h: window.innerHeight })
-    window.addEventListener('resize', on)
-    return () => window.removeEventListener('resize', on)
-  }, [])
 
   // Full screen, with an in-page fallback when the browser refuses.
   useLayoutEffect(() => {
@@ -365,9 +375,10 @@ export function Presentation(props: PresentationProps) {
     }
   }, [])
 
+  const size = measured?.width && measured.height ? measured : viewportSize()
   const scale = useMemo(
-    () => (frame ? Math.min(size.w / frame.scene.width, size.h / frame.scene.height) : 1),
-    [size, frame],
+    () => (frame ? Math.min(size.width / frame.scene.width, size.height / frame.scene.height) : 1),
+    [size.width, size.height, frame],
   )
   if (!state || !frame) return null
 
@@ -385,7 +396,7 @@ export function Presentation(props: PresentationProps) {
 
   const overlay = (
     <div
-      ref={root}
+      ref={setRoot}
       className={'sl-present' + (controls ? ' show-controls' : '') + (laser ? ' is-laser' : '')}
       role="dialog"
       aria-modal="true"

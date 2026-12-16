@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Slides editor in a DOM: one undo step per drag, audience rendering without notes or edit controls,
 // inline text parsing, and the Slides journey through the real editor, its commands and panels.
-import { act, useEffect, useState, type ReactNode } from 'react'
+import { act, createRef, useEffect, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Item } from '../../../contracts/src/client'
@@ -17,14 +17,18 @@ import { Canvas } from './Canvas'
 import { FRAGMENT_MIME } from './clipboard'
 import { insertObjects, insertSlide, setParagraphs, slideTarget } from './edits'
 import { SlidesEditor } from './Editor'
+import { inlineImages, missingImagesNote, sceneToSvg } from './export'
 import { boxOf } from './geometry'
-import { domToParagraphs, paragraphsToHtml } from './InlineText'
-import { makeShape } from './Insert'
+import { domToParagraphs, InlineText, paragraphsToHtml, type InlineTextHandle } from './InlineText'
+import { makeImage, makeShape } from './Insert'
+import { LayoutsPanel } from './Layouts'
+import { MasterRail } from './Master'
 import { AudienceSurface } from './Presenter'
-import { PresenterView } from './PresenterView'
+import { PresenterView, previewWidth } from './PresenterView'
 import { audienceFrame } from './present'
 import { buildScene } from './scene'
-import { deterministicIds, mockSession, type MockSession } from './testkit'
+import { SceneView } from './SceneView'
+import { deterministicIds, FakeResizeObserver, mockSession, type MockSession } from './testkit'
 
 beforeAll(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -295,6 +299,293 @@ describe('inline text', () => {
     expect(back[2].runs[0]).toMatchObject({ text: 'Docs', link: 'https://example.com/a' })
     expect(back[2].runs[1]).toMatchObject({ text: ' tail', underline: true })
     expect(back[3].runs.filter((r) => r.text)).toEqual([])
+  })
+
+  const linkRuns = (): Paragraph[] => [
+    {
+      runs: [
+        { text: 'web', link: 'https://example.com/a' },
+        { text: ' mail', link: 'mailto:a@example.com' },
+        { text: ' call', link: 'tel:+15551234' },
+        { text: ' js', link: 'javascript:alert(1)' },
+        { text: ' data', link: 'data:text/html,<b>x</b>' },
+        { text: ' app', link: '/files/a' },
+      ],
+    },
+  ]
+
+  test('only http(s), mailto and tel links get an href in the editable HTML; unsafe ones keep their text', () => {
+    const el = document.createElement('div')
+    el.innerHTML = paragraphsToHtml(linkRuns())
+    expect([...el.querySelectorAll('a[href]')].map((a) => a.getAttribute('href'))).toEqual([
+      'https://example.com/a',
+      'mailto:a@example.com',
+      'tel:+15551234',
+    ])
+    expect(el.innerHTML).not.toMatch(/href="(javascript|data|\/)/)
+    expect(el.textContent).toBe('web mail call js data app')
+    // Editing elsewhere in the box keeps the stored (inert) values as they were.
+    expect(domToParagraphs(el)[0].runs.map((r) => r.link)).toEqual(linkRuns()[0].runs.map((r) => r.link))
+  })
+
+  test('parsing ignores unsafe hrefs that reach the editable region', () => {
+    const el = document.createElement('div')
+    el.innerHTML =
+      '<div class="sl-p"><a href="javascript:alert(1)">bad</a> <a href=" tel:123 ">ok</a></div>'
+    expect(domToParagraphs(el)[0].runs).toEqual([{ text: 'bad ' }, { text: 'ok', link: 'tel:123' }])
+  })
+
+  test('the inline link command applies only openable links', () => {
+    const f = blankSlides()
+    const scene = buildScene(f, f.slides[0], 'edit')
+    const title = scene.objects.find((o) => o.placeholder === 'title')!
+    const handle = createRef<InlineTextHandle>()
+    mount(
+      <InlineText
+        object={title}
+        paragraphs={[{ runs: [{ text: 'Hello' }] }]}
+        onChange={() => {}}
+        onExit={() => {}}
+        handle={handle}
+      />,
+    )
+    const execCommand = vi.fn((..._args: unknown[]) => true)
+    Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true })
+    try {
+      act(() => handle.current!.exec('link', 'javascript:alert(1)'))
+      act(() => handle.current!.exec('link', 'data:text/html,x'))
+      expect(execCommand.mock.calls.filter((c) => c[0] === 'createLink' || c[0] === 'unlink')).toEqual(
+        [],
+      )
+      act(() => handle.current!.exec('link', ' tel:+15551234 '))
+      act(() => handle.current!.exec('link', ''))
+      expect(execCommand.mock.calls.filter((c) => c[0] === 'createLink' || c[0] === 'unlink')).toEqual([
+        ['createLink', false, 'tel:+15551234'],
+        ['unlink', false, undefined],
+      ])
+    } finally {
+      delete (document as Partial<Document>).execCommand
+    }
+  })
+
+  test('rendered slides make the same links clickable as the editor', () => {
+    let f = blankSlides()
+    const s = f.slides[0]
+    const title = s.objects.find((o) => o.placeholder === 'title')!
+    f = applyOps(f, setParagraphs(slideTarget(s), title.id, linkRuns())).root
+    const host = mount(<SceneView scene={buildScene(f, f.slides[0], 'present')} scale={0.5} />)
+    expect([...host.querySelectorAll('a[href]')].map((a) => a.getAttribute('href'))).toEqual([
+      'https://example.com/a',
+      'mailto:a@example.com',
+      'tel:+15551234',
+    ])
+    expect(host.querySelectorAll('a')).toHaveLength(6)
+    expect(host.textContent).toBe('web mail call js data app')
+  })
+})
+
+/* ───────────────────────── Sizing from measured space ───────────────────────── */
+
+describe('previews sized from the space they get', () => {
+  let restoreRO: () => void
+  beforeEach(() => {
+    restoreRO = FakeResizeObserver.install()
+  })
+  afterEach(() => restoreRO())
+  const resize = (el: Element, w: number, h: number) =>
+    act(() => FakeResizeObserver.resize(el as HTMLElement, w, h))
+  const widthOf = (el: Element) => parseFloat((el as HTMLElement).style.width)
+  const heightOf = (el: Element) => parseFloat((el as HTMLElement).style.height)
+
+  test('presenter previews fit a narrow presenter window and the laser follows the fitted scale', () => {
+    let f = blankSlides()
+    f = applyOps(f, insertSlide(f, f.slides[0].id).ops).root
+    const current = audienceFrame(f, f.slides[0].id, 0)!
+    const next = audienceFrame(f, f.slides[1].id, 0)!
+    const pointAt = vi.fn()
+    const host = mount(
+      <PresenterView
+        current={current}
+        next={next}
+        notes=""
+        position={1}
+        total={2}
+        elapsed={0}
+        slideElapsed={0}
+        paused={false}
+        onPause={() => {}}
+        onReset={() => {}}
+        controls={{
+          nav: () => {},
+          blank: null,
+          setBlank: () => {},
+          laser: true,
+          setLaser: () => {},
+          pointAt,
+          exit: () => {},
+        }}
+        laserAt={null}
+        ended={false}
+      />,
+    )
+    const frameEl = host.querySelector('.sl-presenter-frame')!
+    const nextEl = host.querySelector('.sl-presenter-next-frame')!
+    const box = () => host.querySelectorAll<HTMLElement>('.sl-scene-box')
+    // Unmeasured (no layout yet): the previous fixed sizes.
+    expect(widthOf(box()[0])).toBeCloseTo(720)
+    expect(widthOf(box()[1])).toBeCloseTo(300)
+    // A ~480px window: ~456px for the current slide, ~170px for the next one.
+    resize(frameEl, 456, 400)
+    resize(nextEl, 170, 120)
+    expect(widthOf(box()[0])).toBeCloseTo(456)
+    expect(heightOf(box()[0])).toBeLessThanOrEqual(400)
+    expect(widthOf(box()[1])).toBeCloseTo(170)
+    // A wide but short frame fits by height.
+    resize(frameEl, 900, 270)
+    expect(widthOf(box()[0])).toBeCloseTo(480)
+    expect(heightOf(box()[0])).toBeLessThanOrEqual(270)
+    // The laser maps the pointer through the fitted scale.
+    box()[0].getBoundingClientRect = () =>
+      ({ left: 10, top: 20, right: 10, bottom: 20, width: 0, height: 0, x: 10, y: 20 }) as DOMRect
+    const scale = 480 / f.size.width
+    pointer(frameEl, 'pointermove', 10 + 960 * scale, 20 + 540 * scale)
+    expect(pointAt.mock.calls.at(-1)![0].x).toBeCloseTo(960, 6)
+    expect(pointAt.mock.calls.at(-1)![0].y).toBeCloseTo(540, 6)
+  })
+
+  test('previewWidth fits width and height and falls back until measured', () => {
+    expect(previewWidth(null, 16 / 9, 720)).toBe(720)
+    expect(previewWidth({ width: 0, height: 0 }, 16 / 9, 300)).toBe(300)
+    expect(previewWidth({ width: 400, height: 900 }, 16 / 9, 720)).toBe(400)
+    expect(previewWidth({ width: 900, height: 180 }, 16 / 9, 720)).toBe(320)
+    expect(previewWidth({ width: 900, height: 180 }, 16 / 9, 300, false)).toBe(900)
+  })
+
+  test('layout thumbnails shrink to a narrow Layouts panel and layout rail instead of being cut off', () => {
+    const f = blankSlides()
+    const host = mount(
+      <>
+        <LayoutsPanel
+          file={f}
+          slides={[f.slides[0]]}
+          env={{}}
+          readOnly={false}
+          commit={() => {}}
+          onNewSlide={() => {}}
+          onEditMaster={() => {}}
+        />
+        <MasterRail file={f} env={{}} active={f.layouts[0].id} onSelect={() => {}} onDone={() => {}} />
+      </>,
+    )
+    const panel = host.querySelector('.sl-layout-list')!
+    const rail = host.querySelector('.sl-master-rail')!
+    const thumbs = (root: Element) => [...root.querySelectorAll<HTMLElement>('.sl-layout-thumb')]
+    expect(thumbs(panel)).toHaveLength(f.layouts.length)
+    // At the 220px panel minimum each of the two columns leaves about 78px for the thumbnail.
+    for (const t of thumbs(panel)) resize(t, 78, 50)
+    for (const t of thumbs(rail)) resize(t, 120, 70)
+    for (const t of thumbs(panel)) {
+      const sceneBox = t.querySelector('.sl-scene-box')!
+      expect(widthOf(sceneBox)).toBeCloseTo(78)
+      expect(heightOf(sceneBox)).toBeCloseTo((78 * f.size.height) / f.size.width)
+      // The scaled slide is exactly as wide as its box, so nothing is clipped.
+      const scene = sceneBox.querySelector<HTMLElement>('.sl-scene')!
+      expect(scene.style.transform).toBe(`scale(${78 / f.size.width})`)
+    }
+    for (const t of thumbs(rail)) expect(widthOf(t.querySelector('.sl-scene-box')!)).toBeCloseTo(120)
+    // Wide boxes keep the preferred thumbnail size.
+    for (const t of thumbs(panel)) resize(t, 400, 300)
+    for (const t of thumbs(rail)) resize(t, 400, 300)
+    for (const t of thumbs(panel)) expect(widthOf(t.querySelector('.sl-scene-box')!)).toBeCloseTo(120)
+    for (const t of thumbs(rail)) expect(widthOf(t.querySelector('.sl-scene-box')!)).toBeCloseTo(150)
+  })
+})
+
+/* ───────────────────────── PNG export with images that can't be fetched ───────────────────────── */
+
+describe('PNG export images', () => {
+  const PHOTO = '00000000-0000-4000-8000-0000000000c1'
+  const LOGO = '00000000-0000-4000-8000-0000000000c2'
+  const BG = '00000000-0000-4000-8000-0000000000c3'
+  function imageScene() {
+    let f = blankSlides()
+    const s = f.slides[0]
+    const photo = makeImage(
+      PHOTO,
+      f.size,
+      null,
+      { x: 100, y: 100, w: 800, h: 450, rotation: 0 },
+      'Team photo',
+    )
+    const logo = makeImage(LOGO, f.size, null, { x: 1000, y: 100, w: 400, h: 400, rotation: 0 })
+    f = applyOps(f, [
+      ...insertObjects(slideTarget(s), [photo, logo]),
+      set(['slides', s.id, 'background'], { image: BG }),
+    ]).root
+    const src = (id: string) =>
+      ({
+        [PHOTO]: 'https://cdn.example.com/team.jpg?w=800&h=450',
+        [LOGO]: 'https://other.example.org/logo.png',
+        [BG]: 'https://cdn.example.com/bg.jpg',
+      })[id]
+    return buildScene(f, f.slides[0], 'export', { src })
+  }
+  // Response-like objects: jsdom's FileReader needs jsdom's Blob.
+  const reply = (status: number, blob = new Blob(['png'], { type: 'image/png' })) =>
+    Promise.resolve({ ok: status < 300, status, blob: () => Promise.resolve(blob) })
+  const okBlob = () => reply(200)
+
+  test('images that can’t be fetched become placeholders and are reported', async () => {
+    const svg = sceneToSvg(imageScene())
+    const fetched: string[] = []
+    const fetcher = vi.fn((url: string) => {
+      fetched.push(url)
+      // The photo is blocked (CSP or CORS), the logo is fetchable, the background is a 403.
+      if (url.includes('team')) return Promise.reject(new TypeError('Failed to fetch'))
+      if (url.includes('bg')) return reply(403, new Blob(['denied'], { type: 'text/html' }))
+      return okBlob()
+    }) as unknown as typeof fetch
+    const r = await inlineImages(svg, fetcher)
+    // The escaped URL is fetched unescaped.
+    expect(fetched).toContain('https://cdn.example.com/team.jpg?w=800&h=450')
+    expect(r.svg).not.toContain('https://')
+    expect(r.svg).toContain('href="data:image/png;base64,')
+    // The blocked photo is a neutral box with an icon and its alt text, clipped like the image.
+    const doc = new DOMParser().parseFromString(r.svg, 'image/svg+xml')
+    const ph = doc.querySelectorAll('[data-missing-image]')
+    expect(ph).toHaveLength(1)
+    const rect = ph[0].querySelector('rect')!
+    expect([
+      rect.getAttribute('x'),
+      rect.getAttribute('y'),
+      rect.getAttribute('width'),
+      rect.getAttribute('height'),
+    ]).toEqual(['100', '100', '800', '450'])
+    expect(ph[0].getAttribute('clip-path')).toMatch(/^url\(#cl\d+\)$/)
+    expect(ph[0].textContent).toBe('Team photo')
+    expect(doc.querySelectorAll('image')).toHaveLength(1)
+    expect(r.missing).toEqual([
+      { label: 'the background image', background: true },
+      { label: '“Team photo”', background: false },
+    ])
+    const note = missingImagesNote(r.missing)!
+    expect(note).toContain('2 images couldn’t be included in the PNG')
+    expect(note).toContain('the background image and “Team photo”')
+    expect(note).toContain('Placeholders mark where they go.')
+  })
+
+  test('images without alt text are named by position; nothing is reported when all load', async () => {
+    const svg = sceneToSvg(imageScene())
+    const r = await inlineImages(svg, (() =>
+      Promise.reject(new TypeError('blocked by CSP'))) as unknown as typeof fetch)
+    expect(r.missing.map((m) => m.label)).toEqual(['the background image', '“Team photo”', 'image 2'])
+    expect(missingImagesNote(r.missing)).toMatch(/^3 images couldn’t be included/)
+    const all = await inlineImages(svg, okBlob as unknown as typeof fetch)
+    expect(all.missing).toEqual([])
+    expect(missingImagesNote(all.missing)).toBeUndefined()
+    expect(missingImagesNote([{ label: 'the background image', background: true }])).not.toContain(
+      'Placeholders',
+    )
   })
 })
 

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { useState, type PointerEvent } from 'react'
 import type { Point } from './geometry'
+import { useClientSize, type ClientSize } from './measure'
 import { clock, type AudienceFrame, type NavAction } from './present'
 import { SceneView } from './SceneView'
 
@@ -27,6 +28,21 @@ export type PresenterControls = {
   /** Laser position in logical slide coordinates (null hides it). */
   pointAt: (p: Point | null) => void
   exit: () => void
+}
+
+/**
+ * Width (in pixels) of a slide preview fitted inside `box`. Falls back to `fallback` until the box is
+ * measured (or when it has no size, as in a hidden window). `box.height` 0 means width only.
+ */
+export function previewWidth(
+  box: ClientSize | null,
+  aspect: number,
+  fallback: number,
+  fitHeight = true,
+): number {
+  if (!box?.width) return fallback
+  const byHeight = fitHeight && box.height > 0 ? box.height * aspect : Infinity
+  return Math.max(1, Math.floor(Math.min(box.width, byHeight)))
 }
 
 export function PresenterView({
@@ -60,8 +76,11 @@ export function PresenterView({
 }) {
   const [notesSize, setNotesSize] = useState(20)
   const [jump, setJump] = useState('')
-  const width = 720
-  const scale = width / current.scene.width
+  // The previews fit the space they get, so a narrow presenter window never clips them.
+  const [measureFrame, frameBox] = useClientSize<HTMLDivElement>()
+  const [measureNext, nextBox] = useClientSize<HTMLDivElement>()
+  const aspect = current.scene.width / current.scene.height
+  const scale = previewWidth(frameBox, aspect, 720) / current.scene.width
   const move = (e: PointerEvent<HTMLDivElement>) => {
     if (!controls.laser) return
     // Measure the slide, not the frame: the frame fills its column and centers the slide, so its
@@ -99,6 +118,7 @@ export function PresenterView({
       <div className="sl-presenter-main">
         <section aria-label="Current slide" className="sl-presenter-current">
           <div
+            ref={measureFrame}
             className="sl-presenter-frame"
             onPointerMove={move}
             onPointerLeave={() => controls.pointAt(null)}
@@ -166,13 +186,22 @@ export function PresenterView({
           </div>
         </section>
         <aside className="sl-presenter-side">
-          <section aria-label="Next">
+          <section aria-label="Next" className="sl-presenter-next">
             <h3>Next</h3>
-            {next ? (
-              <SceneView scene={next.scene} scale={300 / next.scene.width} frame={next.frame} />
-            ) : (
-              <p className="sl-empty-note">End of presentation</p>
-            )}
+            <div ref={measureNext} className="sl-presenter-next-frame">
+              {next ? (
+                <SceneView
+                  scene={next.scene}
+                  scale={
+                    previewWidth(nextBox, next.scene.width / next.scene.height, 300, false) /
+                    next.scene.width
+                  }
+                  frame={next.frame}
+                />
+              ) : (
+                <p className="sl-empty-note">End of presentation</p>
+              )}
+            </div>
           </section>
           <section aria-label="Speaker notes" className="sl-presenter-notes">
             <h3>
