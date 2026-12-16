@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { TextSelection } from '@tiptap/pm/state'
-import type { Editor } from '@tiptap/react'
+import type { Editor } from '@tiptap/core'
 import { richTextIssues, type RichNode } from '../model/richtext'
 import { acceptAllSuggestions, listSuggestions, rejectAllSuggestions } from './suggestionsCore'
 import { Suggestions, decideSuggestions, setSuggesting } from './Suggestions'

@@ -45,7 +45,7 @@ import {
   ScrollText,
   Columns2,
 } from 'lucide-react'
-import type { Editor } from '@tiptap/react'
+import type { Editor } from '@tiptap/core'
 import type { Mark, Node as PMNode } from '@tiptap/pm/model'
 import { TextSelection, NodeSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { CellSelection } from '@tiptap/pm/tables'

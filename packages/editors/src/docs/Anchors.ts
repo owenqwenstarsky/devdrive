@@ -3,7 +3,7 @@
 // tracked through ProseMirror position mapping, so a comment on the second of two identical phrases
 // stays on it whatever is edited elsewhere. On open, targets resolve by block ID first and fall back
 // to a context-scored quote search that refuses ambiguous matches rather than stealing another phrase.
-import { Extension } from '@tiptap/react'
+import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { NodeSelection } from '@tiptap/pm/state'

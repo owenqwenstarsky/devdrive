@@ -1,6 +1,6 @@
 // Markdown exchange. Import can insert at the cursor or replace the tab, and both directions report
 // what will not survive before anything changes.
-import type { Editor } from '@tiptap/react'
+import type { Editor } from '@tiptap/core'
 import type { RichNode } from '../model/richtext'
 import { richTextIssues } from '../model/richtext'
 import { acceptAllSuggestions, listSuggestions } from './suggestionsCore'

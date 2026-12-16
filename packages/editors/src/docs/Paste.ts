@@ -5,7 +5,7 @@
 //     one-click way back to plain text). Mod+Shift+V pastes plain text.
 //   • Pasted or dropped image files are uploaded and inserted.
 //   • Suggestion marks never travel through the clipboard (the visible text is pasted).
-import { Extension } from '@tiptap/react'
+import { Extension } from '@tiptap/core'
 import { Fragment as PMFragment, Slice, type Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'

@@ -2,7 +2,7 @@
 // (title/subtitle, paragraph formatting, text style, highlight, sub/superscript, page and section
 // breaks, images with captions, contents, footnotes, bookmarks, cross-references, citations and
 // suggestion marks), stable block IDs, and keyboard behavior for indents and tabs.
-import { Extension, Mark, Node, mergeAttributes, type AnyExtension, type Editor } from '@tiptap/react'
+import { Extension, Mark, Node, mergeAttributes, type AnyExtension, type Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { TableKit } from '@tiptap/extension-table'
 import { TaskItem, TaskList } from '@tiptap/extension-list'

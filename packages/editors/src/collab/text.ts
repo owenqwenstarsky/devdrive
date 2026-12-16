@@ -6,7 +6,7 @@
 // after it. Rejected clients wait for the missing steps, rebase their unconfirmed steps over them and
 // send again. Remote steps are applied with addToHistory:false so local undo stays local; the
 // "rebased" meta lets prosemirror-history remap its stack over them.
-import { Extension, getSchema, type AnyExtension } from '@tiptap/react'
+import { Extension, getSchema, type AnyExtension } from '@tiptap/core'
 import { Node as PMNode, type Schema } from '@tiptap/pm/model'
 import { Step, Transform } from '@tiptap/pm/transform'
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'

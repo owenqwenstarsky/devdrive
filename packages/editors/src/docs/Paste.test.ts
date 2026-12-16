@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
-import type { Editor } from '@tiptap/react'
+import type { Editor } from '@tiptap/core'
 import { FRAGMENT_MIME, serializeFragment } from '../interop/fragments'
 import { blockTypesWithId } from '../model/blocks'
 import { parseMarkdown } from './Markdown'

@@ -4,7 +4,7 @@
 //   • mark changes add a `formatChange` mark recording the previous marks
 //   • textblock type/attr changes record the previous type and attrs in attrs.suggestion
 // Accept/reject produce the same result as the pure functions in suggestionsCore.ts.
-import { Extension } from '@tiptap/react'
+import { Extension } from '@tiptap/core'
 import { Fragment, Mark, Slice, type Node as PMNode, type Schema } from '@tiptap/pm/model'
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import {

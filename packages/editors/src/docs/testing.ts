@@ -1,6 +1,6 @@
 // Headless helpers for Docs tests: a real Tiptap editor on a detached element (jsdom).
-import { Editor, type AnyExtension } from '@tiptap/react'
-import { getSchema } from '@tiptap/react'
+import { Editor, type AnyExtension } from '@tiptap/core'
+import { getSchema } from '@tiptap/core'
 import type { RichNode } from '../model/richtext'
 import { docExtensions } from './extensions'
 

@@ -2,7 +2,7 @@
 // While a Tiptap editor shows the tab, the channel's state lives in the editor (the collab plugin);
 // otherwise the channel keeps the document itself so remote steps still apply and unsent steps are
 // not lost when the person switches tabs.
-import { Extension } from '@tiptap/react'
+import { Extension } from '@tiptap/core'
 import type { Node as PMNode, Schema } from '@tiptap/pm/model'
 import { Step } from '@tiptap/pm/transform'
 import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
