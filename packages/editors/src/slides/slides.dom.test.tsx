@@ -1,0 +1,612 @@
+// @vitest-environment jsdom
+// Slides editor in a DOM: one undo step per drag, audience rendering without notes or edit controls,
+// inline text parsing, and the Slides journey through the real editor, its commands and panels.
+import { act, useEffect, useState, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import type { Item } from '../../../contracts/src/client'
+import { focusInfo } from '../commands/focus'
+import { CommandRegistry, RegistryContext } from '../commands/registry'
+import { findShortcut } from '../commands/shortcuts'
+import { blankSlides } from '../model/defaults'
+import { applyOps, set } from '../model/ops'
+import type { Paragraph, Slide, SlidesFile } from '../model/v2'
+import type { AnchorAdapter, EditorHost } from '../session/types'
+import { SlotsContext, type FindAdapter, type PanelSpec, type ShellSlots } from '../shell/slots'
+import { Canvas } from './Canvas'
+import { FRAGMENT_MIME } from './clipboard'
+import { insertObjects, insertSlide, setParagraphs, slideTarget } from './edits'
+import { SlidesEditor } from './Editor'
+import { boxOf } from './geometry'
+import { domToParagraphs, paragraphsToHtml } from './InlineText'
+import { makeShape } from './Insert'
+import { AudienceSurface } from './Presenter'
+import { audienceFrame } from './present'
+import { buildScene } from './scene'
+import { deterministicIds, mockSession, type MockSession } from './testkit'
+
+beforeAll(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  // Images "load" immediately with a 4:3 natural size.
+  class FakeImage {
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    naturalWidth = 1600
+    naturalHeight = 1200
+    set src(_: string) {
+      queueMicrotask(() => this.onload?.())
+    }
+  }
+  vi.stubGlobal('Image', FakeImage)
+})
+
+let restoreIds: () => void
+let roots: Root[] = []
+beforeEach(() => {
+  restoreIds = deterministicIds()
+})
+afterEach(() => {
+  act(() => roots.forEach((r) => r.unmount()))
+  roots = []
+  document.body.innerHTML = ''
+  restoreIds()
+})
+
+function mount(node: ReactNode) {
+  const host = document.createElement('div')
+  host.className = 'editor-root'
+  host.dataset.kind = 'slides'
+  host.setAttribute('data-editor-root', '')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  roots.push(root)
+  act(() => root.render(node))
+  return host
+}
+
+function pointer(el: Element, type: string, x: number, y: number, extra: Record<string, unknown> = {}) {
+  const Ctor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent
+  act(() => {
+    el.dispatchEvent(
+      new Ctor(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, ...extra }),
+    )
+  })
+}
+function drag(el: Element, stage: Element, from: [number, number], to: [number, number], steps = 4) {
+  pointer(el, 'pointerdown', ...from)
+  for (let i = 1; i <= steps; i++)
+    pointer(
+      stage,
+      'pointermove',
+      from[0] + ((to[0] - from[0]) * i) / steps,
+      from[1] + ((to[1] - from[1]) * i) / steps,
+    )
+  pointer(stage, 'pointerup', ...to)
+}
+function key(el: Element | Window, k: string, opts: KeyboardEventInit = {}) {
+  act(() => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...opts }))
+  })
+}
+/** Re-render when the mock session changes (the shell does this for real sessions). */
+function useSessionVersion(session: MockSession) {
+  const [, setV] = useState(0)
+  useEffect(() => {
+    const l = () => setV((v) => v + 1)
+    session.listeners.add(l)
+    return () => void session.listeners.delete(l)
+  }, [session])
+}
+
+/* ───────────────────────── Canvas: one undo step per gesture ───────────────────────── */
+
+function deckWithShape() {
+  const f = blankSlides()
+  const shape = { ...makeShape('rect', f.size), x: 100, y: 100, w: 200, h: 100 }
+  const slide: Slide = { ...f.slides[0], layout: 'layout-blank', objects: [shape] }
+  return { file: { ...f, slides: [slide] } as SlidesFile, shape }
+}
+
+function CanvasHarness({
+  session,
+  initial = [] as string[],
+}: {
+  session: MockSession
+  initial?: string[]
+}) {
+  useSessionVersion(session)
+  const [selection, setSelection] = useState<string[]>(initial)
+  const slide = session.model.slides[0]
+  return (
+    <Canvas
+      file={session.model}
+      target={slideTarget(slide)}
+      env={{}}
+      zoom={0.5}
+      selection={selection}
+      onSelect={setSelection}
+      editing={null}
+      onEdit={() => {}}
+      cropping={null}
+      onCrop={() => {}}
+      readOnly={session.readOnly}
+      snapping={false}
+      commit={(ops, label, sel) => {
+        const loc = { slide: slide.id, selection: { objects: sel ?? selection } }
+        session.apply({ ops, label, before: loc, after: loc })
+      }}
+      onTextChange={() => {}}
+      onTableChange={() => {}}
+      label="Slide 1"
+    />
+  )
+}
+
+describe('canvas gestures', () => {
+  test('a drag with many pointer moves commits one transaction (one undo step)', () => {
+    const { file, shape } = deckWithShape()
+    const session = mockSession(file)
+    const host = mount(<CanvasHarness session={session} />)
+    const stage = host.querySelector('.sl-stage')!
+    // Zoom 0.5: screen (100, 75) is slide (200, 150), inside the shape.
+    drag(stage, stage, [100, 75], [200, 120], 12)
+    expect(session.transactions).toHaveLength(1)
+    expect(session.steps()).toBe(1)
+    expect(session.transactions[0].label).toBe('Move')
+    const moved = session.model.slides[0].objects[0]
+    expect([moved.x, moved.y]).toEqual([shape.x + 200, shape.y + 90])
+    session.undo()
+    expect(session.model.slides[0].objects[0]).toEqual(shape)
+  })
+
+  test('resizing from a handle is one step; Escape cancels a drag without committing', () => {
+    const { file, shape } = deckWithShape()
+    const session = mockSession(file)
+    const host = mount(<CanvasHarness session={session} initial={[shape.id]} />)
+    const stage = host.querySelector('.sl-stage')!
+    const se = host.querySelector('[data-handle="se"]')!
+    expect(se).toBeTruthy()
+    // se corner is slide (300, 200) = screen (150, 100); drag to slide (400, 260).
+    drag(se, stage, [150, 100], [200, 130], 6)
+    expect(session.transactions).toHaveLength(1)
+    expect(session.transactions[0].label).toMatch(/Resize/)
+    const o = session.model.slides[0].objects[0]
+    expect([o.x, o.y, o.w, o.h]).toEqual([100, 100, 300, 160])
+
+    pointer(stage, 'pointerdown', 120, 90)
+    pointer(stage, 'pointermove', 180, 120)
+    key(stage, 'Escape')
+    pointer(stage, 'pointerup', 180, 120)
+    expect(session.transactions).toHaveLength(1)
+  })
+
+  test('read-only canvas selects but never edits', () => {
+    const { file } = deckWithShape()
+    const session = mockSession(file, { readOnly: true })
+    const host = mount(<CanvasHarness session={session} />)
+    const stage = host.querySelector('.sl-stage')!
+    drag(stage, stage, [100, 75], [200, 120])
+    expect(session.transactions).toHaveLength(0)
+    expect(host.querySelector('.sl-frame-locked')).toBeTruthy()
+    expect(host.querySelector('[data-handle]')).toBeNull()
+  })
+})
+
+/* ───────────────────────── Audience rendering ───────────────────────── */
+
+describe('audience surface', () => {
+  test('renders slide content without notes, hints, handles or editors', () => {
+    let f = blankSlides()
+    const s = f.slides[0]
+    const title = s.objects.find((o) => o.placeholder === 'title')!
+    f = applyOps(f, [
+      ...setParagraphs(slideTarget(s), title.id, [{ runs: [{ text: 'Welcome' }] }]),
+      set(['slides', s.id, 'notes'], 'PRIVATE NOTE'),
+    ]).root
+    const frame = audienceFrame(f, s.id, 0)!
+    const host = mount(<AudienceSurface frame={frame} scale={0.5} reduce />)
+    expect(host.textContent).toContain('Welcome')
+    expect(host.textContent).not.toContain('PRIVATE NOTE')
+    expect(host.textContent).not.toMatch(/Click to add/)
+    expect(host.querySelector('[data-handle], [contenteditable], textarea, input, .sl-frame')).toBeNull()
+    // The empty subtitle placeholder is not drawn for the audience.
+    const sub = s.objects.find((o) => o.placeholder === 'subtitle')!
+    expect(host.querySelector(`[data-object="${sub.id}"]`)).toBeNull()
+  })
+})
+
+/* ───────────────────────── Inline text parsing ───────────────────────── */
+
+describe('inline text', () => {
+  test('HTML round trip keeps runs, marks, links, line breaks and paragraph settings', () => {
+    const paragraphs: Paragraph[] = [
+      {
+        runs: [
+          { text: 'Bold', bold: true },
+          { text: ' and ' },
+          { text: 'red', color: '#ff0000', italic: true },
+        ],
+        align: 'center',
+      },
+      { runs: [{ text: 'Line one\nLine two' }], bullet: 'disc', level: 1 },
+      {
+        runs: [
+          { text: 'Docs', link: 'https://example.com/a' },
+          { text: ' tail', underline: true },
+        ],
+      },
+      { runs: [] },
+    ]
+    const el = document.createElement('div')
+    el.innerHTML = paragraphsToHtml(paragraphs)
+    const back = domToParagraphs(el)
+    expect(back).toHaveLength(4)
+    expect(back[0].align).toBe('center')
+    expect(back[0].runs).toEqual([
+      { text: 'Bold', bold: true },
+      { text: ' and ' },
+      { text: 'red', color: '#ff0000', italic: true },
+    ])
+    expect(back[1]).toMatchObject({ bullet: 'disc', level: 1 })
+    expect(back[1].runs.map((r) => r.text).join('')).toBe('Line one\nLine two')
+    expect(back[2].runs[0]).toMatchObject({ text: 'Docs', link: 'https://example.com/a' })
+    expect(back[2].runs[1]).toMatchObject({ text: ' tail', underline: true })
+    expect(back[3].runs.filter((r) => r.text)).toEqual([])
+  })
+})
+
+/* ───────────────────────── Journey ───────────────────────── */
+
+const IMAGE_ID = '00000000-0000-4000-8000-0000000000b1'
+const item = (over: Partial<Item>): Item =>
+  ({
+    id: '00000000-0000-4000-8000-0000000000a1',
+    name: 'Pitch.slides',
+    parent: null,
+    kind: 'slides',
+    owner: 'u1',
+    level: 3,
+    head: 1,
+    size: 0,
+    updated: '2026-12-01',
+    trashed: null,
+    star: false,
+    tags: [],
+    ...over,
+  }) as Item
+
+function setup(file: SlidesFile) {
+  const session = mockSession(file)
+  const registry = new CommandRegistry()
+  const panels = new Map<string, PanelSpec>()
+  const opened: (string | null)[] = []
+  const notes: { message: string; action?: { label: string; run: () => void } }[] = []
+  let find: FindAdapter | null = null
+  let anchors: AnchorAdapter | null = null
+  const slots: ShellSlots = {
+    setStatus: () => {},
+    registerPanel: (p) => {
+      panels.set(p.id, p)
+      return () => void panels.delete(p.id)
+    },
+    openPanel: (id) => void opened.push(id),
+    activePanel: null,
+    setFind: (a) => void (find = a),
+    openFind: () => {},
+    notify: (message, action) => void notes.push({ message, action }),
+    pickAsset: async () => ({ id: IMAGE_ID, name: 'Harbour.jpg', head: 1, kind: 'file' }),
+  }
+  const host = {
+    item: item({}),
+    state: { items: [item({ id: IMAGE_ID, name: 'Harbour.jpg', kind: 'file' })] },
+    go: () => {},
+    run: async () => {},
+    refresh: async () => {},
+    share: () => {},
+  } as unknown as EditorHost
+  function App() {
+    useSessionVersion(session)
+    return (
+      <RegistryContext.Provider value={registry}>
+        <SlotsContext.Provider value={slots}>
+          <SlidesEditor host={host} session={session} setAnchors={(a) => void (anchors = a)} />
+        </SlotsContext.Provider>
+      </RegistryContext.Provider>
+    )
+  }
+  const el = mount(<App />)
+  const run = async (id: string, arg?: string) => {
+    let ok = false
+    await act(async () => {
+      ok = await registry.run(id, arg)
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    return ok
+  }
+  const stage = () => el.querySelector<HTMLElement>('.sl-stage')!
+  return {
+    session,
+    registry,
+    panels,
+    opened,
+    notes,
+    el,
+    run,
+    stage,
+    find: () => find,
+    anchors: () => anchors,
+  }
+}
+
+function paste(target: Element, data: Record<string, string>) {
+  const e = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(e, 'clipboardData', {
+    value: { getData: (t: string) => data[t] ?? '', setData: () => {}, items: [] },
+  })
+  act(() => void target.dispatchEvent(e))
+}
+
+function typeInto(el: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+  act(() => {
+    setter.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+describe('slides journey', () => {
+  test('theme, six slides, paste a chart, crop a photo, align, duplicate and reorder, notes, present from 3 and exit', async () => {
+    const j = setup(blankSlides())
+    const { session } = j
+    // Theme from the Theme panel.
+    expect(await j.run('slide.theme')).toBe(true)
+    expect(j.opened).toContain('theme')
+    const panelHost = mount(<>{j.panels.get('theme')!.render()}</>)
+    const midnight = [...panelHost.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Midnight'),
+    )!
+    act(() => midnight.click())
+    expect(session.model.theme.name).toBe('Midnight')
+
+    // Six slides.
+    for (let i = 0; i < 5; i++) await j.run('insert.slide')
+    expect(session.model.slides).toHaveLength(6)
+    expect(j.stage().getAttribute('aria-label')).toMatch(/^Slide 6 of 6/)
+    expect(session.model.slides[1].layout).toBe('layout-title-body')
+
+    // Paste a chart copied from Sheets onto slide 6.
+    act(() => j.stage().focus())
+    const chart = {
+      v: 1,
+      source: { item: 'sheet-1', kind: 'sheet', name: 'Budget' },
+      chart: {
+        spec: { type: 'column', title: 'Revenue', colors: [] },
+        data: { labels: ['Q1', 'Q2'], series: [{ name: 'Revenue', values: [10, 14] }] },
+      },
+    }
+    paste(j.stage(), { [FRAGMENT_MIME]: JSON.stringify(chart) })
+    const slide6 = () => session.model.slides[5]
+    const chartObj = slide6().objects.find((o) => o.type === 'chart')
+    expect(chartObj?.chart?.labels).toEqual(['Q1', 'Q2'])
+    expect(j.notes.some((n) => /chart snapshot/i.test(n.message))).toBe(true)
+
+    // Insert a photo from Drive and crop it from the right edge on the stage.
+    await j.run('insert.image')
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const photo = slide6().objects.find((o) => o.type === 'image')!
+    expect(photo.image!.item).toBe(IMAGE_ID)
+    expect(photo.w / photo.h).toBeCloseTo(4 / 3, 2)
+    await j.run('format.crop')
+    const bar = j.el.querySelector('[data-handle="crop-r"]')!
+    expect(bar).toBeTruthy()
+    const right = ((photo.x + photo.w) / 1) * 0.5,
+      mid = (photo.y + photo.h / 2) * 0.5
+    drag(bar, j.stage(), [right, mid], [right - 50, mid])
+    const cropped = slide6().objects.find((o) => o.id === photo.id)!
+    expect(cropped.image!.crop.r).toBeGreaterThan(0)
+    expect(cropped.w).toBeCloseTo(photo.w - 100, 0)
+    key(j.stage(), 'Escape')
+
+    // Align three objects (chart, photo and a new shape) by their tops: one undo step.
+    await j.run('insert.shape.rect')
+    await j.run('object.selectAll')
+    const before = j.session.steps()
+    await j.run('arrange.align.top')
+    expect(j.session.steps()).toBe(before + 1)
+    const scene6 = buildScene(session.model, slide6(), 'edit')
+    const tops = scene6.objects.filter((o) => !o.empty).map((o) => Math.round(o.y))
+    expect(tops).toHaveLength(3)
+    expect(new Set(tops).size).toBe(1)
+    // Undo returns to the slide and selection (the shell announces the location).
+    let loc: ReturnType<typeof session.undo>
+    act(() => {
+      loc = session.undo()
+      // What the shell does after undo (LOCATION_EVENT on the editor root).
+      j.el.dispatchEvent(new CustomEvent('editor:location', { detail: loc }))
+    })
+    expect(loc!).toMatchObject({ slide: slide6().id })
+    expect(j.stage().getAttribute('aria-label')).toMatch(/^Slide 6 of 6/)
+    act(() => void session.redo())
+
+    // Duplicate slide 6 and move the copy up: identities are preserved, the copy has fresh IDs.
+    const original = slide6()
+    await j.run('slide.duplicate')
+    expect(session.model.slides).toHaveLength(7)
+    const copy = session.model.slides[6]
+    expect(copy.id).not.toBe(original.id)
+    expect(copy.objects.map((o) => boxOf(o))).toEqual(original.objects.map((o) => boxOf(o)))
+    expect(copy.objects.some((o) => original.objects.some((x) => x.id === o.id))).toBe(false)
+    await j.run('slide.moveUp')
+    expect(session.model.slides[5].id).toBe(copy.id)
+    expect(session.model.slides[6]).toEqual(original)
+
+    // Go to slide 3 and edit its notes: typing is one undo step.
+    await j.run('slide.previous')
+    await j.run('slide.previous')
+    await j.run('slide.previous')
+    expect(j.stage().getAttribute('aria-label')).toMatch(/^Slide 3 of 7/)
+    const steps = session.steps()
+    const notes = j.el.querySelector<HTMLTextAreaElement>('.sl-notes-text')!
+    typeInto(notes, 'Remember')
+    typeInto(notes, 'Remember the demo')
+    expect(session.model.slides[2].notes).toBe('Remember the demo')
+    expect(session.steps()).toBe(steps + 1)
+
+    // Present from slide 3, advance once, and exit: notes stay private, editing resumes on slide 3.
+    await j.run('slide.present')
+    const present = document.querySelector('.sl-present')!
+    expect(present).toBeTruthy()
+    expect(present.querySelector('.sl-audience')!.getAttribute('aria-label')).toBe('Slide 3')
+    expect(present.textContent).not.toContain('Remember the demo')
+    key(window, 'ArrowRight')
+    expect(document.querySelector('.sl-audience')!.getAttribute('aria-label')).toBe('Slide 4')
+    key(window, 'Escape')
+    expect(document.querySelector('.sl-present')).toBeNull()
+    expect(j.stage().getAttribute('aria-label')).toMatch(/^Slide 3 of 7/)
+    expect(
+      j.notes.some(
+        (n) => n.message.includes('You stopped on slide 4') && n.action?.label === 'Go to slide 4',
+      ),
+    ).toBe(true)
+
+    // Stage, thumbnail, audience and print geometry agree for the aligned slide.
+    const s7 = session.model.slides[6]
+    const boxes = (mode: 'edit' | 'thumbnail' | 'present' | 'export') =>
+      buildScene(session.model, s7, mode)
+        .objects.filter((o) => !o.empty)
+        .map((o) => [o.id, boxOf(o)])
+    expect(boxes('thumbnail')).toEqual(boxes('edit'))
+    expect(boxes('present')).toEqual(boxes('edit'))
+    expect(boxes('export')).toEqual(boxes('edit'))
+    const audience = audienceFrame(session.model, s7.id, 0)!
+    expect(JSON.stringify(audience)).not.toContain('Remember the demo')
+
+    // Print handouts: pages render from the same scenes.
+    const print = vi.fn()
+    vi.stubGlobal('print', print)
+    await j.run('file.print')
+    const form = document.querySelector<HTMLFormElement>('.sl-dialog form')
+    expect(form).toBeTruthy()
+    act(() => void form!.requestSubmit())
+    const printed = document.querySelector('.sl-print-root')!
+    expect(printed.querySelectorAll('.sl-print-slide').length).toBe(7)
+    const shape = s7.objects.find((o) => o.type === 'shape')!
+    const el = printed.querySelector<HTMLElement>(`[data-object="${shape.id}"]`)!
+    expect([parseFloat(el.style.left), parseFloat(el.style.top), parseFloat(el.style.width)]).toEqual([
+      shape.x,
+      shape.y,
+      shape.w,
+    ])
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 350))
+    })
+    expect(print).toHaveBeenCalled()
+  })
+
+  test('read-only viewers can present and navigate but not edit', async () => {
+    let f = blankSlides()
+    f = applyOps(f, insertSlide(f, f.slides[0].id).ops).root
+    f = applyOps(f, insertObjects(slideTarget(f.slides[1]), [makeShape('rect', f.size)])).root
+    const j = setup(f)
+    j.session.readOnly = true
+    j.registry.can = (r) => r !== 'edit'
+    expect(await j.run('insert.slide')).toBe(false)
+    expect(await j.run('slide.next')).toBe(true)
+    expect(j.stage().getAttribute('aria-label')).toMatch(/^Slide 2 of 2/)
+    expect(await j.run('slide.present')).toBe(true)
+    expect(document.querySelector('.sl-present')).toBeTruthy()
+    key(window, 'Escape')
+    expect(j.session.transactions).toHaveLength(0)
+  })
+
+  test('text fields in panels and notes never trigger slide shortcuts; thumbnails do', async () => {
+    const j = setup(blankSlides())
+    await j.run('insert.slide')
+    // A text field in a side panel (the shell marks panels data-scope="panel").
+    const panel = document.createElement('div')
+    panel.setAttribute('data-scope', 'panel')
+    const input = document.createElement('input')
+    panel.appendChild(input)
+    j.el.appendChild(panel)
+    const notes = j.el.querySelector('.sl-notes-text')!
+    const ev = (k: string, ctrl = false, shift = false) =>
+      new KeyboardEvent('keydown', {
+        key: k,
+        ctrlKey: ctrl,
+        shiftKey: shift,
+        bubbles: true,
+        cancelable: true,
+      })
+    const keys = [
+      ev('Backspace'),
+      ev('Delete'),
+      ev('d', true),
+      ev('ArrowUp', true),
+      ev('ArrowDown', true, true),
+    ]
+    for (const e of keys) {
+      expect(findShortcut(j.registry.all(), e, focusInfo(input))).toBeNull()
+      expect(findShortcut(j.registry.all(), e, focusInfo(notes))).toBeNull()
+    }
+    // Positive control: the same chord duplicates objects on the slide canvas.
+    expect(findShortcut(j.registry.all(), ev('d', true), focusInfo(j.stage()))?.command.id).toBe(
+      'object.duplicate',
+    )
+    // On the active thumbnail, Delete removes the slide as one undo step.
+    const thumb = j.el.querySelector('.sl-film-item.is-active')!
+    key(thumb, 'Delete')
+    expect(j.session.model.slides).toHaveLength(1)
+    expect(j.session.steps()).toBe(2)
+  })
+
+  test('find and replace runs through the shell adapter as one undo step', async () => {
+    let f = blankSlides()
+    const s = f.slides[0]
+    const title = s.objects.find((o) => o.placeholder === 'title')!
+    f = applyOps(
+      f,
+      setParagraphs(slideTarget(s), title.id, [{ runs: [{ text: 'Plan for Q1 and Q1 review' }] }]),
+    ).root
+    const j = setup(f)
+    const find = j.find()!
+    expect(find).toBeTruthy()
+    let n = 0
+    act(() => void (n = find.search('Q1', { caseSensitive: true, wholeWord: true })))
+    expect(n).toBe(2)
+    let replaced = 0
+    act(() => void (replaced = find.replaceAll!('Q2')))
+    expect(replaced).toBe(2)
+    expect(j.session.steps()).toBe(1)
+    const text = j.session.model.slides[0].objects
+      .find((o) => o.id === title.id)!
+      .text!.paragraphs[0].runs.map((r) => r.text)
+      .join('')
+    expect(text).toBe('Plan for Q2 and Q2 review')
+  })
+
+  test('comment anchors capture the selection and reveal it', async () => {
+    const j = setup(blankSlides())
+    await j.run('insert.slide')
+    await j.run('insert.textBox')
+    const s2 = j.session.model.slides[1]
+    const box = s2.objects[s2.objects.length - 1]
+    key(j.stage(), 'Escape')
+    const a = j.anchors()!
+    const target = a.capture()
+    expect(target).toMatchObject({ kind: 'slides', slide: s2.id })
+    await j.run('slide.previous')
+    expect(j.stage().getAttribute('aria-label')).toMatch(/^Slide 1 of 2/)
+    act(() => a.reveal({ v: 1, kind: 'slides', slide: s2.id, object: box.id }))
+    expect(j.stage().getAttribute('aria-label')).toMatch(/^Slide 2 of 2/)
+    act(() =>
+      a.highlight?.([
+        { id: 't1', target: { v: 1, kind: 'slides', slide: s2.id, object: box.id }, active: true },
+      ]),
+    )
+    expect(j.el.querySelector('.sl-badge.is-active')).toBeTruthy()
+  })
+})
