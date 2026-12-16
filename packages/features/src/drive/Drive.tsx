@@ -24,6 +24,8 @@ import {
   FolderInput,
   Trash2,
   RotateCcw,
+  HardDrive,
+  LoaderCircle,
 } from 'lucide-react'
 import {
   action,
@@ -38,6 +40,7 @@ import {
 import type { Props } from '../App'
 import { filter, trail, link, views, routes, select } from './model'
 import { Dialog } from '../../../ui/src/Shell'
+import { day } from '../../../ui/src/Parts'
 const icons = {
   folder: Folder,
   file: File,
@@ -197,6 +200,7 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
     >
       {tree && (
         <aside className="folders" aria-label="Folders">
+          <span className="aside-label">Folders</span>
           <button className={!id && view === 'files' ? 'chosen' : ''} onClick={() => go('/files')}>
             <FolderOpen /> All files
           </button>
@@ -224,7 +228,9 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
               </button>
             ))}
           <hr />
-          <h3>Storage</h3>
+          <h3 className="row">
+            <HardDrive size={15} /> Storage
+          </h3>
           {s.usage.max > 0 && (
             <progress aria-label="Storage used" value={s.usage.used} max={s.usage.max} />
           )}
@@ -329,7 +335,11 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
             ))}
           </div>
         </div>
-        {progress && <p role="status">Uploading {progress}</p>}
+        {progress && (
+          <p className="upload-status" role="status">
+            <LoaderCircle className="spin" /> Uploading {progress}
+          </p>
+        )}
         {!rows.length && (
           <div className="empty">
             {filtered ? <Search /> : <FolderOpen />}
@@ -400,7 +410,9 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                   {x.star && <Star className="favorite" fill="currentColor" aria-label="Starred" />}
                   <small>
                     <span>{kinds[x.kind as keyof typeof kinds]}</span>
-                    <time dateTime={x.updated}>{new Date(x.updated).toLocaleDateString()}</time>
+                    <time dateTime={x.updated} title={new Date(x.updated).toLocaleString()}>
+                      {day(x.updated)}
+                    </time>
                     {x.size > 0 && <span>{bytes(x.size)}</span>}
                   </small>
                   <button
@@ -438,6 +450,7 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                   autoFocus
                   name="value"
                   required={modal !== 'Edit tags'}
+                  placeholder={modal === 'Edit tags' ? 'design, q3, draft' : undefined}
                   defaultValue={
                     modal === 'Edit tags'
                       ? selectedOne.tags.join(', ')
@@ -447,7 +460,12 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                   }
                 />
               </label>
-              <button className="primary">Save</button>
+              <div className="dialog-actions">
+                <button type="button" onClick={() => show('')}>
+                  Cancel
+                </button>
+                <button className="primary">{modal === 'Duplicate' ? 'Duplicate' : 'Save'}</button>
+              </div>
             </form>
           ) : modal === 'New' ? (
             <form
@@ -461,23 +479,38 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 })
               }}
             >
-              <label>
-                Type
-                <select name="kind" defaultValue={view === 'repositories' ? 'repo' : 'folder'}>
+              <fieldset>
+                <legend>Type</legend>
+                <div className="kinds">
                   {Object.entries(kinds)
                     .filter(([k]) => k !== 'file')
-                    .map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v}
-                      </option>
-                    ))}
-                </select>
-              </label>
+                    .map(([k, v]) => {
+                      const Icon = icons[k as keyof typeof icons]
+                      return (
+                        <label key={k} data-kind={k}>
+                          <input
+                            type="radio"
+                            name="kind"
+                            value={k}
+                            defaultChecked={k === (view === 'repositories' ? 'repo' : 'folder')}
+                          />
+                          <Icon />
+                          {v}
+                        </label>
+                      )
+                    })}
+                </div>
+              </fieldset>
               <label>
                 Name
-                <input name="name" required autoFocus />
+                <input name="name" required autoFocus placeholder="Untitled" />
               </label>
-              <button className="primary">Create</button>
+              <div className="dialog-actions">
+                <button type="button" onClick={() => show('')}>
+                  Cancel
+                </button>
+                <button className="primary">Create</button>
+              </div>
             </form>
           ) : modal === 'Move' ? (
             <form
@@ -486,18 +519,29 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 perform('move', { parent: new FormData(e.currentTarget).get('parent'), edit: true })
               }}
             >
-              <p>Moving items changes who has access through shared folders.</p>
-              <select name="parent">
-                <option value="">All files</option>
-                {folders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {trail(folders, f.id)
-                      .map((t) => t.name)
-                      .join(' / ')}
-                  </option>
-                ))}
-              </select>
-              <button>Confirm move</button>
+              <p className="muted">
+                Moving {current.length === 1 ? 'this item' : current.length + ' items'} can change who
+                has access through shared folders.
+              </p>
+              <label>
+                Destination
+                <select name="parent">
+                  <option value="">All files</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {trail(folders, f.id)
+                        .map((t) => t.name)
+                        .join(' / ')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="dialog-actions">
+                <button type="button" onClick={() => show('')}>
+                  Cancel
+                </button>
+                <button className="primary">Move here</button>
+              </div>
             </form>
           ) : (
             selectedOne && (

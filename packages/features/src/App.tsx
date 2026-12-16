@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
+import { FileQuestion, Link2, LoaderCircle, RotateCcw, UserPlus } from 'lucide-react'
 import {
   action,
   request,
@@ -9,6 +10,7 @@ import {
   type Item,
 } from '../../contracts/src/client'
 import { Brand, Shell, Dialog } from '../../ui/src/Shell'
+import { Avatar, CopyField, Empty } from '../../ui/src/Parts'
 import { Drive } from './drive/Drive'
 import { Viewer } from './preview/Viewer'
 import { Repository } from './git/Repository'
@@ -101,7 +103,13 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
               <>
                 <label>
                   Username
-                  <input required name="handle" pattern="[a-z][a-z0-9\-]{1,38}" />
+                  <input
+                    required
+                    name="handle"
+                    autoComplete="username"
+                    pattern="[a-z][a-z0-9\-]{1,38}"
+                  />
+                  <small>Lowercase letters, numbers and dashes.</small>
                 </label>
                 <label>
                   Setup or invitation code
@@ -111,11 +119,18 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
             )}
             <label>
               Email
-              <input required type="email" name="email" />
+              <input required type="email" name="email" autoComplete="email" />
             </label>
             <label>
               Password
-              <input name="password" type="password" minLength={12} required />
+              <input
+                name="password"
+                type="password"
+                minLength={12}
+                required
+                autoComplete={join ? 'new-password' : 'current-password'}
+              />
+              {join && <small>At least 12 characters.</small>}
             </label>
           </>
         )}
@@ -132,7 +147,7 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
                 : 'Sign in'}
         </button>
         {consent ? (
-          <button type="button" onClick={(e) => submit(e.currentTarget.form!, false)}>
+          <button type="button" disabled={busy} onClick={(e) => submit(e.currentTarget.form!, false)}>
             Deny
           </button>
         ) : (
@@ -213,7 +228,23 @@ export default function App() {
     return (
       <main className="center">
         <Brand />
-        {error && <button onClick={() => run(refresh)}>{error} · Retry</button>}
+        {error ? (
+          <>
+            <p role="alert">{error}</p>
+            <button
+              onClick={() => {
+                fail('')
+                void run(refresh)
+              }}
+            >
+              <RotateCcw /> Try again
+            </button>
+          </>
+        ) : (
+          <p className="row" role="status">
+            <LoaderCircle className="spin" size={16} /> Loading your workspace…
+          </p>
+        )}
       </main>
     )
   const props: Props = { s, go, refresh, run, parts, share: (x) => run(() => grants(x)) }
@@ -246,7 +277,12 @@ export default function App() {
       {['admin', 'settings'].includes(view) ? (
         <Settings {...props} key={url} />
       ) : id && !x ? (
-        <main>Item unavailable</main>
+        <main>
+          <Empty icon={FileQuestion} title="This item isn’t available">
+            <p>It may have been moved to trash, deleted, or you no longer have access.</p>
+            <button onClick={() => go('/files')}>Back to all files</button>
+          </Empty>
+        </main>
       ) : x && x.kind !== 'folder' ? (
         x.kind === 'repo' ? (
           <Repository {...props} x={x} key={x.id} />
@@ -264,7 +300,7 @@ export default function App() {
         </Dialog>
       )}
       {shared && (
-        <Dialog title={'Share ' + shared.name} close={() => share(undefined)}>
+        <Dialog title={'Share “' + shared.name + '”'} close={() => share(undefined)} wide>
           <form
             onSubmit={(e) => {
               e.preventDefault()
@@ -276,64 +312,79 @@ export default function App() {
             }}
           >
             <label>
-              Account email
-              <input type="email" name="email" required />
+              Invite by account email
+              <input type="email" name="email" required placeholder="name@example.com" />
             </label>
-            <label>
-              <input type="checkbox" name="edit" /> Allow editing
-            </label>
-            <button className="primary">Grant access</button>
+            <div className="row wrap">
+              <label className="check">
+                <input type="checkbox" name="edit" /> Allow editing
+              </label>
+              <button className="primary end">
+                <UserPlus /> Grant access
+              </button>
+            </div>
           </form>
+          <section className="dialog-section">
+            <h3>People with access</h3>
+            {members.length ? (
+              members.map((m) => (
+                <div className="member" key={m.email}>
+                  <Avatar name={m.email} />
+                  <div className="main">
+                    <span>{m.email}</span>
+                    <small>{m.edit ? 'Can edit' : 'Can view'}</small>
+                  </div>
+                  <button
+                    className="small"
+                    onClick={() =>
+                      run(async () => {
+                        await action('unshare', { id: shared.id, value: m.email })
+                        await grants(shared)
+                      })
+                    }
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))
+            ) : (
+              <p>Only you can access this item.</p>
+            )}
+          </section>
           {shared.kind === 'file' && (
-            <section>
-              <button
-                onClick={() =>
-                  run(async () => {
-                    const { code } = await action<{ code: string }>('link', { id: shared.id })
-                    setPublic(
-                      ((await window.desktop?.instance()) || location.origin) + '/api/v1/public/' + code,
-                    )
-                  })
-                }
-              >
-                Create 24-hour download link for this version
-              </button>
-              {publicURL && (
-                <input
-                  aria-label="Download link"
-                  readOnly
-                  onFocus={(e) => e.target.select()}
-                  value={publicURL}
-                />
-              )}
-              <button
-                className="danger"
-                onClick={() =>
-                  run(async () => {
-                    await action('unlink', { id: shared.id })
-                    setPublic('')
-                  })
-                }
-              >
-                Revoke all download links
-              </button>
+            <section className="dialog-section">
+              <h3>Download link</h3>
+              <p>Anyone with the link can download this version for 24 hours.</p>
+              {publicURL && <CopyField value={publicURL} label="download link" />}
+              <div className="row wrap">
+                <button
+                  onClick={() =>
+                    run(async () => {
+                      const { code } = await action<{ code: string }>('link', { id: shared.id })
+                      setPublic(
+                        ((await window.desktop?.instance()) || location.origin) +
+                          '/api/v1/public/' +
+                          code,
+                      )
+                    })
+                  }
+                >
+                  <Link2 /> {publicURL ? 'Create another link' : 'Create link'}
+                </button>
+                <button
+                  className="flat danger end"
+                  onClick={() =>
+                    run(async () => {
+                      await action('unlink', { id: shared.id })
+                      setPublic('')
+                    })
+                  }
+                >
+                  Revoke all links
+                </button>
+              </div>
             </section>
           )}
-          {members.map((m) => (
-            <p className="row member" key={m.email}>
-              {m.email} · {m.edit ? 'Edit' : 'Read'}
-              <button
-                onClick={() =>
-                  run(async () => {
-                    await action('unshare', { id: shared.id, value: m.email })
-                    await grants(shared)
-                  })
-                }
-              >
-                Remove
-              </button>
-            </p>
-          ))}
         </Dialog>
       )}
     </Shell>
