@@ -100,7 +100,6 @@ export function SortPanel() {
     } catch {
       return sel
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.file, ctx.engine.generation, ctx.tab.id, ctx.selection.active.r, ctx.selection.active.c])
   const singleCell = sel.r0 === sel.r1 && sel.c0 === sel.c1
   const narrow = sel.c0 === sel.c1 && (region.c0 < sel.c0 || region.c1 > sel.c1)
@@ -112,7 +111,6 @@ export function SortPanel() {
     } catch {
       return false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.file, ctx.engine.generation, rect.r0, rect.c0, rect.r1, rect.c1])
   const [headerChoice, setHeader] = useState<boolean | null>(null)
   const header = headerChoice ?? detected
@@ -232,7 +230,6 @@ export function FilterMenu({ col, onClose }: { col: number; onClose: () => void 
     } catch {
       return []
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.file, ctx.engine.generation, ctx.tab.id, rect?.r0, rect?.r1, rect?.c0, rect?.c1, col])
   const [hidden, setHidden] = useState(() => new Set(existing?.hidden ?? []))
   const [search, setSearch] = useState('')

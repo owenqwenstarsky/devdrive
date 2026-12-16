@@ -600,17 +600,13 @@ export function Grid(props: GridProps) {
   const groups = useMemo(() => groupToggles(tab), [tab])
 
   const visibleRect = rect(0, 0, Math.max(0, win.rows[1]), Math.max(0, win.cols[1]))
-  const ruleStyles = useMemo(
-    () => {
-      try {
-        return conditionalStyles(props.file, props.engine, tab.id, visibleRect)
-      } catch {
-        return new Map<string, RuleStyle>()
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [props.file, props.engine, props.engine.generation, tab.id, visibleRect.r1, visibleRect.c1],
-  )
+  const ruleStyles = useMemo(() => {
+    try {
+      return conditionalStyles(props.file, props.engine, tab.id, visibleRect)
+    } catch {
+      return new Map<string, RuleStyle>()
+    }
+  }, [props.file, props.engine, props.engine.generation, tab.id, visibleRect.r1, visibleRect.c1])
 
   const active = selection.active
   const activeMerge = merges.find((m) => rectContains(m, active.r, active.c))

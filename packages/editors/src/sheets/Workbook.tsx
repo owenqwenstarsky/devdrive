@@ -292,7 +292,6 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
     } catch {
       return new Set<number>()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, generation, tab.id, activeFilter])
   const rows = useMemo(
     () => rowLayout(tab.rows, tab.rowProps, zoom, hiddenRows),
@@ -1409,7 +1408,6 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
     } catch {
       return null
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fillTarget])
 
   /* ───────────── Pointer API for the grid ───────────── */
@@ -1623,7 +1621,6 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
       out.push({ kind: 'active', rect: a })
     }
     return out
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection, edit, file, tab, copyMark, findMark, fillTarget, comments])
   const handle =
     !readOnly && !edit && selection.ranges.length === 1 && rectArea(current(selection)) < 2_000_000
@@ -1724,7 +1721,6 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
       }
     }
     return { sum, count, counta }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection, file, generation, tab, rows])
   useStatus(
     'sheet-totals',
@@ -1936,7 +1932,6 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
       setAnnounce(text)
     }, 120)
     return () => clearTimeout(t)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection, tab.id, readingMode, generation])
 
   /* ───────────── Commands ───────────── */

@@ -370,7 +370,6 @@ export function ListDropdown({
     } catch {
       return []
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.file, ctx.engine.generation, ctx.tab.id, r, c])
   const [active, setActive] = useState(0)
   const ref = useRef<HTMLUListElement>(null)

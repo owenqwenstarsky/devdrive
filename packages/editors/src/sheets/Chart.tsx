@@ -559,7 +559,6 @@ export function useChartData(spec: ChartSpec): { data: ChartData; error?: string
       }
     }
     // The engine generation changes whenever computed values change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.file, ctx.tab.id, spec, ctx.engine, ctx.engine.generation])
 }
 

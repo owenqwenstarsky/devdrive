@@ -746,37 +746,33 @@ describe('history', () => {
     })
   })
   test('plain files may still restore without naming the head (older viewer)', async () => {
-    fake
-      .t('item')
-      .push({
-        id: 'file1',
-        owner: 'o',
-        parent: null,
-        name: 'a.txt',
-        kind: 'file',
-        tags: [],
-        size: 3n,
-        head: 2,
-        trashed: null,
-        live: false,
-        updated: new Date(0),
-      })
+    fake.t('item').push({
+      id: 'file1',
+      owner: 'o',
+      parent: null,
+      name: 'a.txt',
+      kind: 'file',
+      tags: [],
+      size: 3n,
+      head: 2,
+      trashed: null,
+      live: false,
+      updated: new Date(0),
+    })
     for (const number of [1, 2])
-      fake
-        .t('revision')
-        .push({
-          item: 'file1',
-          number,
-          size: 3n,
-          key: 'k' + number,
-          digest: 'd' + number,
-          body: null,
-          author: 'o',
-          created: new Date(0),
-          label: 'L',
-          format: null,
-          request: 'q' + number,
-        })
+      fake.t('revision').push({
+        item: 'file1',
+        number,
+        size: 3n,
+        key: 'k' + number,
+        digest: 'd' + number,
+        body: null,
+        author: 'o',
+        created: new Date(0),
+        label: 'L',
+        format: null,
+        request: 'q' + number,
+      })
     expect(await run('o', { op: 'restoreVersion', id: 'file1', base: 1 })).toMatchObject({
       head: 3,
       revision: 3,

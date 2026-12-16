@@ -70,7 +70,6 @@ function useFields(spec: PivotSpec): { fields: Field[]; srcTab?: SheetTab; rect:
       fields.push({ id: srcTab.cols[c], name: name || 'Column ' + columnName(c) })
     }
     return { fields, srcTab, rect }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.file, ctx.engine, ctx.engine.generation, spec])
 }
 
@@ -157,7 +156,6 @@ function FilterValues({
       for (let r = rect.r0 + 1; r <= rect.r1 && set.size < 500; r++)
         set.add(displayScalar(ctx.engine.valueAt(srcTab.id, r, c)))
     return [...set].sort((a, b) => a.localeCompare(b))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.file, ctx.engine.generation, spec.source, col])
   const hidden = new Set(spec.filters.find((f) => f.col === col)?.hidden ?? [])
   return (

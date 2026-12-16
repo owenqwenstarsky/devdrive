@@ -138,7 +138,6 @@ export function PrintPanel() {
     } catch {
       return null
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.file, ctx.engine.generation, setup, ctx.selection])
   const activeRow = tab.rows[ctx.selection.active.r]
   const hasBreak = setup.breaks.includes(activeRow)
