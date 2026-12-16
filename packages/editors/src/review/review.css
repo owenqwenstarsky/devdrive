@@ -1,1 +1,373 @@
-/* review styles. Scoped under .editor-root. */
+/* Review threads, composer, activity and live collaboration cues. Class names are prefixed
+   (review-, live-) so they can render inside the editor root or the app shell. */
+
+.review-threads,
+.review-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.review-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.review-toolbar .primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.review-readonly,
+.review-hint,
+.review-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.review-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.review-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.review-filters button.chosen,
+.review-filters button[aria-selected='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.review-count {
+  min-width: 16px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.review-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.review-group h3 {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.review-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  outline: none;
+  transition: border-color 120ms ease;
+}
+.review-thread:hover {
+  border-color: var(--line-strong);
+}
+.review-thread.active,
+.review-thread:focus-visible {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 1px var(--accent-line);
+}
+.review-thread.resolved {
+  opacity: 0.8;
+}
+.review-group.unplaced .review-thread {
+  border-style: dashed;
+}
+
+.review-thread-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.review-anchor {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: 12px;
+  font-style: italic;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.review-anchor:disabled {
+  cursor: default;
+}
+.review-thread .badge.success {
+  border-color: var(--success-line);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.review-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-comment header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.review-comment header time,
+.review-edited {
+  color: var(--faint);
+  font-size: 11px;
+}
+.review-comment-actions {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.review-comment:hover .review-comment-actions,
+.review-comment:focus-within .review-comment-actions {
+  opacity: 1;
+}
+.review-comment-actions .icon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+}
+.review-comment-actions .icon:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.review-text {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.review-comment.deleted .review-text {
+  color: var(--faint);
+  font-style: italic;
+}
+.review-mention {
+  border-radius: 4px;
+  padding: 0 2px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.review-assigned {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.review-thread-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.review-thread-actions .flat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  font-size: 12px;
+}
+.review-assign select {
+  max-width: 150px;
+  min-height: 28px;
+  font-size: 12px;
+}
+
+.review-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.review-quote {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 3px solid var(--accent-line);
+  color: var(--text-2);
+  font-style: italic;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-field {
+  position: relative;
+}
+.review-field textarea {
+  width: 100%;
+  min-height: 56px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.review-mentions {
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  list-style: none;
+}
+.review-mentions li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.review-mentions li[aria-selected='true'],
+.review-mentions li:hover {
+  background: var(--accent-soft);
+}
+.review-mention-email,
+.review-mention-note {
+  color: var(--muted);
+  font-size: 11px;
+}
+.review-composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.review-error {
+  margin: 0;
+  color: var(--danger);
+}
+
+/* Activity */
+.review-activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.review-activity-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.review-notifications {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-notification {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+.review-notification:hover,
+.review-notification:focus-visible {
+  background: var(--hover);
+}
+.review-notification time {
+  color: var(--faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.review-notification-text {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-preference {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Comment highlights painted by editors through AnchorAdapter.highlight. */
+.editor-root .review-highlight {
+  background: color-mix(in srgb, var(--warning) 22%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--warning) 60%, transparent);
+}
+.editor-root .review-highlight.active {
+  background: color-mix(in srgb, var(--warning) 40%, transparent);
+}
+
+/* Live collaborators in Docs: a caret in the person's color, labeled with their name. */
+.live-selection {
+  background: color-mix(in srgb, var(--peer) 22%, transparent);
+}
+.live-caret {
+  position: relative;
+  margin: 0 -1px;
+  border-left: 2px solid var(--peer);
+  pointer-events: none;
+}
+.live-caret-label {
+  position: absolute;
+  bottom: 100%;
+  left: -2px;
+  padding: 1px 5px;
+  border-radius: 4px 4px 4px 0;
+  background: var(--peer);
+  color: #0c0d0f;
+  font: 600 11px/1.3 var(--font-geist-sans, system-ui, sans-serif);
+  white-space: nowrap;
+  user-select: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .review-thread,
+  .review-comment-actions {
+    transition: none;
+  }
+}
