@@ -1,0 +1,75 @@
+name: devdrive
+x-build: &build
+  context: .
+  dockerfile: docker/DevDrive.Dockerfile
+x-database: &database
+  DATABASE_URL: postgresql://drive:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/drive
+x-common: &common
+  <<: *database
+  GIT_SECRET: ${GIT_SECRET:?Set GIT_SECRET}
+  GIT_URL: http://git:4100
+x-deps: &deps
+  migrate:
+    condition: service_completed_successfully
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: drive
+      POSTGRES_DB: drive
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U drive -d drive"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+    restart: unless-stopped
+  migrate:
+    build:
+      <<: *build
+      target: base
+    environment: *database
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["pnpm","migrate"]
+  git:
+    build:
+      <<: *build
+      target: git
+    environment: *common
+    depends_on: *deps
+    volumes:
+      - repositories:/data/git
+    restart: unless-stopped
+  worker:
+    build:
+      <<: *build
+      target: worker
+    environment: *common
+    depends_on: *deps
+    volumes:
+      - blobs:/data/files
+    restart: unless-stopped
+    stop_grace_period: 90s
+  web:
+    build:
+      <<: *build
+      target: web
+    environment:
+      <<: *common
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
+      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:?Set BOOTSTRAP_SECRET}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
+    depends_on: *deps
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      - blobs:/data/files
+    restart: unless-stopped
+volumes:
+  database:
+  blobs:
+  repositories:

@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+umask 077
+out=${1:?Choose a NEW directory outside the build context}
+mkdir "$out"
+docker compose stop -t 120 web worker git
+trap 'docker compose start git worker web' EXIT
+docker compose exec -T db pg_dump -U drive -Fc drive > "$out/db.dump"
+docker compose run --rm --no-deps -T worker tar -C /data/files -cf - . > "$out/files.tar"
+docker compose run --rm --no-deps -T git tar -C /data/git -cf - . > "$out/git.tar"
+docker compose images > "$out/images.txt"
+cp packages/database/prisma/schema.prisma "$out/schema.prisma"
+node scripts/manifest.mjs write "$out"

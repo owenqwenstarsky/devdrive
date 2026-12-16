@@ -1,0 +1,10 @@
+appId: local.devdrive.desktop
+productName: DevDrive
+electronVersion: 45.7.0
+directories:
+  output: release
+files:
+  - dist/**/*
+mac:
+  target: dmg
+  hardenedRuntime: true

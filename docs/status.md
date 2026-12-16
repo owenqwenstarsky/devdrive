@@ -1,0 +1,14 @@
+# Implementation coverage
+
+The approved concepts guide a shared React interface. Routes use a common Next.js catch-all page and path dispatcher so Electron can render the same screens. API mutations use validated operation names under /api/v1. A single multi-stage Dockerfile provides the four Compose build targets. The root pins shared dependencies. Administrative identity and effective file permissions are separate.
+
+| Area | Current boundary |
+| --- | --- |
+| Drive | Personal folders, inherited grants, expiring file downloads, trash, versions, tags, stars, upload offsets and bounded previews. Duplicate copies a file or editor revision. Recursive folder copies, ZIP extraction and arbitrary format conversion are pending. |
+| Persistence | PostgreSQL and local disks. Writes serialize under a transaction lock. Inventory pagination currently filters a full metadata snapshot in memory. S3, distributed locks and large-instance tuning are pending. Quotas count file and editor revisions, excluding Git objects and drafts. Trashed repositories are retained for manual recovery. |
+| Search | Names and tags plus PostgreSQL full-text indexing of bounded text, archive paths and editor text. No OCR or transcoding. |
+| Git | HTTPS and optional SSH adapters, repository tree, log, branches, release notes for tags, merge/squash, discussions and ref recovery. Reorder with Move up. History is limited to 60 commits in the viewer. Direct push protection is repository-wide. No rebase, automatic merging, LFS, CI, per-line review or browser conflict resolution. |
+| Editors | Native versioned JSON with local and server drafts. Docs uses Tiptap with Markdown and quoted selection comments. Sheets is limited to 100 × 26, with basic arithmetic, aggregates, bold cells, CSV and a column chart. Slides supports text, rectangles, Drive images, notes, ordering and presentation. No simultaneous Yjs editing, live comment anchors, Office round-tripping or full presentation layout controls. |
+| Desktop | macOS target. Browser OAuth and encrypted refresh credentials. Sync regular files in selected server folders. Uses periodic inventory comparisons and a macOS watcher. No propagated deletions, new local directory creation on the server, transparent remote moves, virtual filesystem placeholders or full offline app restart. Existing local draft recovery requires reconnecting to load the editor. |
+| Administration | Instance name, banner, invitations, aggregate revision usage, quota, retention, failed jobs and audit activity. Operator configuration controls the URL, storage mounts, SSH and backups. No browser-based restore or live storage reconfiguration. |
+| Release gate | No integration, browser, real Git, PostgreSQL, Docker, filesystem sync, backup/restore or packaged application validation has been performed. Complete isolated integration testing and a security review before trusting private data. |

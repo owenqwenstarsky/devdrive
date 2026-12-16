@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+src=${1:?Backup directory required}
+export COMPOSE_PROJECT_NAME=${2:?New isolated restore project required}
+case "$COMPOSE_PROJECT_NAME" in restore-[a-z0-9]*) ;; *) echo "Use a fresh restore- project"; exit 1;; esac
+node scripts/manifest.mjs verify "$src"
+cmp "$src/schema.prisma" packages/database/prisma/schema.prisma
+volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")
+containers=$(docker compose ps -aq)
+test -z "$volumes$containers" || { echo "Restore target must be empty"; exit 1; }
+docker compose up -d --wait db
+docker compose exec -T db pg_restore --exit-on-error --single-transaction -U drive -d drive < "$src/db.dump"
+docker compose run --rm --no-deps -T worker tar -C /data/files -xf - < "$src/files.tar"
+docker compose run --rm --no-deps -T git tar -C /data/git -xf - < "$src/git.tar"
+echo "Restored into $COMPOSE_PROJECT_NAME. Verify before switch-over."

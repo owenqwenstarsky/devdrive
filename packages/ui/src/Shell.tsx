@@ -1,0 +1,234 @@
+import {
+  Search,
+  Menu,
+  Bell,
+  Layers,
+  ChevronRight,
+  X,
+  Folder,
+  GitBranch,
+  Clock3,
+  Star,
+  Users,
+  Trash2,
+  Shield,
+  Monitor,
+  Settings,
+  LogOut,
+  File,
+  CornerDownLeft,
+} from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { State } from '../../contracts/src/client'
+import { views, routes, link } from '../../features/src/drive/model'
+const pageIcons = [Folder, GitBranch, Clock3, Star, Users, Trash2]
+export function Brand({ name = 'DevDrive' }: { name?: string }) {
+  return (
+    <strong className="brand">
+      <Layers size={31} color="#ff712d" strokeWidth={3} />
+      <span>{name}</span>
+    </strong>
+  )
+}
+export function Dialog({
+  title,
+  close,
+  children,
+}: {
+  title: string
+  close: () => void
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    dialog.querySelector<HTMLInputElement>('input:not([type=hidden])')?.focus()
+  }, [])
+  return (
+    <dialog ref={ref} onCancel={close} aria-label={title}>
+      <div className="row dialog-heading">
+        <h2>{title}</h2>
+        <button className="flat end" aria-label="Close" onClick={close}>
+          <X />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  )
+}
+export type Go = (path: string) => void
+export function Shell({
+  s,
+  go,
+  view,
+  tree,
+  children,
+  logout,
+}: {
+  s: State
+  go: Go
+  view: string
+  tree: () => void
+  children: ReactNode
+  logout: () => void
+}) {
+  const [modal, set] = useState(''),
+    [q, query] = useState('')
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (document.querySelector('dialog[open]')) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        set('Search')
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  const results =
+    modal !== 'Search'
+      ? []
+      : [
+          ...views.map((name, i) => ({ name, url: '/' + routes[i], Icon: pageIcons[i] })),
+          { name: 'Security', url: '/settings/security', Icon: Shield },
+          ...s.items
+            .filter((x) => !x.trashed)
+            .map((x) => ({
+              name: x.name,
+              url: link(x),
+              Icon: x.kind === 'folder' ? Folder : x.kind === 'repo' ? GitBranch : File,
+            })),
+        ]
+          .filter((x) => x.name.toLowerCase().includes(q.toLowerCase()))
+          .slice(0, 15)
+  const entries =
+    modal === 'Search'
+      ? results
+      : modal !== 'Recent activity'
+        ? []
+        : s.items
+            .filter((x) => !x.trashed)
+            .slice(0, 10)
+            .map((x) => ({ name: x.name, url: link(x), Icon: Clock3 }))
+  function open(url: string) {
+    set('')
+    query('')
+    go(url)
+  }
+  return (
+    <>
+      <header style={s.instance.banner ? { backgroundImage: 'url(' + s.instance.banner + ')' } : {}}>
+        <button className="flat home" onClick={() => go('/files')}>
+          <Brand name={s.instance.name} />
+        </button>
+        <button className="end search" aria-label="Search" onClick={() => set('Search')}>
+          <Search /> Search <kbd>⌘K</kbd>
+        </button>
+        <button className="flat" aria-label="Recent activity" onClick={() => set('Recent activity')}>
+          <Bell />
+        </button>
+        <button className="avatar" aria-label="Account" onClick={() => set('Account')}>
+          {s.me.handle.slice(0, 2).toUpperCase()}
+        </button>
+      </header>
+      <nav className="workspace-nav" aria-label="Workspace">
+        <button className="flat" onClick={tree} aria-label="Folders">
+          <Menu />
+        </button>
+        {views.map((v, i) => {
+          const Icon = pageIcons[i]
+          return (
+            <button
+              key={v}
+              aria-current={routes[i] === view ? 'page' : undefined}
+              className={routes[i] === view ? 'active' : ''}
+              onClick={() => go('/' + routes[i])}
+            >
+              <Icon />
+              {v}
+            </button>
+          )
+        })}
+      </nav>
+      {children}
+      {modal && (
+        <Dialog
+          title={modal}
+          close={() => {
+            set('')
+            query('')
+          }}
+        >
+          {modal === 'Account' ? (
+            <section className="menu">
+              <p>{s.me.email}</p>
+              <button onClick={() => open('/settings/security')}>
+                <Shield />
+                Security & devices
+              </button>
+              {window.desktop && (
+                <button onClick={() => open('/settings/sync')}>
+                  <Monitor />
+                  Sync settings
+                </button>
+              )}
+              {s.me.admin && (
+                <button onClick={() => open('/admin/instance')}>
+                  <Settings />
+                  Administration
+                </button>
+              )}
+              <button className="danger" onClick={logout}>
+                <LogOut />
+                Sign out
+              </button>
+            </section>
+          ) : (
+            <section
+              className="menu"
+              onKeyDown={(e) => {
+                if (modal !== 'Search' || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
+                const options = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('input,button'))
+                const index = options.indexOf(e.target as HTMLElement)
+                e.preventDefault()
+                options[
+                  (index + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+                ].focus()
+              }}
+            >
+              {modal === 'Search' && (
+                <input
+                  autoFocus
+                  aria-label="Find files or pages"
+                  value={q}
+                  placeholder="Find files or jump to a page"
+                  onChange={(e) => query(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && results[0]) open(results[0].url)
+                  }}
+                />
+              )}
+              {!entries.length && (
+                <p role="status">
+                  {modal === 'Search' ? 'No matching files or pages' : 'No recent activity'}
+                </p>
+              )}
+              {entries.map(({ name, url, Icon }, i) => (
+                <button key={url} onClick={() => open(url)}>
+                  <Icon />
+                  <span>{name}</span>
+                  {modal === 'Search' && i === 0 ? (
+                    <CornerDownLeft className="end" />
+                  ) : (
+                    <ChevronRight className="end" />
+                  )}
+                </button>
+              ))}
+            </section>
+          )}
+        </Dialog>
+      )}
+    </>
+  )
+}

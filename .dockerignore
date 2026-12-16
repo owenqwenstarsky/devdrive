@@ -1,0 +1,9 @@
+**/node_modules
+**/.next
+**/.turbo
+**/dist
+**/release
+.git
+.env*
+backups
+*.tar

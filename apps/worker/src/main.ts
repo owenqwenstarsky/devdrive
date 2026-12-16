@@ -1,0 +1,108 @@
+import { indexRevision } from './indexing'
+import { randomUUID } from 'node:crypto'
+import { unlink } from 'node:fs/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { db, write, type Tx } from '../../../packages/database/src/client'
+import { file } from '../../../packages/storage/src/local'
+import { rpc, complete } from '../../../packages/domain/src/git'
+const day = 86400000
+async function enqueue(tx: Tx, type: string, key: string) {
+  await tx.job.upsert({ where: { type_key: { type, key } }, create: { type, key }, update: {} })
+}
+async function cleanup() {
+  await write(async (tx) => {
+    const instance = await tx.instance.findFirst()
+    if (!instance) return
+    const expired = await tx.upload.findMany({
+      where: { updated: { lt: new Date(Date.now() - day) } },
+      take: 100,
+    })
+    for (const u of expired) {
+      await enqueue(tx, 'unlink', u.id + '.part')
+      if (!u.result) await enqueue(tx, 'unlink', u.id)
+      await tx.upload.delete({ where: { id: u.id } })
+    }
+    await tx.shareLink.deleteMany({ where: { expires: { lt: new Date() } } })
+    await tx.invitation.deleteMany({ where: { expires: { lt: new Date() } } })
+    const roots = await tx.item.findMany({
+      where: { trashed: { lt: new Date(Date.now() - instance.retention * day) } },
+      take: 50,
+    })
+    for (const x of roots) {
+      // Propagate the original deadline; purge leaves before folders.
+      if (x.kind === 'repo') continue
+      if (x.kind === 'folder' && (await tx.item.count({ where: { parent: x.id } }))) {
+        await tx.item.updateMany({
+          where: { parent: x.id, trashed: null },
+          data: { trashed: x.trashed },
+        })
+        continue
+      }
+      if (await tx.upload.count({ where: { item: x.id, result: null } })) continue
+      const item = x.id
+      for (const r of await tx.revision.findMany({ where: { item } }))
+        if (r.key) await enqueue(tx, 'unlink', r.key)
+      await tx.comment.deleteMany({ where: { item } })
+      await tx.favorite.deleteMany({ where: { item } })
+      await tx.draft.deleteMany({ where: { item } })
+      await tx.item.delete({ where: { id: item } })
+      await tx.change.create({ data: { action: 'purge', actor: 'worker', item } })
+    }
+  })
+}
+async function tick() {
+  const job = await write(async (tx) => {
+    const candidate = await tx.job.findFirst({
+      where: { failed: false, due: { lte: new Date() } },
+      orderBy: { due: 'asc' },
+    })
+    if (!candidate) return
+    return tx.job.update({
+      where: { id: candidate.id },
+      data: { lease: randomUUID(), attempts: { increment: 1 }, due: new Date(Date.now() + 90000) },
+    })
+  })
+  if (!job) return false
+  const where = { id: job.id, lease: job.lease }
+  try {
+    if (job.type === 'index') await indexRevision(job.key)
+    else if (job.type === 'unlink') {
+      if (!(await db.revision.count({ where: { key: job.key } })))
+        await unlink(file(job.key)).catch((e) => {
+          if (e.code !== 'ENOENT') throw e
+        })
+    } else if (job.type === 'merge') {
+      const attempt = await db.mergeAttempt.findUniqueOrThrow({ where: { id: job.key } })
+      const q = await db.queueEntry.findUniqueOrThrow({ where: { id: attempt.entry } })
+      const result = await rpc(q.item, 'recover', { operation: attempt.id })
+      await complete(q.id, attempt.id, result.commit || 'failed')
+    }
+    await db.job.deleteMany({ where })
+  } catch {
+    await db.job.updateMany({
+      where,
+      data: {
+        failed: job.attempts >= 6,
+        lease: null,
+        due: new Date(Date.now() + 1000 * 2 ** job.attempts),
+      },
+    })
+  }
+  return true
+}
+let stop = false,
+  last = 0
+process.on('SIGTERM', () => (stop = true))
+while (!stop) {
+  try {
+    if (Date.now() - last > 60000) {
+      await cleanup()
+      last = Date.now()
+    }
+    if (!(await tick())) await sleep(2000)
+  } catch {
+    console.error('Worker cycle failed')
+    await sleep(5000)
+  }
+}
+await db.$disconnect()

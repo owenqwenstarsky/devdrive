@@ -1,0 +1,8 @@
+{
+  "tasks": {
+    "build": {
+      "outputs": [".next/**", "!.next/cache/**"],
+      "passThroughEnv": ["DATABASE_URL", "BETTER_AUTH_SECRET", "PUBLIC_URL"]
+    }
+  }
+}

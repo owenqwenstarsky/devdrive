@@ -1,0 +1,5 @@
+{
+  "name": "@drive/auth",
+  "private": true,
+  "type": "module"
+}

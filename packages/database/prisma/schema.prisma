@@ -1,0 +1,371 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String   @id
+  name          String
+  email         String   @unique
+  emailVerified Boolean
+  image         String?
+  createdAt     DateTime
+  updatedAt     DateTime
+  admin         Boolean  @default(false)
+  handle        String   @unique
+  quota         BigInt?
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime
+  updatedAt DateTime
+  ipAddress String?
+  userAgent String?
+  userId    String
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime
+  updatedAt             DateTime
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime
+  updatedAt  DateTime
+
+  @@index([identifier])
+}
+
+model OauthClient {
+  id                               String    @id
+  clientId                         String    @unique
+  clientSecret                     String?
+  clientDiscoveryId                String?
+  disabled                         Boolean?
+  skipConsent                      Boolean?
+  enableEndSession                 Boolean?
+  subjectType                      String?
+  scopes                           String[]  @default([])
+  clientCredentialsScopes          String[]  @default([])
+  userId                           String?
+  createdAt                        DateTime?
+  updatedAt                        DateTime?
+  name                             String?
+  uri                              String?
+  icon                             String?
+  contacts                         String[]  @default([])
+  tos                              String?
+  policy                           String?
+  softwareId                       String?
+  softwareVersion                  String?
+  softwareStatement                String?
+  redirectUris                     String[]  @default([])
+  postLogoutRedirectUris           String[]  @default([])
+  backchannelLogoutUri             String?
+  backchannelLogoutSessionRequired Boolean?
+  tokenEndpointAuthMethod          String?
+  applicationType                  String?
+  jwks                             String?
+  jwksUri                          String?
+  grantTypes                       String[]  @default([])
+  responseTypes                    String[]  @default([])
+  requirePKCE                      Boolean?
+  dpopBoundAccessTokens            Boolean?
+  referenceId                      String?
+  metadata                         Json?
+
+  @@index([userId])
+}
+
+model OauthResource {
+  id                            String    @id
+  identifier                    String    @unique
+  name                          String
+  accessTokenTtl                Int?
+  refreshTokenTtl               Int?
+  signingAlgorithm              String?
+  signingKeyId                  String?
+  allowedScopes                 String[]  @default([])
+  customClaims                  Json?
+  dpopBoundAccessTokensRequired Boolean?
+  disabled                      Boolean?
+  createdAt                     DateTime?
+  updatedAt                     DateTime?
+  policyVersion                 Int?
+  metadata                      Json?
+}
+
+model OauthClientResource {
+  id         String    @id
+  clientId   String
+  resourceId String
+  metadata   Json?
+  createdAt  DateTime?
+}
+
+model OauthRefreshToken {
+  id                      String    @id
+  token                   String    @unique
+  clientId                String
+  sessionId               String?
+  userId                  String
+  referenceId             String?
+  authorizationCodeId     String?
+  resources               String[]  @default([])
+  requestedUserInfoClaims String[]  @default([])
+  expiresAt               DateTime
+  createdAt               DateTime
+  revoked                 DateTime?
+  rotatedAt               DateTime?
+  rotationReplayResponse  String?
+  rotationReplayExpiresAt DateTime?
+  authTime                DateTime?
+  confirmation            Json?
+  scopes                  String[]  @default([])
+
+  @@index([userId])
+}
+
+model OauthAccessToken {
+  id                      String    @id
+  token                   String    @unique
+  clientId                String
+  sessionId               String?
+  userId                  String?
+  referenceId             String?
+  authorizationCodeId     String?
+  resources               String[]  @default([])
+  requestedUserInfoClaims String[]  @default([])
+  refreshId               String?
+  expiresAt               DateTime
+  createdAt               DateTime
+  revoked                 DateTime?
+  confirmation            Json?
+  scopes                  String[]  @default([])
+
+  @@index([userId])
+}
+
+model OauthConsent {
+  id                      String   @id
+  clientId                String
+  userId                  String?
+  referenceId             String?
+  resources               String[] @default([])
+  requestedUserInfoClaims String[] @default([])
+  scopes                  String[] @default([])
+  createdAt               DateTime
+  updatedAt               DateTime
+
+  @@index([userId])
+}
+
+model OauthClientAssertion {
+  id        String   @id
+  expiresAt DateTime
+}
+
+model Instance {
+  id        Int    @id @default(1)
+  name      String @default("DevDrive")
+  quota     BigInt @default(53687091200)
+  retention Int    @default(30)
+  banner    String @default("")
+}
+
+model Invitation {
+  id      String   @id
+  email   String
+  expires DateTime
+}
+
+model Item {
+  id        String     @id @default(uuid())
+  owner     String
+  parent    String?
+  name      String
+  kind      String
+  tags      String[]   @default([])
+  size      BigInt     @default(0)
+  head      Int        @default(0)
+  trashed   DateTime?
+  updated   DateTime   @updatedAt
+  revisions Revision[]
+  grants    Grant[]
+
+  @@index([owner, parent])
+}
+
+model Grant {
+  item   String
+  user   String
+  edit   Boolean
+  target Item    @relation(fields: [item], references: [id], onDelete: Cascade)
+
+  @@id([item, user])
+}
+
+model Favorite {
+  user String
+  item String
+
+  @@id([user, item])
+}
+
+model Revision {
+  item    String
+  number  Int
+  size    BigInt
+  key     String?
+  digest  String?
+  body    String?
+  author  String
+  created DateTime @default(now())
+  target  Item     @relation(fields: [item], references: [id], onDelete: Cascade)
+
+  @@id([item, number])
+}
+
+model Draft {
+  item    String
+  user    String
+  base    Int
+  body    String
+  updated DateTime @updatedAt
+
+  @@id([item, user])
+}
+
+model Upload {
+  id      String   @id @default(uuid())
+  user    String
+  owner   String
+  item    String?
+  parent  String?
+  name    String
+  base    Int
+  size    BigInt
+  offset  BigInt   @default(0)
+  updated DateTime @updatedAt
+  result  String?
+}
+
+model Repository {
+  item      String  @id
+  remote    String  @unique
+  protected Boolean @default(false)
+}
+
+model Credential {
+  id      String   @id
+  user    String
+  label   String
+  kind    String
+  write   Boolean
+  created DateTime @default(now())
+}
+
+model Release {
+  id      String   @id @default(uuid())
+  item    String
+  tag     String
+  notes   String
+  created DateTime @default(now())
+
+  @@unique([item, tag])
+}
+
+model QueueEntry {
+  id          Int     @id @default(autoincrement())
+  item        String
+  number      Int
+  author      String
+  source      String
+  target      String
+  title       String
+  description String
+  priority    Int
+  merged      String?
+
+  @@unique([item, number])
+}
+
+model MergeAttempt {
+  id       String   @id @default(uuid())
+  entry    Int
+  source   String
+  target   String
+  strategy String
+  result   String?
+  created  DateTime @default(now())
+}
+
+model Comment {
+  id      String   @id @default(uuid())
+  item    String
+  anchor  String
+  author  String
+  text    String
+  created DateTime @default(now())
+}
+
+model Change {
+  id      BigInt   @id @default(autoincrement())
+  actor   String
+  action  String
+  item    String?
+  created DateTime @default(now())
+}
+
+model Job {
+  id       String   @id @default(uuid())
+  type     String
+  key      String
+  attempts Int      @default(0)
+  due      DateTime @default(now())
+  lease    String?
+  failed   Boolean  @default(false)
+
+  @@unique([type, key])
+}
+
+model ShareLink {
+  id      String   @id
+  item    String
+  version Int
+  expires DateTime
+
+  @@index([item])
+}
+
+model Preview {
+  item    String @id
+  head    Int
+  content String
+}

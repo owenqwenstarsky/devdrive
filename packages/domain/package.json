@@ -1,0 +1,5 @@
+{
+  "name": "@drive/domain",
+  "private": true,
+  "type": "module"
+}
