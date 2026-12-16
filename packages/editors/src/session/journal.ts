@@ -124,7 +124,11 @@ function wrap<T>(req: IDBRequest<T>): Promise<T> {
 export class IndexedDBJournal implements JournalStore {
   private constructor(private readonly db: IDBDatabase) {}
 
-  static open(factory: IDBFactory | undefined = globalThis.indexedDB, name = 'devdrive-editor-journal') {
+  static open(
+    factory: IDBFactory | undefined = globalThis.indexedDB,
+    name = 'devdrive-editor-journal',
+    timeout = 5000,
+  ) {
     return new Promise<IndexedDBJournal>((resolve, reject) => {
       if (!factory) return reject(new JournalError('denied', 'IndexedDB is unavailable'))
       let req: IDBOpenDBRequest
@@ -133,15 +137,31 @@ export class IndexedDBJournal implements JournalStore {
       } catch (e) {
         return reject(mapIdbError(e))
       }
+      // Some browsers never answer an open request (seen in Safari). Give up so the editor still
+      // loads, using the memory journal; a late success is closed rather than leaked.
+      let settled = false
+      const timer = setTimeout(() => {
+        settled = true
+        reject(new JournalError('unavailable', 'Local storage did not respond'))
+      }, timeout)
+      const settle = (fn: () => void) => {
+        clearTimeout(timer)
+        if (settled) return
+        settled = true
+        fn()
+      }
       req.onupgradeneeded = () => {
         const store = req.result.createObjectStore(STORE, { keyPath: 'id' })
         store.createIndex('item', 'itemScope')
         store.createIndex('account', 'accountScope')
       }
-      req.onsuccess = () => resolve(new IndexedDBJournal(req.result))
-      req.onerror = () => reject(mapIdbError(req.error))
+      req.onsuccess = () => {
+        if (settled) return req.result.close()
+        settle(() => resolve(new IndexedDBJournal(req.result)))
+      }
+      req.onerror = () => settle(() => reject(mapIdbError(req.error)))
       req.onblocked = () =>
-        reject(new JournalError('unavailable', 'Local storage is busy in another tab'))
+        settle(() => reject(new JournalError('unavailable', 'Local storage is busy in another tab')))
     })
   }
 

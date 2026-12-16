@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
 import { fixtures } from '../fixtures'
 import {
+  IndexedDBJournal,
   Journal,
   MemoryJournal,
   TabPresence,
@@ -95,6 +96,32 @@ describe('journal', () => {
     expect(entries).toHaveLength(1)
     expect(broken).toEqual([{ body: 42, garbage: true }])
     expect(store.records.size).toBe(2)
+  })
+})
+
+describe('IndexedDB that never answers', () => {
+  test('opening gives up, falls back to memory, and closes a late connection', async () => {
+    vi.useFakeTimers()
+    try {
+      const req = {} as {
+        onsuccess?: () => void
+        result: { close: () => void }
+      }
+      req.result = { close: vi.fn() }
+      const factory = { open: () => req } as unknown as IDBFactory
+      const opening = IndexedDBJournal.open(factory, 'hang', 100)
+      const failed = expect(opening).rejects.toMatchObject({ reason: 'unavailable' })
+      vi.advanceTimersByTime(100)
+      await failed
+      req.onsuccess?.()
+      expect(req.result.close).toHaveBeenCalled()
+      const pending = Journal.open(factory)
+      vi.advanceTimersByTime(5000)
+      const journal = await pending
+      expect(journal.status).toBe('memory')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
