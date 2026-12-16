@@ -1,10 +1,27 @@
-import { documentContent } from '../../editors/src/schema'
 import { z } from 'zod'
 import type { User } from '@prisma/client'
-import { write, db } from '../../database/src/client'
-import { event, need, path, quota, visible } from './access'
-import { check, Fault, fresh, name, page } from './policy'
+import { write, db, type Tx } from '../../database/src/client'
+import { capable, event, members, need, path, quota, visible } from './access'
+import { check, Fault, name, page, permits, type Capabilities } from './policy'
 import { hash, secret } from '../../auth/src/server'
+import { isEditorKind, type EditorKind } from '../../editors/src/model/flags'
+import type { CommentInfo, DraftInfo, RevisionInfo } from '../../contracts/src/client'
+import { conflict, forbidden, quotaExceeded, staleHead, unavailable } from './errors'
+import { checkBody, editorFlags, formatInfo, headFormat, upgradeForRestore } from './formats'
+import {
+  acceptDraft,
+  clearAfterSave,
+  copiedRevision,
+  decideSave,
+  isTombstone,
+  liveDrafts,
+  LEGACY_SESSION,
+  TOMBSTONE,
+} from './drafts'
+import { authorizeChange } from './guards'
+import { reviewCommand, reviewOps, toCommentInfo } from './review'
+import { liveCommand, liveOps, roomSignals } from './live'
+const int32 = z.int().min(0).max(2147483647)
 const spec = z.object({
   op: z.string(),
   id: z.string().default(''),
@@ -15,6 +32,27 @@ const spec = z.object({
   base: z.int().default(0),
   edit: z.boolean().default(false),
   anchor: z.string().max(256).default(''),
+  /** Separate comment grant for share (edit implies it). */
+  comment: z.boolean().optional(),
+  /** Editor session (one per tab). Old clients omit it and share the legacy session. */
+  session: z
+    .string()
+    .regex(/^[A-Za-z0-9_.:-]{1,80}$/)
+    .default(LEGACY_SESSION),
+  /** Monotonic edit sequence within the session; omitted by old clients. */
+  sequence: int32.optional(),
+  /** Format version the client writes; omitted by old (v1-only) clients. */
+  writer: z.int().min(1).max(1000).optional(),
+  /** Device or browser label for recovery; kept from earlier writes when omitted. */
+  device: z
+    .string()
+    .optional()
+    .transform((s) => s?.slice(0, 120)),
+  /** Idempotency key for save, so a retried request never creates a second version. */
+  request: z.string().min(1).max(200).optional(),
+  label: z.string().max(120).optional(),
+  /** Expected current head for restoreVersion. */
+  head: int32.optional(),
 })
 export async function list(me: User, p: URLSearchParams) {
   return db.$transaction(
@@ -54,6 +92,22 @@ export async function list(me: User, p: URLSearchParams) {
   )
 }
 export async function command(me: User, body: unknown) {
+  // Review and live operations own their validation; route them before the generic schema and checks.
+  const raw = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<
+    string,
+    unknown
+  >
+  const named = typeof raw.op === 'string' ? raw.op : ''
+  if (reviewOps.has(named)) return write((tx) => reviewCommand(tx, me, named, raw))
+  if (liveOps.has(named)) return write((tx) => liveCommand(tx, me, named, raw))
+  const result = await mutate(me, body)
+  // Permission-affecting changes: live rooms recheck subscribers now, after the transaction commits.
+  // Grants and moves on folders affect every descendant, so recheck all open rooms (few per host).
+  if (['share', 'unshare', 'move', 'trash'].includes(named)) roomSignals().revoke()
+  return result
+}
+
+async function mutate(me: User, body: unknown) {
   const b = spec.parse(body),
     { op, id, value, anchor } = b,
     user = me.id,
@@ -166,46 +220,23 @@ export async function command(me: User, body: unknown) {
       await event(tx, user, op, item.id)
       return item
     }
-    const x = await need(
-      tx,
-      user,
-      id,
-      ['detail', 'star'].includes(op)
-        ? 1
-        : ['save', 'draft', 'comment', 'tag', 'rename', 'restoreVersion'].includes(op)
-          ? 2
-          : 3,
-      op === 'restore',
-    )
+    const { item: x, caps, path: rows } = await capable(tx, user, id, op === 'restore')
+    if (!permits(op, caps))
+      throw forbidden(
+        caps.edit || op === 'comment' ? undefined : 'You can view this file but not edit it',
+      )
     const where = { id },
       item = id
-    if (op === 'detail') {
-      const revisions = await tx.revision.findMany({
-        where: { item },
-        orderBy: { number: 'desc' },
-        select: { author: true, number: true, created: true, digest: true, size: true },
-      })
-      const content = await tx.revision.findFirst({
-        where: { item, number: b.base || x.head },
-        select: { body: true },
-      })
+    if (op === 'detail') return detail(tx, me, x, caps, rows, b.base)
+    if (op === 'asset')
       return {
-        revisions,
+        id: x.id,
+        name: x.name,
+        kind: x.kind,
         head: x.head,
-        body: content?.body,
-        draft: await tx.draft.findUnique({ where: { item_user: { item, user } } }),
-        comments: await tx.comment.findMany({ where: { item }, orderBy: { created: 'asc' } }),
-        grants:
-          x.owner === user
-            ? await Promise.all(
-                x.grants.map(async (g) => ({
-                  ...g,
-                  email: (await tx.user.findUnique({ where: { id: g.user } }))?.email,
-                })),
-              )
-            : [],
+        size: Number(x.size),
+        updated: x.updated.toISOString(),
       }
-    }
     await event(tx, user, op, item)
     switch (op) {
       case 'link': {
@@ -261,12 +292,14 @@ export async function command(me: User, body: unknown) {
       case 'unshare': {
         const recipient = await tx.user.findUnique({ where: { email: value.toLowerCase() } })
         check(recipient && recipient.id !== user, 'Choose another registered account', 400)
-        const pair = { item, user: recipient.id }
+        const pair = { item, user: recipient.id },
+          // Edit implies comment; a separate comment grant adds commenting to view access.
+          rights = { edit: b.edit, comment: b.edit || !!b.comment }
         return op === 'share'
           ? tx.grant.upsert({
               where: { item_user: pair },
-              create: { ...pair, edit: b.edit },
-              update: { edit: b.edit },
+              create: { ...pair, ...rights },
+              update: rights,
             })
           : tx.grant.deleteMany({ where: pair })
       }
@@ -274,38 +307,137 @@ export async function command(me: User, body: unknown) {
         return tx.comment.create({
           data: {
             author: me.handle,
+            authorId: user,
             item,
             anchor,
+            base: x.head || null,
             text: z.string().trim().min(1).max(5000).parse(value),
           },
         })
-      case 'draft':
+      case 'draft': {
+        const kind = editable(x)
+        check(b.base >= 0 && b.base <= x.head, 'Unknown base version', 400, 'invalid')
+        const key = { item_user_session: { item, user, session: b.session } }
+        const stored = await tx.draft.findUnique({ where: key })
+        const d = acceptDraft(stored, { sequence: b.sequence, body: value, base: b.base })
+        if (d.action === 'duplicate' && stored)
+          return { session: b.session, sequence: d.sequence, updated: stored.updated.toISOString() }
+        const checked = checkBody(value, kind, {
+          writer: b.writer,
+          head: headFormat(await headRevision(tx, item, x.head)),
+          flags: editorFlags(),
+        })
+        await authorize(tx, x, caps, user, b.base, value)
+        const data = { base: b.base, body: value, sequence: d.sequence, format: checked.version }
+        const row = await tx.draft.upsert({
+          where: key,
+          create: { item, user, session: b.session, ...data, device: b.device ?? '' },
+          update: { ...data, ...(b.device !== undefined && { device: b.device }) },
+        })
+        return { session: b.session, sequence: row.sequence, updated: row.updated.toISOString() }
+      }
+      case 'discardDraft': {
+        const key = { item_user_session: { item, user, session: b.session } }
+        const stored = await tx.draft.findUnique({ where: key, select: { body: true } })
+        // Keep the row (and its sequence) so a delayed write from the discarded session stays stale.
+        if (stored && !isTombstone(stored))
+          await tx.draft.update({ where: key, data: { body: TOMBSTONE } })
+        return { session: b.session, discarded: !!stored && !isTombstone(stored) }
+      }
       case 'save': {
-        check(['doc', 'sheet', 'slides'].includes(x.kind))
-        const size = Buffer.byteLength(value)
-        check(size <= 4000000, 'Document too large', 413)
-        const content = documentContent(value, x.kind)
-        check(content.version === 1 && content.kind === x.kind, 'Invalid document', 400)
-        if (op === 'draft')
-          return tx.draft.upsert({
-            where: { item_user: { item, user } },
-            create: { item, user, base: b.base, body: value },
-            update: { base: b.base, body: value },
+        const kind = editable(x)
+        const existing = b.request
+          ? await tx.revision.findUnique({
+              where: { item_request: { item, request: b.request } },
+              select: { number: true, body: true },
+            })
+          : null
+        // A retried save is answered from the revision it created, before any check that its own
+        // success (a moved head, used quota) would now fail.
+        const checked = existing
+          ? null
+          : checkBody(value, kind, {
+              writer: b.writer,
+              head: headFormat(await headRevision(tx, item, x.head)),
+              flags: editorFlags(),
+            })
+        const decision = decideSave({ head: x.head, base: b.base, body: value, existing })
+        if (decision.action === 'create' && checked) {
+          await authorize(tx, x, caps, user, x.head, value)
+          if (!(await quota(tx, x.owner, BigInt(checked.bytes))).allowed) throw quotaExceeded()
+          await tx.revision.create({
+            data: {
+              item,
+              number: decision.revision,
+              author: user,
+              size: checked.bytes,
+              body: value,
+              format: checked.version,
+              request: b.request ?? null,
+              label: b.label?.trim() || null,
+            },
           })
-        fresh(b.base, x.head)
-        check((await quota(tx, x.owner, BigInt(size))).allowed, 'Quota exceeded', 409)
-        await tx.revision.create({ data: { item, number: x.head + 1, author: user, size, body: value } })
-        await tx.job.create({ data: { type: 'index', key: item + ':' + (x.head + 1) } })
-        await tx.draft.deleteMany({ where: { item, user, body: value } })
-        return tx.item.update({ where, data: { head: x.head + 1, size } })
+          await tx.job.create({ data: { type: 'index', key: item + ':' + decision.revision } })
+          await tx.item.update({ where, data: { head: decision.revision, size: checked.bytes } })
+        }
+        await clearSavedDraft(tx, item, user, b, decision.revision, checked?.version)
+        const saved = await tx.item.findUniqueOrThrow({ where })
+        return {
+          ...saved,
+          revision: decision.revision,
+          session: b.session,
+          sequence: b.sequence ?? null,
+        }
+      }
+      case 'label': {
+        const label = z.string().trim().max(120).parse(value)
+        const rev = await tx.revision.findUnique({
+          where: { item_number: { item, number: b.base } },
+          select: { number: true },
+        })
+        if (!rev) throw unavailable('Version unavailable')
+        await tx.revision.update({
+          where: { item_number: { item, number: b.base } },
+          data: { label: label || null },
+        })
+        return { number: b.base, label: label || null }
       }
       case 'restoreVersion':
       case 'copy': {
+        if (op === 'restoreVersion') {
+          // Native files must name the head they expect so restore never races an unseen save.
+          // Plain files keep accepting the older request shape; the old head stays a revision anyway.
+          check(
+            b.head !== undefined || !isEditorKind(x.kind),
+            'Reload version history and try again',
+            400,
+            'invalid',
+          )
+          if (x.live) throw conflict('Live file: restore from the live version history')
+          if (b.head !== undefined && b.head !== x.head) throw staleHead(x.head, b.head)
+        }
         const rev = await tx.revision.findUnique({
           where: { item_number: { item, number: b.base || x.head } },
         })
-        check(rev, 'No revision', 400)
-        check((await quota(tx, x.owner, rev.size)).allowed, 'Quota exceeded', 409)
+        if (!rev) throw unavailable('Version unavailable')
+        const fields = copiedRevision(rev)
+        if (op === 'restoreVersion' && isEditorKind(x.kind)) {
+          // Restoring an older-format snapshot must not move the head back to that format.
+          const upgraded = upgradeForRestore(
+            rev,
+            x.kind,
+            item,
+            headFormat(await headRevision(tx, item, x.head)),
+          )
+          if (upgraded)
+            Object.assign(fields, {
+              body: upgraded.body,
+              format: upgraded.format,
+              size: BigInt(upgraded.bytes),
+              digest: null,
+            })
+        }
+        if (!(await quota(tx, x.owner, fields.size)).allowed) throw quotaExceeded()
         const target =
           op === 'copy'
             ? await tx.item.create({
@@ -313,14 +445,166 @@ export async function command(me: User, body: unknown) {
               })
             : x
         const number = target.head + 1
-        await tx.revision.create({
-          data: { ...rev, created: new Date(), author: user, item: target.id, number },
-        })
+        // The current head stays a revision and drafts are untouched, so no work is lost.
+        await tx.revision.create({ data: { ...fields, author: user, item: target.id, number } })
         await tx.job.create({ data: { type: 'index', key: target.id + ':' + number } })
-        return tx.item.update({ where: { id: target.id }, data: { head: number, size: rev.size } })
+        const updated = await tx.item.update({
+          where: { id: target.id },
+          data: { head: number, size: fields.size },
+        })
+        return { ...updated, revision: number }
       }
       default:
         throw new Fault('Unknown operation')
     }
   })
+}
+
+type Path = Awaited<ReturnType<typeof capable>>['path']
+
+/** Native editor kind of an item; draft and save are refused for live files, which save continuously. */
+function editable(x: Path[number]): EditorKind {
+  check(isEditorKind(x.kind), 'Not an editable file', 400, 'invalid')
+  if (x.live) throw conflict('Live file: changes save automatically; use Save version (checkpoint)')
+  return x.kind
+}
+
+const headRevision = (tx: Tx, item: string, head: number) =>
+  head
+    ? tx.revision.findUnique({
+        where: { item_number: { item, number: head } },
+        select: { format: true },
+      })
+    : null
+
+/** Content checks for partial writers; loads the base body only when one applies. */
+async function authorize(
+  tx: Tx,
+  x: Path[number],
+  caps: Capabilities,
+  user: string,
+  base: number,
+  body: string,
+) {
+  if (caps.edit && (x.kind !== 'sheet' || caps.owner)) return
+  const rev = base
+    ? await tx.revision.findUnique({
+        where: { item_number: { item: x.id, number: base } },
+        select: { body: true },
+      })
+    : null
+  authorizeChange({
+    kind: x.kind,
+    item: x.id,
+    user,
+    caps,
+    baseBody: rev?.body,
+    baseNumber: base,
+    nextBody: body,
+  })
+}
+
+/** Clear only what the save acknowledged; edits typed while it was in flight stay. */
+async function clearSavedDraft(
+  tx: Tx,
+  item: string,
+  user: string,
+  b: { session: string; sequence?: number; value: string; device?: string },
+  revision: number,
+  format = 1,
+) {
+  const key = { item_user_session: { item, user, session: b.session } }
+  const stored = await tx.draft.findUnique({ where: key, select: { sequence: true } })
+  const c = clearAfterSave(stored, b.sequence)
+  if (c.action === 'legacy')
+    await tx.draft.deleteMany({ where: { item, user, session: b.session, body: b.value } })
+  if (c.action === 'tombstone') {
+    const data = { base: revision, body: TOMBSTONE, sequence: c.sequence, format }
+    await tx.draft.upsert({
+      where: key,
+      create: { item, user, session: b.session, ...data, device: b.device ?? '' },
+      update: data,
+    })
+  }
+}
+
+const iso = (d: Date | null | undefined) => d?.toISOString() ?? null
+
+/** Item detail: content, private drafts, history, review threads, format negotiation and access. */
+async function detail(tx: Tx, me: User, x: Path[number], caps: Capabilities, rows: Path, base: number) {
+  const item = x.id,
+    user = me.id
+  const revisions = await tx.revision.findMany({
+    where: { item },
+    orderBy: { number: 'desc' },
+    select: {
+      author: true,
+      number: true,
+      created: true,
+      digest: true,
+      size: true,
+      label: true,
+      format: true,
+    },
+  })
+  const authors = new Map(
+    (
+      await tx.user.findMany({
+        where: { id: { in: [...new Set(revisions.map((r) => r.author))] } },
+        select: { id: true, handle: true },
+      })
+    ).map((u) => [u.id, u.handle]),
+  )
+  const content = await tx.revision.findFirst({
+    where: { item, number: base || x.head },
+    select: { body: true },
+  })
+  const drafts: DraftInfo[] = liveDrafts(await tx.draft.findMany({ where: { item, user } })).map(
+    (d) => ({
+      session: d.session,
+      base: d.base,
+      body: d.body,
+      sequence: d.sequence,
+      format: d.format,
+      device: d.device,
+      created: d.created.toISOString(),
+      updated: d.updated.toISOString(),
+    }),
+  )
+  const comments: CommentInfo[] = (
+    await tx.comment.findMany({ where: { item }, orderBy: { created: 'asc' } })
+  ).map(toCommentInfo)
+  const headRev = revisions.find((r) => r.number === x.head)
+  return {
+    revisions: revisions.map((r): RevisionInfo => ({
+      number: r.number,
+      created: r.created.toISOString(),
+      size: Number(r.size),
+      digest: r.digest,
+      author: authors.get(r.author) ?? r.author,
+      label: r.label,
+      format: r.format,
+    })),
+    head: x.head,
+    body: content?.body ?? undefined,
+    drafts,
+    // Older callers read a single draft: the most recent one.
+    draft: drafts[0],
+    comments,
+    grants:
+      x.owner === user
+        ? await Promise.all(
+            x.grants.map(async (g) => ({
+              ...g,
+              email: (await tx.user.findUnique({ where: { id: g.user } }))?.email,
+            })),
+          )
+        : [],
+    format: isEditorKind(x.kind)
+      ? formatInfo(editorFlags()[x.kind], headFormat(headRev ? { format: headRev.format } : null))
+      : undefined,
+    caps,
+    live: x.live,
+    members: await members(tx, rows, caps.share),
+  }
 }

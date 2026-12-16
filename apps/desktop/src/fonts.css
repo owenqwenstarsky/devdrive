@@ -1,12 +1,19 @@
+/* Same faces as the web app (geist/font): variable fonts covering every weight the UI uses. */
 @font-face {
   font-family: Geist;
-  src: url('../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2');
+  src: url('../../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
 }
 @font-face {
-  font-family: Mono;
-  src: url('../../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2');
+  font-family: 'Geist Mono';
+  src: url('../../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
 }
 :root {
-  --font-geist-sans: Geist;
-  --font-geist-mono: Mono;
+  --font-geist-sans: Geist, system-ui, sans-serif;
+  --font-geist-mono: 'Geist Mono', ui-monospace, monospace;
 }

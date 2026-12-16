@@ -11,7 +11,9 @@ import {
 } from '../../contracts/src/client'
 import { Brand, Shell, Dialog } from '../../ui/src/Shell'
 import { Avatar, CopyField, Empty } from '../../ui/src/Parts'
+import { instanceOrigin } from '../../ui/src/platform'
 import { Drive } from './drive/Drive'
+import { driveViews, isEditorItem } from './drive/model'
 import { Viewer } from './preview/Viewer'
 import { Repository } from './git/Repository'
 import { Editors } from '../../editors/src/Editors'
@@ -23,6 +25,18 @@ export type Props = {
   run: (fn: () => Promise<unknown>) => Promise<void>
   parts: string[]
   share: (x: Item) => void
+  /** The Drive location (folder or view) the current item was opened from, for Back. */
+  back?: string
+}
+/** Sharing roles. Comment access is separate from edit and never implied by view. */
+export type Role = 'view' | 'comment' | 'edit'
+export type Grant = { email: string; edit: boolean; comment?: boolean }
+export const roleOf = (g: Pick<Grant, 'edit' | 'comment'>): Role =>
+  g.edit ? 'edit' : g.comment ? 'comment' : 'view'
+export const roleLabels: Record<Role, string> = {
+  view: 'Can view',
+  comment: 'Can comment',
+  edit: 'Can edit',
 }
 export type Open = Props & { x: Item }
 function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }) {
@@ -168,11 +182,14 @@ export default function App() {
     [tree, toggle] = useState(false),
     [error, fail] = useState(''),
     [shared, share] = useState<Item>(),
-    [members, membersSet] = useState<{ email: string; edit: boolean }[]>([])
+    [members, membersSet] = useState<Grant[]>([])
   const [publicURL, setPublic] = useState('')
   const seq = useRef(0)
+  const lastDrive = useRef<string | undefined>(undefined)
   const parts = url.split('/').filter(Boolean),
     [view = 'files', id] = parts
+  // Remember the Drive location so an editor's Back returns to the same folder or view.
+  if (driveViews.includes(view) && url) lastDrive.current = url
   function go(to: string) {
     history.pushState({}, '', to)
     path(to)
@@ -220,7 +237,7 @@ export default function App() {
   }, [])
   async function grants(x: Item) {
     setPublic('')
-    membersSet((await action<{ grants: typeof members }>('detail', { id: x.id })).grants)
+    membersSet((await action<{ grants: Grant[] }>('detail', { id: x.id })).grants)
     share(x)
   }
   if (mode) return <Login mode={mode} refresh={refresh} />
@@ -249,8 +266,14 @@ export default function App() {
     )
   const props: Props = { s, go, refresh, run, parts, share: (x) => run(() => grants(x)) }
   const x = s.items.find((t) => t.id === id && !t.trashed)
+  const editing = !!x && isEditorItem(x)
+  async function grant(item: Item, email: string, role: Role) {
+    await action('share', { id: item.id, value: email, edit: role === 'edit', comment: role !== 'view' })
+    await grants(item)
+  }
   return (
     <Shell
+      focused={editing}
       view={view}
       go={go}
       s={s}
@@ -289,7 +312,7 @@ export default function App() {
         ) : x.kind === 'file' ? (
           <Viewer {...props} x={x} key={x.id + x.head} />
         ) : (
-          <Editors {...props} x={x} key={x.id} />
+          <Editors {...props} back={lastDrive.current} x={x} key={x.id} />
         )
       ) : (
         <Drive {...props} tree={tree} key={url} />
@@ -305,9 +328,10 @@ export default function App() {
             onSubmit={(e) => {
               e.preventDefault()
               const f = new FormData(e.currentTarget)
+              const form = e.currentTarget
               void run(async () => {
-                await action('share', { id: shared.id, value: f.get('email'), edit: f.has('edit') })
-                await grants(shared)
+                await grant(shared, String(f.get('email')), (f.get('role') as Role) || 'view')
+                form.reset()
               })
             }}
           >
@@ -316,13 +340,23 @@ export default function App() {
               <input type="email" name="email" required placeholder="name@example.com" />
             </label>
             <div className="row wrap">
-              <label className="check">
-                <input type="checkbox" name="edit" /> Allow editing
+              <label className="role">
+                Access
+                <select name="role" defaultValue="view" aria-label="Access for new person">
+                  {(['view', 'comment', 'edit'] as Role[]).map((r) => (
+                    <option key={r} value={r}>
+                      {roleLabels[r]}
+                    </option>
+                  ))}
+                </select>
               </label>
               <button className="primary end">
                 <UserPlus /> Grant access
               </button>
             </div>
+            <small>
+              Commenters can view, comment and suggest changes. Editors can also change content.
+            </small>
           </form>
           <section className="dialog-section">
             <h3>People with access</h3>
@@ -332,8 +366,20 @@ export default function App() {
                   <Avatar name={m.email} />
                   <div className="main">
                     <span>{m.email}</span>
-                    <small>{m.edit ? 'Can edit' : 'Can view'}</small>
+                    <small>{roleLabels[roleOf(m)]}</small>
                   </div>
+                  <select
+                    className="small"
+                    aria-label={'Access for ' + m.email}
+                    value={roleOf(m)}
+                    onChange={(e) => void run(() => grant(shared, m.email, e.target.value as Role))}
+                  >
+                    {(['view', 'comment', 'edit'] as Role[]).map((r) => (
+                      <option key={r} value={r}>
+                        {roleLabels[r]}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     className="small"
                     onClick={() =>
@@ -361,11 +407,7 @@ export default function App() {
                   onClick={() =>
                     run(async () => {
                       const { code } = await action<{ code: string }>('link', { id: shared.id })
-                      setPublic(
-                        ((await window.desktop?.instance()) || location.origin) +
-                          '/api/v1/public/' +
-                          code,
-                      )
+                      setPublic((await instanceOrigin()) + '/api/v1/public/' + code)
                     })
                   }
                 >

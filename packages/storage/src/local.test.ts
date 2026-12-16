@@ -92,6 +92,7 @@ beforeEach(() => {
   memory.uploads.clear()
   memory.items.clear()
   memory.versions = []
+  memory.limit = 10n
 })
 const req = (body?: string) => new Request('https://test.invalid/', { method: 'POST', body })
 test('resumable upload, duplicate completion, range read and revoked access', async () => {
@@ -122,4 +123,25 @@ test('digest mismatch does not publish content', async () => {
   request.headers.set('x-sha256', 'incorrect')
   await expect(transfer('u', id, 'POST', 0, request)).rejects.toThrow()
   expect(memory.versions).toHaveLength(0)
+})
+test('files download sandboxed, except PDFs shown inline in the preview', async () => {
+  memory.limit = 1000n
+  const upload = async (name: string) => {
+    const { id } = await begin('u', { name, size: 3 })
+    await transfer('u', id, 'PATCH', 0, req('abc'))
+    await transfer('u', id, 'POST', 0, req())
+    return memory.versions.at(-1).item as string
+  }
+  const csp = async (item: string, query = '') =>
+    (await download('u', item, new Request('https://test.invalid/' + query))).headers
+  const pdf = await upload('a.pdf')
+  const inline = await csp(pdf)
+  expect(inline.get('content-security-policy')).toBeNull()
+  expect(inline.get('x-content-type-options')).toBe('nosniff')
+  expect(inline.get('content-disposition')).toMatch(/^inline/)
+  expect((await csp(pdf, '?save')).get('content-security-policy')).toBe("sandbox; default-src 'none'")
+  for (const name of ['b.png', 'c.html', 'd.txt'])
+    expect((await csp(await upload(name))).get('content-security-policy')).toBe(
+      "sandbox; default-src 'none'",
+    )
 })

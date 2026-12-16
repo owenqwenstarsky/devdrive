@@ -40,7 +40,7 @@ export async function restore() {
   }
 }
 export async function authorized(path: string, options: RequestInit = {}) {
-  if (!origin || !path.startsWith('/api/v1/')) throw Error('Connection required')
+  if (!origin || !/^\/api\/(v1|collab)\//.test(path)) throw Error('Connection required')
   const session = generation
   if (!access || expires < Date.now() + 60000) {
     pending ??= (async () => {

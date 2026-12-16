@@ -1,10 +1,16 @@
 import { actor, enroll, sameOrigin, hash } from '../../../../../../packages/auth/src/server'
 import { db } from '../../../../../../packages/database/src/client'
 import { Fault, check } from '../../../../../../packages/domain/src/policy'
+import { toResponse } from '../../../../../../packages/domain/src/errors'
 import { command, list } from '../../../../../../packages/domain/src/items'
 import { gitAction } from '../../../../../../packages/domain/src/git'
 import { begin, download, limited, transfer } from '../../../../../../packages/storage/src/local'
-import { ZodError } from 'zod'
+
+// Uses node:fs, Prisma and per-request auth: never cache or prerender.
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
+// JSON request cap; the domain separately caps native bodies at 4,000,000 UTF-8 bytes.
+const REQUEST_LIMIT = 5000000
 const json = (v: unknown, status = 200) =>
   new Response(
     JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? Number(x) : x)),
@@ -14,7 +20,14 @@ async function handle(r: Request) {
   try {
     const url = new URL(r.url),
       [route, id] = url.pathname.slice('/api/v1/'.length).split('/')
-    const body = async () => JSON.parse((await limited(r, 5000000)).toString())
+    const body = async () => {
+      const raw = await limited(r, REQUEST_LIMIT).catch((e) => {
+        throw e instanceof Fault && e.status === 413
+          ? new Fault('Request too large', 413, 'too_large', { limit: REQUEST_LIMIT })
+          : e
+      })
+      return JSON.parse(raw.toString())
+    }
     if (r.method !== 'GET') sameOrigin(r)
     if (route === 'setup')
       return json(
@@ -45,12 +58,8 @@ async function handle(r: Request) {
     if (['items', 'shares'].includes(route)) return json(await command(user, await body()))
     throw new Fault('Unknown route', 404)
   } catch (e) {
-    if (e instanceof Fault) return json({ error: e.message }, e.status)
-    if (e instanceof SyntaxError || e instanceof ZodError)
-      return json({ error: 'Check the supplied fields' }, 400)
-    if ((e as { code?: string }).code === 'P2002')
-      return json({ error: 'Already exists or operation in progress' }, 409)
-    return json({ error: 'Operation unavailable' }, 500)
+    const { status, body } = toResponse(e)
+    return json(body, status)
   }
 }
 export { handle as GET, handle as POST, handle as PATCH, handle as DELETE }
