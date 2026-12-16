@@ -1,9 +1,30 @@
-import { ArrowLeft, Download, Share2 } from 'lucide-react'
+import {
+  ArrowLeft,
+  Download,
+  Share2,
+  Upload,
+  File,
+  FileText,
+  Folder,
+  GitBranch,
+  Presentation,
+  Sheet,
+  RotateCcw,
+} from 'lucide-react'
 import { Code } from '../../../ui/src/Code'
+import { day, when } from '../../../ui/src/Parts'
 import { useEffect, useState } from 'react'
 import type { Open } from '../App'
 import { action, bytes, media, detail, upload, type Detail } from '../../../contracts/src/client'
 import { link } from '../drive/model'
+const icons = {
+  folder: Folder,
+  file: File,
+  doc: FileText,
+  sheet: Sheet,
+  slides: Presentation,
+  repo: GitBranch,
+}
 export function Viewer({ x, s, go, refresh, run, share }: Open) {
   const [d, set] = useState<Detail>(),
     [text, show] = useState('')
@@ -27,23 +48,35 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
       }
     })
   }, [url])
+  const siblings = s.items.filter((t) => t.parent === x.parent && !t.trashed)
   return (
     <main className="viewer">
-      <div className="row wrap">
-        <button aria-label="Back to folder" onClick={() => go('/files/' + (x.parent || ''))}>
+      <div className="viewer-head">
+        <button
+          className="icon"
+          aria-label="Back to folder"
+          title="Back to folder"
+          onClick={() => go('/files/' + (x.parent || ''))}
+        >
           <ArrowLeft />
         </button>
-        <h2>{x.name}</h2>
-        <a className="end" href={url + '&save'}>
-          <Download /> Download
-        </a>
-        {x.level === 3 && (
-          <button onClick={() => share(x)}>
-            <Share2 /> Share
-          </button>
-        )}
+        <div className="title-block">
+          <h1 title={x.name}>{x.name}</h1>
+          <small>
+            {ext.toUpperCase()} · {bytes(x.size)} · Updated {day(x.updated)}
+          </small>
+        </div>
+        <div className="actions">
+          <a className="button" href={url + '&save'}>
+            <Download /> Download
+          </a>
+          {x.level === 3 && (
+            <button onClick={() => share(x)}>
+              <Share2 /> Share
+            </button>
+          )}
+        </div>
       </div>
-      <hr />
       <div className="split">
         <div className="preview">
           {type === 'image' ? (
@@ -60,32 +93,61 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
         </div>
         <aside>
           <h2>Details</h2>
-          <p>{bytes(x.size)}</p>
-          <small>{x.tags.join(' · ')}</small>
-          <hr />
-          <h3>Version history</h3>
-          {d?.revisions.map((v) => (
-            <div className="revision" key={v.number}>
-              <a href={media({ ...x, head: v.number }, '&save')}>
-                v{v.number} · {new Date(v.created).toLocaleString()}
-              </a>
-              {x.level >= 2 && v.number !== x.head && (
-                <button
-                  onClick={() =>
-                    run(async () => {
-                      await action('restoreVersion', { id: x.id, base: v.number })
-                      await refresh()
-                    })
-                  }
-                >
-                  Restore
-                </button>
-              )}
+          <dl className="kv">
+            <dt>Size</dt>
+            <dd>{bytes(x.size)}</dd>
+            <dt>Modified</dt>
+            <dd>{when(x.updated)}</dd>
+            <dt>Version</dt>
+            <dd>v{x.head}</dd>
+          </dl>
+          {x.tags.length > 0 && (
+            <div className="chips" aria-label="Tags">
+              {x.tags.map((t) => (
+                <span className="chip" key={t}>
+                  {t}
+                </span>
+              ))}
             </div>
-          ))}
+          )}
+          <h3>Version history</h3>
+          <div className="revisions">
+            {d?.revisions.map((v) => (
+              <div className="revision" key={v.number}>
+                <div className="main">
+                  <strong>
+                    v{v.number}
+                    {v.number === x.head && <span className="badge accent">Current</span>}
+                  </strong>
+                  <small>{when(v.created)}</small>
+                </div>
+                <a
+                  className="icon-link"
+                  href={media({ ...x, head: v.number }, '&save')}
+                  aria-label={'Download version ' + v.number}
+                  title="Download this version"
+                >
+                  <Download />
+                </a>
+                {x.level >= 2 && v.number !== x.head && (
+                  <button
+                    className="small"
+                    onClick={() =>
+                      run(async () => {
+                        await action('restoreVersion', { id: x.id, base: v.number })
+                        await refresh()
+                      })
+                    }
+                  >
+                    <RotateCcw /> Restore
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
           {x.level >= 2 && (
-            <label>
-              Upload revision
+            <label className="file-button">
+              <Upload /> Upload new version
               <input
                 type="file"
                 onChange={(e) => {
@@ -101,16 +163,28 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
           )}
         </aside>
       </div>
-      <hr />
-      <div className="row scroll">
-        {s.items
-          .filter((t) => t.parent === x.parent && !t.trashed)
-          .map((t) => (
-            <button key={t.id} className={x.id === t.id ? 'chosen' : ''} onClick={() => go(link(t))}>
-              {t.name}
-            </button>
-          ))}
-      </div>
+      {siblings.length > 1 && (
+        <div className="siblings">
+          <h3>In this folder</h3>
+          <div className="row scroll">
+            {siblings.map((t) => {
+              const Icon = icons[t.kind as keyof typeof icons] || File
+              return (
+                <button
+                  key={t.id}
+                  data-kind={t.kind}
+                  aria-current={x.id === t.id ? 'page' : undefined}
+                  className={x.id === t.id ? 'chosen' : ''}
+                  onClick={() => go(link(t))}
+                >
+                  <Icon />
+                  {t.name}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
     </main>
   )
 }

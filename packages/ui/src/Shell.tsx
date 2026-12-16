@@ -21,7 +21,16 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { State } from '../../contracts/src/client'
 import { views, routes, link } from '../../features/src/drive/model'
+import { Avatar } from './Parts'
 const pageIcons = [Folder, GitBranch, Clock3, Star, Users, Trash2]
+const kindNames: Record<string, string> = {
+  folder: 'Folder',
+  file: 'File',
+  doc: 'Document',
+  sheet: 'Spreadsheet',
+  slides: 'Presentation',
+  repo: 'Repository',
+}
 export function Brand({ name = 'DevDrive' }: { name?: string }) {
   return (
     <strong className="brand">
@@ -34,19 +43,23 @@ export function Dialog({
   title,
   close,
   children,
+  wide,
 }: {
   title: string
   close: () => void
   children: ReactNode
+  wide?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
-    dialog.querySelector<HTMLInputElement>('input:not([type=hidden])')?.focus()
+    dialog
+      .querySelector<HTMLInputElement>('input:not([type=hidden], [type=radio], [type=checkbox])')
+      ?.focus()
   }, [])
   return (
-    <dialog ref={ref} onCancel={close} aria-label={title}>
+    <dialog ref={ref} onCancel={close} aria-label={title} className={wide ? 'wide' : undefined}>
       <div className="row dialog-heading">
         <h2>{title}</h2>
         <button className="flat end" aria-label="Close" onClick={close}>
@@ -90,14 +103,15 @@ export function Shell({
     modal !== 'Search'
       ? []
       : [
-          ...views.map((name, i) => ({ name, url: '/' + routes[i], Icon: pageIcons[i] })),
-          { name: 'Security', url: '/settings/security', Icon: Shield },
+          ...views.map((name, i) => ({ name, url: '/' + routes[i], Icon: pageIcons[i], hint: 'Page' })),
+          { name: 'Security', url: '/settings/security', Icon: Shield, hint: 'Settings' },
           ...s.items
             .filter((x) => !x.trashed)
             .map((x) => ({
               name: x.name,
               url: link(x),
               Icon: x.kind === 'folder' ? Folder : x.kind === 'repo' ? GitBranch : File,
+              hint: kindNames[x.kind] || 'File',
             })),
         ]
           .filter((x) => x.name.toLowerCase().includes(q.toLowerCase()))
@@ -110,7 +124,12 @@ export function Shell({
         : s.items
             .filter((x) => !x.trashed)
             .slice(0, 10)
-            .map((x) => ({ name: x.name, url: link(x), Icon: Clock3 }))
+            .map((x) => ({
+              name: x.name,
+              url: link(x),
+              Icon: Clock3,
+              hint: new Date(x.updated).toLocaleDateString(undefined, { dateStyle: 'medium' }),
+            }))
   function open(url: string) {
     set('')
     query('')
@@ -118,17 +137,35 @@ export function Shell({
   }
   return (
     <>
-      <header style={s.instance.banner ? { backgroundImage: 'url(' + s.instance.banner + ')' } : {}}>
+      <header
+        className="app-header"
+        style={s.instance.banner ? { backgroundImage: 'url(' + s.instance.banner + ')' } : {}}
+      >
         <button className="flat home" onClick={() => go('/files')}>
           <Brand name={s.instance.name} />
         </button>
-        <button className="end search" aria-label="Search" onClick={() => set('Search')}>
+        <button
+          className="end search"
+          aria-label="Search"
+          title="Search (⌘K)"
+          onClick={() => set('Search')}
+        >
           <Search /> Search <kbd>⌘K</kbd>
         </button>
-        <button className="flat" aria-label="Recent activity" onClick={() => set('Recent activity')}>
+        <button
+          className="flat"
+          aria-label="Recent activity"
+          title="Recent activity"
+          onClick={() => set('Recent activity')}
+        >
           <Bell />
         </button>
-        <button className="avatar" aria-label="Account" onClick={() => set('Account')}>
+        <button
+          className="avatar"
+          aria-label="Account"
+          title={s.me.email}
+          onClick={() => set('Account')}
+        >
           {s.me.handle.slice(0, 2).toUpperCase()}
         </button>
       </header>
@@ -162,7 +199,13 @@ export function Shell({
         >
           {modal === 'Account' ? (
             <section className="menu">
-              <p>{s.me.email}</p>
+              <div className="profile">
+                <Avatar name={s.me.handle} />
+                <div>
+                  <strong>{s.me.handle}</strong>
+                  <small>{s.me.email}</small>
+                </div>
+              </div>
               <button onClick={() => open('/settings/security')}>
                 <Shield />
                 Security & devices
@@ -179,6 +222,7 @@ export function Shell({
                   Administration
                 </button>
               )}
+              <div className="menu-divider" />
               <button className="danger" onClick={logout}>
                 <LogOut />
                 Sign out
@@ -214,10 +258,11 @@ export function Shell({
                   {modal === 'Search' ? 'No matching files or pages' : 'No recent activity'}
                 </p>
               )}
-              {entries.map(({ name, url, Icon }, i) => (
+              {entries.map(({ name, url, Icon, hint }, i) => (
                 <button key={url} onClick={() => open(url)}>
                   <Icon />
                   <span>{name}</span>
+                  <small>{hint}</small>
                   {modal === 'Search' && i === 0 ? (
                     <CornerDownLeft className="end" />
                   ) : (

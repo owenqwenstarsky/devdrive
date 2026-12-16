@@ -9,6 +9,29 @@ import {
   Code2,
   Table2,
   Play,
+  Heading1,
+  Heading2,
+  Download,
+  Upload,
+  Quote,
+  ChartLine,
+  Plus,
+  Type,
+  Square,
+  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
+  X,
+  Trash2,
+  BringToFront,
+  Share2,
+  Copy,
+  FileText,
+  Sheet as SheetIcon,
+  Presentation,
+  ListTree,
+  MessageSquare,
+  MousePointerClick,
 } from 'lucide-react'
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
@@ -20,6 +43,7 @@ import type { Open } from '../../features/src/App'
 import { action, detail, media, type Detail } from '../../contracts/src/client'
 import { reorder } from './schema'
 import { calculator, address } from './formulas'
+import { Avatar, Loading } from '../../ui/src/Parts'
 type Sheet = { name: string; cells: Record<string, string>; bold: string[]; chart: boolean }
 type Shape = {
   text: string
@@ -56,15 +80,29 @@ function Doc({ data, change, props, d, reload }: Tool & { d: Detail; reload: () 
   const tool = () => editor.chain().focus()
   return (
     <>
-      <div className="row scroll tools formatting">
+      <div className="row scroll tools formatting" role="toolbar" aria-label="Formatting">
         <button aria-label="Undo" title="Undo" onClick={() => tool().undo().run()}>
           <Undo2 />
         </button>
         <button aria-label="Redo" title="Redo" onClick={() => tool().redo().run()}>
           <Redo2 />
         </button>
-        <button onClick={() => tool().toggleHeading({ level: 1 }).run()}>H1</button>
-        <button onClick={() => tool().toggleHeading({ level: 2 }).run()}>H2</button>
+        <span className="sep" />
+        <button
+          aria-label="Heading 1"
+          title="Heading 1"
+          onClick={() => tool().toggleHeading({ level: 1 }).run()}
+        >
+          <Heading1 />
+        </button>
+        <button
+          aria-label="Heading 2"
+          title="Heading 2"
+          onClick={() => tool().toggleHeading({ level: 2 }).run()}
+        >
+          <Heading2 />
+        </button>
+        <span className="sep" />
         <button aria-label="Bold" title="Bold" onClick={() => tool().toggleBold().run()}>
           <Bold />
         </button>
@@ -74,6 +112,7 @@ function Doc({ data, change, props, d, reload }: Tool & { d: Detail; reload: () 
         <button aria-label="Underline" title="Underline" onClick={() => tool().toggleUnderline().run()}>
           <Underline />
         </button>
+        <span className="sep" />
         <button
           aria-label="Bullet list"
           title="Bullet list"
@@ -95,9 +134,16 @@ function Doc({ data, change, props, d, reload }: Tool & { d: Detail; reload: () 
         >
           <Table2 />
         </button>
-        <button onClick={() => download(editor.getMarkdown(), props.x.name + '.md')}>Export MD</button>
-        <label>
-          Import MD
+        <span className="sep" />
+        <button
+          className="text-button"
+          title="Download as Markdown"
+          onClick={() => download(editor.getMarkdown(), props.x.name + '.md')}
+        >
+          <Download /> Export
+        </button>
+        <label className="flat text-button" title="Insert a Markdown file">
+          <Upload /> Import
           <input
             type="file"
             accept=".md"
@@ -108,34 +154,54 @@ function Doc({ data, change, props, d, reload }: Tool & { d: Detail; reload: () 
           />
         </label>
         <button
+          className="text-button"
+          title="Comment on the selected text"
           onClick={() => {
             const { from, to } = editor.state.selection
             set(editor.state.doc.textBetween(from, to).slice(0, 240) || 'Document')
           }}
         >
-          Quote selection
+          <Quote /> Quote selection
         </button>
       </div>
-      <div className="split">
-        <aside>
-          <h3>Outline</h3>
+      <div className="split editor-body">
+        <aside className="outline">
+          <h3 className="row">
+            <ListTree size={16} /> Outline
+          </h3>
           {editor.getJSON().content?.map((n, i) =>
             n.type === 'heading' ? (
-              <button key={i} onClick={() => editor.view.dom.children[i]?.scrollIntoView()}>
-                {n.content?.map((v) => ('text' in v ? v.text : '')).join('')}
+              <button
+                key={i}
+                className={'level-' + (n.attrs?.level || 1)}
+                onClick={() => editor.view.dom.children[i]?.scrollIntoView()}
+              >
+                {n.content?.map((v) => ('text' in v ? v.text : '')).join('') || 'Untitled heading'}
               </button>
             ) : null,
           )}
+          {!editor.getJSON().content?.some((n) => n.type === 'heading') && (
+            <p className="hint">Add headings to build an outline.</p>
+          )}
         </aside>
         <EditorContent className="document" editor={editor} />
-        <aside>
-          <h3>Comments</h3>
-          {d.comments.map((c, i) => (
-            <p key={i}>
-              <small>{c.anchor}</small>
-              <b>{c.author}</b> {c.text}
-            </p>
-          ))}
+        <aside className="discussion">
+          <h3 className="row">
+            <MessageSquare size={16} /> Comments
+          </h3>
+          <div className="comments">
+            {d.comments.map((c, i) => (
+              <div className="comment" key={i}>
+                <Avatar name={c.author} />
+                <div>
+                  <strong>{c.author}</strong>
+                  {c.anchor !== 'Document' && <blockquote title={c.anchor}>{c.anchor}</blockquote>}
+                  <p>{c.text}</p>
+                </div>
+              </div>
+            ))}
+            {!d.comments.length && <p className="hint">No comments yet.</p>}
+          </div>
           <form
             onSubmit={(e) => {
               e.preventDefault()
@@ -147,9 +213,24 @@ function Doc({ data, change, props, d, reload }: Tool & { d: Detail; reload: () 
               })
             }}
           >
-            <small>{anchor}</small>
-            <textarea name="text" placeholder="Comment" required />
-            <button>Post</button>
+            <div className="anchor">
+              <Quote />
+              <span title={anchor}>
+                {anchor === 'Document' ? 'Commenting on the whole document' : anchor}
+              </span>
+              {anchor !== 'Document' && (
+                <button
+                  type="button"
+                  className="flat small end"
+                  aria-label="Clear quote"
+                  onClick={() => set('Document')}
+                >
+                  <X />
+                </button>
+              )}
+            </div>
+            <textarea name="text" placeholder="Add a comment" aria-label="Comment" required />
+            <button className="primary small">Post comment</button>
           </form>
         </aside>
       </div>
@@ -179,23 +260,42 @@ function Sheets({ data, change, props }: Tool) {
   }
   return (
     <>
-      <div className="row scroll tools">
-        <code>{cell}</code>ƒx
+      <div className="row scroll tools formula">
+        <span className="cell-name" aria-label="Selected cell">
+          {cell}
+        </span>
+        <span className="fx" aria-hidden>
+          ƒx
+        </span>
         <input
           className="grow"
           aria-label="Cell value"
+          placeholder="Enter a value or formula, e.g. =SUM(B2:B5)"
           value={cells[cell] || ''}
           onChange={(e) => write(cell, e.target.value)}
         />
         <button
+          className="toggle"
+          aria-pressed={bold.includes(cell)}
+          aria-label="Bold"
+          title="Bold"
           onClick={() =>
             update({ bold: bold.includes(cell) ? bold.filter((t) => t !== cell) : [...bold, cell] })
           }
         >
-          Bold
+          <Bold />
         </button>
-        <button onClick={() => update({ chart: !page.chart })}>Chart column</button>
         <button
+          className="toggle"
+          aria-pressed={page.chart}
+          title="Chart the selected column"
+          onClick={() => update({ chart: !page.chart })}
+        >
+          <ChartLine /> Chart column
+        </button>
+        <span className="sep" />
+        <button
+          title="Download this sheet as CSV"
           onClick={() =>
             download(
               Papa.unparse(
@@ -206,10 +306,10 @@ function Sheets({ data, change, props }: Tool) {
             )
           }
         >
-          Export CSV
+          <Download /> Export CSV
         </button>
-        <label>
-          Import CSV
+        <label title="Import a CSV file as a new sheet">
+          <Upload /> Import CSV
           <input
             type="file"
             accept=".csv"
@@ -233,18 +333,30 @@ function Sheets({ data, change, props }: Tool) {
         </label>
       </div>
       {page.chart && (
-        <svg className="chart" viewBox="0 0 600 110">
-          <polyline
-            fill="none"
-            stroke="coral"
-            strokeWidth="3"
-            points={nums
-              .map((n, i) =>
-                [(i * 590) / Math.max(1, nums.length - 1), 105 - (100 * (n - low)) / span].join(','),
-              )
-              .join(' ')}
-          />
-        </svg>
+        <figure className="chart-card">
+          <small>
+            Column {cell.charAt(0)} ·{' '}
+            {nums.length
+              ? nums.length + ' numeric ' + (nums.length === 1 ? 'value' : 'values')
+              : 'No numbers to chart in this column yet'}
+          </small>
+          <svg className="chart" viewBox="0 0 600 110" preserveAspectRatio="none" role="img">
+            <title>{'Line chart of column ' + cell.charAt(0)}</title>
+            <line x1="0" x2="600" y1="105" y2="105" stroke="#2a2b2e" />
+            <polyline
+              fill="none"
+              stroke="var(--accent)"
+              strokeWidth="2.5"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+              points={nums
+                .map((n, i) =>
+                  [(i * 590) / Math.max(1, nums.length - 1), 105 - (100 * (n - low)) / span].join(','),
+                )
+                .join(' ')}
+            />
+          </svg>
+        </figure>
       )}
       <div className="workbook">
         <table>
@@ -280,13 +392,25 @@ function Sheets({ data, change, props }: Tool) {
           </tbody>
         </table>
       </div>
-      <nav>
+      <nav className="sheet-tabs" aria-label="Sheets">
         {data.sheets.map((v, i) => (
-          <button key={i} className={i === tab ? 'active' : ''} onClick={() => set(i)}>
+          <button
+            key={i}
+            aria-current={i === tab ? 'page' : undefined}
+            className={i === tab ? 'active' : ''}
+            onClick={() => set(i)}
+          >
             {v.name}
           </button>
         ))}
-        <button onClick={() => append(sheet('Sheet ' + (data.sheets.length + 1)))}>+</button>
+        <button
+          className="add"
+          aria-label="Add sheet"
+          title="Add sheet"
+          onClick={() => append(sheet('Sheet ' + (data.sheets.length + 1)))}
+        >
+          <Plus />
+        </button>
       </nav>
     </>
   )
@@ -320,7 +444,7 @@ function Slides({ data, change, props }: Tool) {
     })
     choose(page.nodes.length)
   }
-  const canvas = (p: Slide) => (
+  const canvas = (p: Slide, thumb = false) => (
     <div
       className={'canvas ' + (p.fade ? 'fade' : '')}
       key={list.indexOf(p)}
@@ -341,7 +465,7 @@ function Slides({ data, change, props }: Tool) {
               color: n.color,
               background: n.box ? n.color : 'transparent',
               height: n.box ? '25%' : undefined,
-              outline: !present && p === page && node === n ? '1px dashed #ed7624' : '',
+              outline: !present && !thumb && p === page && node === n ? '1px dashed #ed7624' : '',
             }}
           >
             {item ? <img src={media(item)} alt="" /> : n.text}
@@ -364,12 +488,27 @@ function Slides({ data, change, props }: Tool) {
       >
         {canvas(page)}
         <div className="row">
-          <button disabled={!i} onClick={() => set(i - 1)}>
-            ←
+          <button
+            className="flat icon"
+            aria-label="Previous slide"
+            disabled={!i}
+            onClick={() => set(i - 1)}
+          >
+            <ChevronLeft />
           </button>
-          <button onClick={() => start(false)}>Exit</button>
-          <button disabled={i >= list.length - 1} onClick={() => set(i + 1)}>
-            →
+          <span>
+            {i + 1} / {list.length}
+          </span>
+          <button
+            className="flat icon"
+            aria-label="Next slide"
+            disabled={i >= list.length - 1}
+            onClick={() => set(i + 1)}
+          >
+            <ChevronRight />
+          </button>
+          <button className="flat" onClick={() => start(false)}>
+            <X /> Exit
           </button>
         </div>
       </div>
@@ -383,12 +522,21 @@ function Slides({ data, change, props }: Tool) {
             set(list.length)
           }}
         >
-          + Slide
+          <Plus /> New slide
         </button>
-        <button onClick={() => add()}>Text</button>
-        <button onClick={() => add(true)}>Shape</button>
-        <select value="" onChange={(e) => add(false, e.target.value)}>
-          <option value="">Image from Drive</option>
+        <span className="sep" />
+        <button className="flat" onClick={() => add()}>
+          <Type /> Text
+        </button>
+        <button className="flat" onClick={() => add(true)}>
+          <Square /> Shape
+        </button>
+        <select
+          aria-label="Insert image from Drive"
+          value=""
+          onChange={(e) => add(false, e.target.value)}
+        >
+          <option value="">Insert image from Drive…</option>
           {props.s.items
             .filter((x) => !x.trashed && x.kind === 'file' && /\.(png|jpe?g|webp)$/i.test(x.name))
             .map((x) => (
@@ -397,15 +545,17 @@ function Slides({ data, change, props }: Tool) {
               </option>
             ))}
         </select>
-        <button className="end" onClick={() => start(true)}>
+        <button className="primary end" onClick={() => start(true)}>
           <Play /> Present
         </button>
       </div>
-      <div className="split">
-        <aside>
+      <div className="split slides-body">
+        <aside aria-label="Slides">
           {list.map((p, j) => (
             <button
-              className={p === page ? 'chosen' : ''}
+              className={'thumb' + (p === page ? ' chosen' : '')}
+              aria-label={'Slide ' + (j + 1)}
+              aria-current={p === page ? 'true' : undefined}
               key={j}
               onClick={() => {
                 set(j)
@@ -413,10 +563,12 @@ function Slides({ data, change, props }: Tool) {
               }}
             >
               {j + 1}
-              {canvas(p)}
+              {canvas(p, true)}
             </button>
           ))}
           <button
+            className="secondary small"
+            style={{ marginTop: 6, alignSelf: 'flex-start' }}
             disabled={!i}
             onClick={() => {
               const slides = reorder(list, i, i - 1)
@@ -424,38 +576,51 @@ function Slides({ data, change, props }: Tool) {
               set(i - 1)
             }}
           >
-            Move up
+            <ArrowUp /> Move slide up
           </button>
         </aside>
         <main>
           {canvas(page)}
-          <textarea
-            aria-label="Speaker notes"
-            placeholder="Speaker notes"
-            value={page.notes}
-            onChange={(e) => update({ notes: e.target.value })}
-          />
+          <label>
+            Speaker notes
+            <textarea
+              placeholder="Add notes for this slide"
+              value={page.notes}
+              onChange={(e) => update({ notes: e.target.value })}
+            />
+          </label>
         </main>
-        <aside>
-          <h3>Slide</h3>
-          <label>
-            Background{' '}
-            <input type="color" value={page.bg} onChange={(e) => update({ bg: e.target.value })} />
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={page.fade}
-              onChange={(e) => update({ fade: e.target.checked })}
-            />{' '}
-            Fade
-          </label>
-          {node && (
+        <aside className="inspector" aria-label="Properties">
+          <section>
+            <h3>Slide {Math.min(i, list.length - 1) + 1}</h3>
+            <label className="color-row">
+              Background
+              <input type="color" value={page.bg} onChange={(e) => update({ bg: e.target.value })} />
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={page.fade}
+                onChange={(e) => update({ fade: e.target.checked })}
+              />
+              Fade in when presenting
+            </label>
+          </section>
+          {node ? (
             <section>
-              <textarea value={node.text} onChange={(e) => patch({ text: e.target.value })} />
+              <h3>{node.image ? 'Image' : node.box ? 'Shape' : 'Text'}</h3>
+              {!node.image && (
+                <label>
+                  Text
+                  <textarea value={node.text} onChange={(e) => patch({ text: e.target.value })} />
+                </label>
+              )}
               {(['x', 'y', 'width', 'size'] as const).map((k) => (
                 <label key={k}>
-                  {k}
+                  <span className="range-label">
+                    {{ x: 'Left', y: 'Top', width: 'Width', size: 'Font size' }[k]}
+                    <output>{node[k]}</output>
+                  </span>
                   <input
                     type="range"
                     max={k === 'size' ? 18 : 100}
@@ -464,22 +629,38 @@ function Slides({ data, change, props }: Tool) {
                   />
                 </label>
               ))}
-              <input
-                type="color"
-                value={node.color}
-                onChange={(e) => patch({ color: e.target.value })}
-              />
-              <button
-                onClick={() => {
-                  update({ nodes: [...page.nodes.filter((n) => n !== node), node] })
-                  choose(page.nodes.length - 1)
-                }}
-              >
-                Bring to front
-              </button>
-              <button onClick={() => update({ nodes: page.nodes.filter((n) => n !== node) })}>
-                Delete element
-              </button>
+              <label className="color-row">
+                {node.box ? 'Fill' : 'Text colour'}
+                <input
+                  type="color"
+                  value={node.color}
+                  onChange={(e) => patch({ color: e.target.value })}
+                />
+              </label>
+              <div className="actions">
+                <button
+                  className="small"
+                  onClick={() => {
+                    update({ nodes: [...page.nodes.filter((n) => n !== node), node] })
+                    choose(page.nodes.length - 1)
+                  }}
+                >
+                  <BringToFront /> Bring to front
+                </button>
+                <button
+                  className="small danger"
+                  onClick={() => update({ nodes: page.nodes.filter((n) => n !== node) })}
+                >
+                  <Trash2 /> Delete
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section>
+              <p className="hint row" style={{ padding: 0 }}>
+                <MousePointerClick size={16} /> Select an element on the slide to edit it, or add text, a
+                shape or an image.
+              </p>
             </section>
           )}
         </aside>
@@ -545,7 +726,12 @@ export function Editors(props: Open) {
     }, 700)
     return () => clearTimeout(timer)
   }, [data, base])
-  if (!data || !d) return <main>Opening editor…</main>
+  if (!data || !d)
+    return (
+      <main>
+        <Loading label="Opening editor…" />
+      </main>
+    )
   async function reload() {
     details(await detail(x.id))
   }
@@ -571,17 +757,31 @@ export function Editors(props: Open) {
     await reload()
     await refresh()
   }
+  const KindIcon = x.kind === 'doc' ? FileText : x.kind === 'sheet' ? SheetIcon : Presentation
+  const tone = /full|unsaved/i.test(status) ? 'bad' : /saved/i.test(status) ? 'ok' : status ? 'busy' : ''
   return (
-    <>
-      <div className="row tools wrap">
-        <button aria-label="Back to folder" onClick={() => go('/files/' + (x.parent || ''))}>
+    <div className="editor" data-kind={x.kind}>
+      <div className="editor-bar">
+        <button
+          className="icon"
+          aria-label="Back to folder"
+          title="Back to folder"
+          onClick={() => go('/files/' + (x.parent || ''))}
+        >
           <ArrowLeft />
         </button>
-        <strong>{x.name}</strong>
-        <small role="status">{status}</small>
+        <div className="doc-title">
+          <KindIcon />
+          <strong title={x.name}>{x.name}</strong>
+        </div>
+        <small className="status-pill" data-tone={tone} role="status">
+          {status || (x.level < 2 ? 'View only' : '')}
+        </small>
         <span className="end" />
         {x.kind !== 'doc' && (
           <button
+            className="flat"
+            title="Undo"
             disabled={!undo.current.length}
             onClick={() => {
               set(undo.current.pop())
@@ -589,11 +789,12 @@ export function Editors(props: Open) {
               dirty.current = true
             }}
           >
-            Undo
+            <Undo2 /> Undo
           </button>
         )}
         <select
           aria-label="Versions"
+          title="Open an earlier version"
           value=""
           onChange={(e) => {
             const n = +e.target.value
@@ -606,7 +807,7 @@ export function Editors(props: Open) {
             })
           }}
         >
-          <option value="">History</option>
+          <option value="">Version history</option>
           {d.revisions.map((v) => (
             <option key={v.number} value={v.number}>
               v{v.number} · {new Date(v.created).toLocaleString()}
@@ -615,13 +816,19 @@ export function Editors(props: Open) {
         </select>
         {x.level > 1 && (
           <>
-            <button onClick={() => run(() => save(true))}>Save a copy</button>
+            <button title="Save as a new file" onClick={() => run(() => save(true))}>
+              <Copy /> Save a copy
+            </button>
             <button className="primary" onClick={() => run(() => save())}>
               Save version
             </button>
           </>
         )}
-        {x.level === 3 && <button onClick={() => share(x)}>Share</button>}
+        {x.level === 3 && (
+          <button onClick={() => share(x)}>
+            <Share2 /> Share
+          </button>
+        )}
       </div>
       <div key={version}>
         {x.kind === 'doc' ? (
@@ -632,6 +839,6 @@ export function Editors(props: Open) {
           <Slides {...tool} />
         )}
       </div>
-    </>
+    </div>
   )
 }
