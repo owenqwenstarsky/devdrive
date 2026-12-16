@@ -226,3 +226,31 @@ test('flags clamp unknown writers', () => {
   expect(f.slides.collab).toBe(false)
   expect(columnName(0) + columnName(25) + columnName(26) + columnName(701)).toBe('AZAAZZ')
 })
+
+describe('ops batching', () => {
+  test('a large batch never mutates the input and copies each container once', () => {
+    const cells: Record<string, { v: string }> = {}
+    for (let i = 0; i < 50_000; i++) cells['k' + i] = { v: String(i) }
+    const root = { tabs: [{ id: 't', cells }] }
+    const frozen = JSON.stringify(root)
+    const ops = Array.from({ length: 5_000 }, (_, i) => set(['tabs', 't', 'cells', 'n' + i], { v: 'x' }))
+    const started = performance.now()
+    const r = applyOps(root, ops)
+    expect(performance.now() - started).toBeLessThan(2_000)
+    expect(JSON.stringify(root)).toBe(frozen)
+    expect(Object.keys(r.root.tabs[0].cells)).toHaveLength(55_000)
+    expect(applyOps(r.root, r.inverse).root).toEqual(root)
+  })
+  test('inverse values captured mid-batch are not changed by later operations', () => {
+    const root = { a: { x: 1 }, list: [{ id: 'p', n: 1 }] }
+    const r = applyOps(root, [
+      set(['a', 'x'], 2),
+      set(['a'], { x: 9 }),
+      set(['a', 'x'], 10),
+      set(['list', 'p', 'n'], 5),
+      del(['list'], 'p'),
+    ])
+    expect(r.root).toEqual({ a: { x: 10 }, list: [] })
+    expect(applyOps(r.root, r.inverse).root).toEqual(root)
+  })
+})

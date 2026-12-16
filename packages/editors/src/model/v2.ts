@@ -452,6 +452,8 @@ export const slide = z.object({
     .object({
       type: z.enum(['none', 'fade', 'slide', 'push', 'zoom']),
       duration: z.number().min(0).max(5000),
+      /** Advance automatically after this many ms when presenting (saved rehearsal timings). */
+      advance: z.number().min(0).max(3_600_000).optional(),
     })
     .optional(),
   skip: flag,

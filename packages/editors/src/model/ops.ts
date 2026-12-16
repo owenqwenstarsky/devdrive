@@ -64,29 +64,46 @@ function isContainer(v: Json): v is Container {
   return !!v && typeof v === 'object'
 }
 
-/** Copy containers along `p`, apply `fn` to the copied parent of the last segment. */
-function update(root: Json, p: string[], fn: (parent: Container) => boolean): Json | undefined {
-  if (!p.length) return undefined
-  const stack: { node: Container; seg: string }[] = []
-  let node = root
-  for (let i = 0; i < p.length - 1; i++) {
-    if (!isContainer(node)) return undefined
-    const next = child(node, p[i])
-    if (next === undefined) return undefined
-    stack.push({ node, seg: p[i] })
-    node = next
-  }
-  if (!isContainer(node)) return undefined
-  let copy: Container = Array.isArray(node) ? node.slice() : { ...node }
-  if (!fn(copy)) return undefined
-  for (let i = stack.length - 1; i >= 0; i--) {
-    const { node: parent, seg } = stack[i]
-    const next: Container = Array.isArray(parent) ? parent.slice() : { ...parent }
-    if (Array.isArray(next)) next[indexOfId(next, seg)] = copy
-    else next[seg] = copy
-    copy = next
-  }
+/**
+ * Containers copied during one applyOps call. A container in this set is a private copy nobody else
+ * holds yet, so later operations in the same batch may change it in place: a 5,000-cell fill copies
+ * the cells record once, not 5,000 times. Inputs and inserted values are never in the set.
+ */
+type Owned = WeakSet<object>
+
+function own(node: Container, owned?: Owned): Container {
+  if (owned?.has(node)) return node
+  const copy: Container = Array.isArray(node) ? node.slice() : { ...node }
+  owned?.add(copy)
   return copy
+}
+
+/** Copy (or reuse owned copies of) every container from the root to `p`; `fn` changes the last one. */
+function updateAt(
+  root: Json,
+  p: string[],
+  fn: (target: Container) => boolean,
+  owned?: Owned,
+): Json | undefined {
+  if (!isContainer(root)) return undefined
+  // Validate the whole path before copying anything.
+  let probe: Json = root
+  for (const seg of p) {
+    probe = child(probe, seg)
+    if (!isContainer(probe)) return undefined
+  }
+  const top = own(root, owned)
+  let node = top
+  for (const seg of p) {
+    const next = child(node, seg) as Container
+    const copy = own(next, owned)
+    if (copy !== next) {
+      if (Array.isArray(node)) node[indexOfId(node, seg)] = copy
+      else node[seg] = copy
+    }
+    node = copy
+  }
+  return fn(node) ? top : undefined
 }
 
 function resolveInsert(list: Json[], after: string | null, before?: string | null) {
@@ -97,34 +114,43 @@ function resolveInsert(list: Json[], after: string | null, before?: string | nul
     const j = indexOfId(list, before)
     if (j >= 0) return j
   }
-  if (before === null) return list.length
   return list.length
 }
 
-/** Apply one operation. Returns undefined when it cannot apply (reported as skipped by applyOps). */
-export function applyOp<T>(root: T, op: Op): { root: T; inverse: Op } | { skipped: Skipped['reason'] } {
+type Result<T> = { root: T; inverse: Op } | { skipped: Skipped['reason'] }
+
+/** Apply one operation immutably. Skipped operations report why they could not apply. */
+export function applyOp<T>(root: T, op: Op): Result<T> {
+  return apply(root, op)
+}
+
+function apply<T>(root: T, op: Op, owned?: Owned): Result<T> {
   const p = op.p
   if (op.t === 'set') {
+    if (!p.length) return { skipped: 'invalid' }
     const key = p[p.length - 1]
+    const parentPath = p.slice(0, -1)
+    const parent = getPath(root, parentPath)
+    if (!isContainer(parent)) return { skipped: 'missing-path' }
     let old: Json
-    let reason: Skipped['reason'] = 'missing-path'
-    const next = update(root, p, (parent) => {
-      if (Array.isArray(parent)) {
-        const i = indexOfId(parent, key)
-        if (i < 0 || op.v === undefined || elementId(op.v) !== key) {
-          reason = i < 0 ? 'missing-element' : 'invalid'
-          return false
-        }
-        old = parent[i]
-        parent[i] = op.v
+    if (Array.isArray(parent)) {
+      const i = indexOfId(parent, key)
+      if (i < 0) return { skipped: 'missing-element' }
+      if (op.v === undefined || elementId(op.v) !== key) return { skipped: 'invalid' }
+      old = parent[i]
+    } else old = Object.prototype.hasOwnProperty.call(parent, key) ? parent[key] : undefined
+    const next = updateAt(
+      root,
+      parentPath,
+      (target) => {
+        if (Array.isArray(target)) target[indexOfId(target, key)] = op.v
+        else if (op.v === undefined) delete target[key]
+        else target[key] = op.v
         return true
-      }
-      old = parent[key]
-      if (op.v === undefined) delete parent[key]
-      else parent[key] = op.v
-      return true
-    })
-    if (next === undefined) return { skipped: reason }
+      },
+      owned,
+    )
+    if (next === undefined) return { skipped: 'missing-path' }
     return { root: next as T, inverse: { t: 'set', p, v: old } }
   }
   const list = getPath(root, p)
@@ -134,48 +160,46 @@ export function applyOp<T>(root: T, op: Op): { root: T; inverse: Op } | { skippe
     if (vid === undefined) return { skipped: 'invalid' }
     if (indexOfId(list, vid) >= 0) return { skipped: 'duplicate-id' }
     const at = resolveInsert(list, op.after, op.before)
-    const next = list.slice()
-    next.splice(at, 0, op.v)
-    return { root: replace(root, p, next) as T, inverse: { t: 'del', p, id: vid } }
+    const next = updateAt(root, p, (t) => ((t as Json[]).splice(at, 0, op.v), true), owned)
+    return { root: next as T, inverse: { t: 'del', p, id: vid } }
   }
   const i = indexOfId(list, op.id)
   if (i < 0) return { skipped: 'missing-element' }
   const prev = i > 0 ? (elementId(list[i - 1]) ?? null) : null
   const nextSibling = i < list.length - 1 ? (elementId(list[i + 1]) ?? null) : null
   if (op.t === 'del') {
-    const next = list.slice()
-    const [removed] = next.splice(i, 1)
+    const removed = list[i]
+    const next = updateAt(root, p, (t) => ((t as Json[]).splice(i, 1), true), owned)
     return {
-      root: replace(root, p, next) as T,
+      root: next as T,
       inverse: { t: 'ins', p, v: removed, after: prev, before: nextSibling },
     }
   }
-  const next = list.slice()
-  const [moved] = next.splice(i, 1)
-  next.splice(resolveInsert(next, op.after, op.before), 0, moved)
+  const next = updateAt(
+    root,
+    p,
+    (t) => {
+      const arr = t as Json[]
+      const [moved] = arr.splice(i, 1)
+      arr.splice(resolveInsert(arr, op.after, op.before), 0, moved)
+      return true
+    },
+    owned,
+  )
   return {
-    root: replace(root, p, next) as T,
+    root: next as T,
     inverse: { t: 'mov', p, id: op.id, after: prev, before: nextSibling },
   }
-}
-
-function replace(root: Json, p: string[], value: Json): Json {
-  if (!p.length) return value
-  return update(root, p, (parent) => {
-    const key = p[p.length - 1]
-    if (Array.isArray(parent)) parent[indexOfId(parent, key)] = value
-    else parent[key] = value
-    return true
-  })
 }
 
 /** Apply operations in order. The inverse list undoes exactly the applied operations, in reverse. */
 export function applyOps<T>(root: T, ops: readonly Op[]): Applied<T> {
   let current = root
+  const owned: Owned = new WeakSet()
   const inverse: Op[] = [],
     skipped: Skipped[] = []
   for (const op of ops) {
-    const r = applyOp(current, op)
+    const r = apply(current, op, owned)
     if ('skipped' in r) skipped.push({ op, reason: r.skipped })
     else {
       current = r.root
