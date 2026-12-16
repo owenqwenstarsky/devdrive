@@ -37,7 +37,12 @@ export function MasterRail({
   onDone: () => void
 }) {
   return (
-    <nav className="sl-filmstrip sl-master-rail" aria-label="Layouts" data-scope="panel">
+    <div
+      role="navigation"
+      className="sl-filmstrip sl-master-rail"
+      aria-label="Layouts"
+      data-scope="panel"
+    >
       <div className="sl-master-head">
         <strong>Layouts</strong>
         <button type="button" className="small primary" onClick={onDone}>
@@ -61,7 +66,7 @@ export function MasterRail({
           </li>
         ))}
       </ul>
-    </nav>
+    </div>
   )
 }
 

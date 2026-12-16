@@ -213,8 +213,10 @@ export function Filmstrip(props: FilmstripProps) {
     if (s) peersBySlide.set(s, [...(peersBySlide.get(s) ?? []), p])
   }
 
+  // A div with the navigation role rather than <nav>: the app's global `nav` styles (centered row
+  // flex, padding, borders) would collapse the list's width and hide every thumbnail.
   return (
-    <nav className="sl-filmstrip" aria-label="Slides" data-scope="panel">
+    <div role="navigation" className="sl-filmstrip" aria-label="Slides" data-scope="panel">
       <div
         ref={list}
         className="sl-film-list"
@@ -308,6 +310,6 @@ export function Filmstrip(props: FilmstripProps) {
           ? `Move ${drag.ids.length} slide${drag.ids.length === 1 ? '' : 's'} to position ${drag.to + 1}`
           : ''}
       </div>
-    </nav>
+    </div>
   )
 }

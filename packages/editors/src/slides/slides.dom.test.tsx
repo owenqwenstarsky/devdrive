@@ -507,6 +507,19 @@ describe('slides journey', () => {
     expect(print).toHaveBeenCalled()
   })
 
+  test('the filmstrip lists every slide and avoids the global <nav> styles', async () => {
+    const j = setup(blankSlides())
+    await j.run('insert.slide')
+    const strip = j.el.querySelector('.sl-filmstrip')!
+    // The app styles every <nav> as a centered row, which collapses the thumbnail list to zero
+    // width in a browser. Keep the landmark through the role instead of the element.
+    expect(strip.tagName).not.toBe('NAV')
+    expect(strip.getAttribute('role')).toBe('navigation')
+    expect(strip.getAttribute('aria-label')).toBe('Slides')
+    expect(j.el.querySelectorAll('.sl-film-item')).toHaveLength(2)
+    expect(j.el.querySelectorAll('.sl-film-thumb .sl-scene-box')).toHaveLength(2)
+  })
+
   test('read-only viewers can present and navigate but not edit', async () => {
     let f = blankSlides()
     f = applyOps(f, insertSlide(f, f.slides[0].id).ops).root
