@@ -5,6 +5,10 @@ import { toResponse } from '../../../../../../packages/domain/src/errors'
 import { command, list } from '../../../../../../packages/domain/src/items'
 import { gitAction } from '../../../../../../packages/domain/src/git'
 import { begin, download, limited, transfer } from '../../../../../../packages/storage/src/local'
+
+// Uses node:fs, Prisma and per-request auth: never cache or prerender.
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
 // JSON request cap; the domain separately caps native bodies at 4,000,000 UTF-8 bytes.
 const REQUEST_LIMIT = 5000000
 const json = (v: unknown, status = 200) =>

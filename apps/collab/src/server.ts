@@ -347,8 +347,9 @@ export class CollabServer implements RoomEndpoint<string> {
  * DevDrive host (the same single-host model as the metadata transaction lock).
  */
 export function collab(): Promise<CollabServer> {
+  // Kept on globalThis (not module scope) so every route bundle shares one server and room registry.
   const g = globalThis as typeof globalThis & { devdriveCollab?: Promise<CollabServer> }
-  return (g.devdriveCollab ??= (async () => {
+  const pending = (g.devdriveCollab ??= (async () => {
     const { prismaPersistence } = await import('./persistence')
     const { editorFlags } = await import('../../../packages/domain/src/formats')
     const persistence = await prismaPersistence()
@@ -359,4 +360,10 @@ export function collab(): Promise<CollabServer> {
     ;(timer as { unref?: () => void }).unref?.()
     return server
   })())
+  // A failed start (for example a transient error loading persistence) must not be cached for the
+  // life of the process: forget it so the next request tries again.
+  pending.catch(() => {
+    if (g.devdriveCollab === pending) g.devdriveCollab = undefined
+  })
+  return pending
 }

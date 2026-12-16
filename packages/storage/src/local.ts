@@ -177,18 +177,21 @@ export async function download(user: string, id: string, r: Request) {
     pdf: 'application/pdf',
   }
   const type = types[x.name.split('.').pop()!.toLowerCase()]
+  const inline = !!type && !p.has('save')
   const headers = new Headers({
     'content-type': type || 'application/octet-stream',
     'x-content-type-options': 'nosniff',
-    'content-security-policy': "sandbox; default-src 'none'",
     'cache-control': 'private,no-store',
     'accept-ranges': 'bytes',
     'content-length': String(end - start + 1),
     'content-disposition':
-      (type && !p.has('save') ? 'inline' : 'attachment') +
-      "; filename*=UTF-8''" +
-      encodeURIComponent(x.name),
+      (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(x.name),
   })
+  // Files are sandboxed documents if anything renders them as a page. Inline PDFs are the exception:
+  // the preview shows them in an iframe and browsers' PDF viewers refuse to run in a sandboxed
+  // document. nosniff keeps the declared type, so the file can't be reinterpreted as HTML.
+  if (!(inline && type === 'application/pdf'))
+    headers.set('content-security-policy', "sandbox; default-src 'none'")
   if (m) headers.set('content-range', 'bytes ' + start + '-' + end + '/' + size)
   return new Response(
     size ? (Readable.toWeb(createReadStream(file(v.key), { start, end })) as ReadableStream) : null,

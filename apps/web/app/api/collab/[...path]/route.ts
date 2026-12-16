@@ -74,10 +74,10 @@ export async function GET(r: Request) {
           },
           () => sink.close(),
         )
-        r.signal.addEventListener('abort', () => {
-          closed = true
-          off?.()
-        })
+        // The client went away: release the room subscription (also covered by cancel()).
+        const abort = () => sink.close()
+        if (r.signal.aborted) abort()
+        else r.signal.addEventListener('abort', abort, { once: true })
       },
       cancel() {
         closed = true

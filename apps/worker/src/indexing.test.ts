@@ -1,3 +1,5 @@
+// @vitest-environment node
+// The worker runs under plain Node (tsx): no DOM, so indexing must not rely on DOMParser or window.
 import { beforeEach, expect, test, vi } from 'vitest'
 import { fixtures, FIXTURE_FILE, malformed } from '../../../packages/editors/src/fixtures'
 import { blankV1 } from '../../../packages/editors/src/model/v1'
@@ -72,6 +74,20 @@ test('v2 bodies use format-aware extraction', async () => {
   const o = openBody(JSON.stringify(fixtures.doc.existing), 'doc', { file: FIXTURE_FILE, revision: 1 })
   if (o.status !== 'ready') throw new Error('fixture')
   expect(await index(JSON.stringify(o.file))).toContain('Ship the editor')
+})
+
+test('indexing runs without browser globals, as in the worker container', async () => {
+  // Node itself defines navigator (and localStorage in newer versions), but never a DOM.
+  for (const name of ['window', 'document', 'DOMParser', 'HTMLElement'])
+    expect(typeof (globalThis as Record<string, unknown>)[name], name).toBe('undefined')
+  for (const kind of ['doc', 'sheet', 'slides'] as const) {
+    const o = openBody(JSON.stringify(fixtures[kind].existing), kind, {
+      file: FIXTURE_FILE,
+      revision: 1,
+    })
+    if (o.status !== 'ready') throw new Error('fixture')
+    expect((await index(JSON.stringify(o.file))).length).toBeGreaterThan(0)
+  }
 })
 
 test('malformed bodies index as empty instead of failing the job', async () =>
