@@ -526,9 +526,17 @@
     0 0 0 2px var(--sg-active),
     var(--shadow-sm);
 }
+/* Suggestions for the cell being edited: rendered at the workbook root at client coordinates, since
+   the grid panes clip (overflow: hidden, contain: strict). Workbook.tsx places it under the cell or,
+   without room, above it, and limits the list's height to the room left. */
 .editor-root[data-kind='sheet'] .sg-editor-popup {
-  position: absolute;
-  z-index: 12;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 40;
+}
+.editor-root[data-kind='sheet'] .sg-editor-popup > * {
+  overflow-y: auto;
 }
 .editor-root[data-kind='sheet'] .sg-completions,
 .editor-root[data-kind='sheet'] .sg-arghint {

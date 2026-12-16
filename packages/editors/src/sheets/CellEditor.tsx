@@ -2,14 +2,7 @@
 // while navigating it is invisible (so typing, IME composition and clipboard events reach it), while
 // editing it shows the shared draft. The value is synchronized imperatively so React never resets text
 // during IME composition.
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  type CSSProperties,
-  type ReactNode,
-  type RefObject,
-} from 'react'
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type RefObject } from 'react'
 import type { Completion, EditState } from './editing'
 import type { FunctionSpec } from './calc/functions'
 
@@ -35,7 +28,7 @@ export function CellEditor({
   describedBy,
   style,
   handlers,
-  popup,
+  listbox,
 }: {
   inputRef: RefObject<HTMLTextAreaElement | null>
   /** The draft when this editor owns it (source 'cell'), otherwise null (navigation or formula bar). */
@@ -46,7 +39,8 @@ export function CellEditor({
   describedBy?: string
   style: CSSProperties
   handlers: EditorHandlers
-  popup?: ReactNode
+  /** The open suggestion list (rendered by the workbook, outside the grid) and its highlighted option. */
+  listbox?: { id: string; active: number }
 }) {
   const composing = useRef(false)
 
@@ -75,48 +69,47 @@ export function CellEditor({
 
   const editing = !!edit
   return (
-    <>
-      <textarea
-        ref={inputRef}
-        className={'sg-editor' + (editing ? ' editing' : '')}
-        style={style}
-        aria-label={label}
-        aria-describedby={describedBy}
-        aria-multiline={editing}
-        aria-autocomplete={editing ? 'list' : undefined}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        autoComplete="off"
-        defaultValue={NAV_VALUE}
-        wrap={editing ? 'soft' : 'off'}
-        onKeyDown={handlers.onKeyDown}
-        onInput={(e) => {
-          const t = e.currentTarget
-          handlers.onText(t.value, t.selectionStart, t.selectionEnd, composing.current)
-        }}
-        onSelect={(e) => {
-          const t = e.currentTarget
-          if (editing) handlers.onCaret(t.selectionStart, t.selectionEnd)
-        }}
-        onCompositionStart={() => {
-          composing.current = true
-          handlers.onCompositionStart()
-        }}
-        onCompositionEnd={(e) => {
-          composing.current = false
-          const t = e.currentTarget
-          handlers.onText(t.value, t.selectionStart, t.selectionEnd, false)
-        }}
-        onCopy={handlers.onCopy}
-        onCut={handlers.onCut}
-        onPaste={handlers.onPaste}
-        onScroll={(e) => {
-          if (!editing) e.currentTarget.scrollTop = 0
-        }}
-      />
-      {popup}
-    </>
+    <textarea
+      ref={inputRef}
+      className={'sg-editor' + (editing ? ' editing' : '')}
+      style={style}
+      aria-label={label}
+      aria-describedby={describedBy}
+      aria-multiline={editing}
+      aria-autocomplete={editing ? 'list' : undefined}
+      aria-controls={editing && listbox ? listbox.id : undefined}
+      aria-activedescendant={editing && listbox ? listbox.id + '-' + listbox.active : undefined}
+      spellCheck={false}
+      autoCapitalize="off"
+      autoCorrect="off"
+      autoComplete="off"
+      defaultValue={NAV_VALUE}
+      wrap={editing ? 'soft' : 'off'}
+      onKeyDown={handlers.onKeyDown}
+      onInput={(e) => {
+        const t = e.currentTarget
+        handlers.onText(t.value, t.selectionStart, t.selectionEnd, composing.current)
+      }}
+      onSelect={(e) => {
+        const t = e.currentTarget
+        if (editing) handlers.onCaret(t.selectionStart, t.selectionEnd)
+      }}
+      onCompositionStart={() => {
+        composing.current = true
+        handlers.onCompositionStart()
+      }}
+      onCompositionEnd={(e) => {
+        composing.current = false
+        const t = e.currentTarget
+        handlers.onText(t.value, t.selectionStart, t.selectionEnd, false)
+      }}
+      onCopy={handlers.onCopy}
+      onCut={handlers.onCut}
+      onPaste={handlers.onPaste}
+      onScroll={(e) => {
+        if (!editing) e.currentTarget.scrollTop = 0
+      }}
+    />
   )
 }
 

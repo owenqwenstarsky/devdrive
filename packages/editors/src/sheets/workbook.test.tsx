@@ -13,7 +13,7 @@ import type { AnchorAdapter, EditorHost, EditorSession, Transaction } from '../s
 import { SlotsContext, type FindAdapter, type PanelSpec, type ShellSlots } from '../shell/slots'
 import { keyOf, sheetFrom } from './calc/testkit'
 import { cellDomId } from './Grid'
-import { keepInViewport, Workbook } from './Workbook'
+import { keepInViewport, pastesInternalCopy, placePopup, sameClipText, Workbook } from './Workbook'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -424,5 +424,260 @@ describe('menu clipboard where the browser refuses access', () => {
     key('ArrowRight')
     await act(async () => void (await rec.registry.run('edit.paste')))
     expect(raw('B1')).toBe('x')
+  })
+})
+
+/** A DOMRect-like box in client coordinates. */
+const box = (left: number, top: number, width: number, height: number) =>
+  ({
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  }) as DOMRect
+/** jsdom does no layout: give chosen elements a client rectangle (others stay empty). */
+function stubRects(rects: (el: Element) => DOMRect | undefined) {
+  return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: Element,
+  ) {
+    return rects(this) ?? box(0, 0, 0, 0)
+  })
+}
+
+describe('popups at the cell', () => {
+  afterEach(() => vi.restoreAllMocks())
+  const view = { width: 1000, height: 700 }
+
+  test('placePopup opens below and left-aligned, flips above without room, stays in the window', () => {
+    const cell = { left: 100, top: 200, right: 180, bottom: 224 }
+    // Room below: directly under the cell, at its left edge.
+    expect(placePopup(cell, { width: 240, height: 150 }, view)).toEqual({
+      left: 100,
+      top: 226,
+      maxHeight: 700 - 8 - 226,
+      above: false,
+    })
+    // Near the bottom: above the cell.
+    const low = { left: 100, top: 640, right: 180, bottom: 664 }
+    expect(placePopup(low, { width: 240, height: 150 }, view)).toMatchObject({
+      top: 640 - 2 - 150,
+      above: true,
+    })
+    // Near the right edge: shifted left to stay inside the window.
+    const right = { left: 900, top: 200, right: 980, bottom: 224 }
+    expect(placePopup(right, { width: 240, height: 150 }, view).left).toBe(1000 - 8 - 240)
+    // Taller than the room on either side: the larger side, with its height limited.
+    const mid = { left: 100, top: 400, right: 180, bottom: 424 }
+    const p = placePopup(mid, { width: 240, height: 600 }, view)
+    expect(p).toMatchObject({ above: true, maxHeight: 400 - 2 - 8, top: 8 })
+    // Scrolled partly past the left edge: kept on screen.
+    expect(placePopup({ ...cell, left: -30 }, { width: 240, height: 150 }, view).left).toBe(8)
+  })
+
+  test('function suggestions render outside the clipped grid panes, also for a frozen row', () => {
+    const file = sheetFrom({ Budget: { A2: '1' } }, { rows: 20, cols: 5 })
+    file.tabs[0].frozen = { rows: 1, cols: 0 }
+    mount(file)
+    let cell = box(60, 100, 100, 24)
+    stubRects((el) =>
+      el.matches('textarea.sg-editor')
+        ? cell
+        : el.matches('.sg-editor-popup')
+          ? box(0, 0, 260, 180)
+          : undefined,
+    )
+    // Editing A1, in the frozen row.
+    type('=SU')
+    const list = container.querySelector<HTMLElement>('.sg-completions')!
+    expect(list).not.toBeNull()
+    expect(list.closest('.sg-viewport, .sg-pane, .sg-scroller')).toBeNull()
+    const popup = list.closest<HTMLElement>('.sg-editor-popup')!
+    expect(popup.parentElement?.classList.contains('sheet-workbook')).toBe(true)
+    expect([popup.style.left, popup.style.top, popup.dataset.placement]).toEqual([
+      '60px',
+      '126px',
+      'below',
+    ])
+    // Near the bottom-right corner of the window: above the cell, moved left into the window.
+    const { innerWidth: w, innerHeight: h } = window
+    cell = box(w - 120, h - 40, 100, 24)
+    type('=SUM')
+    expect(popup.dataset.placement).toBe('above')
+    expect(popup.style.top).toBe(h - 40 - 2 - 180 + 'px')
+    expect(popup.style.left).toBe(w - 8 - 260 + 'px')
+
+    // Keyboard navigation and the listbox ids still connect the editor and the list.
+    type('=SU')
+    const ta = editor()
+    expect(ta.getAttribute('aria-controls')).toBe('sg-completions')
+    expect(ta.getAttribute('aria-activedescendant')).toBe('sg-completions-0')
+    key('ArrowDown')
+    const selected = container.querySelector('.sg-completions [aria-selected=true]')!
+    expect(selected.id).toBe('sg-completions-1')
+    expect(ta.getAttribute('aria-activedescendant')).toBe('sg-completions-1')
+    expect(document.getElementById('sg-completions')).toBe(list)
+    // Clicking an option inserts it.
+    const name = selected.querySelector('strong')!.textContent
+    act(() => {
+      selected.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    })
+    expect(editor().value).toBe('=' + name + '(')
+    // The argument hint that follows uses the same popup.
+    expect(container.querySelector('.sg-editor-popup .sg-arghint')).not.toBeNull()
+  })
+
+  function listFile() {
+    const file = sheetFrom({ Budget: { A1: 'Status' } }, { rows: 20, cols: 5 })
+    const t = file.tabs[0]
+    t.validations = [
+      {
+        id: 'v1',
+        range: { r0: t.rows[0], c0: t.cols[1], r1: t.rows[0], c1: t.cols[1] },
+        rule: { type: 'list', values: ['Yes', 'No'] },
+        strict: true,
+      },
+    ]
+    return file
+  }
+
+  test('a dropdown list opens under its cell, left-aligned and at least as wide', () => {
+    mount(listFile())
+    const id = cellDomId('t0', 0, 1)
+    stubRects((el) =>
+      el.id === id
+        ? box(200, 120, 140, 24)
+        : el.matches('[data-cell-button]')
+          ? box(320, 123, 18, 18)
+          : el.matches('.sg-popover')
+            ? box(0, 0, 160, 80)
+            : undefined,
+    )
+    // Opened from the arrow button the active cell shows.
+    key('ArrowRight')
+    const button = container.querySelector('#' + id + ' [data-cell-button=list]')!
+    act(() => {
+      button.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    })
+    const pop = container.querySelector<HTMLElement>('.sg-popover')!
+    expect(pop.querySelector('[role=listbox]')).not.toBeNull()
+    expect([pop.style.left, pop.style.top, pop.style.minWidth, pop.dataset.placement]).toEqual([
+      '200px',
+      '146px',
+      '140px',
+      'below',
+    ])
+  })
+
+  test('a dropdown list near the bottom of the window opens above its cell', () => {
+    mount(listFile())
+    const id = cellDomId('t0', 0, 1)
+    const { innerHeight: h } = window
+    stubRects((el) =>
+      el.id === id
+        ? box(200, h - 30, 140, 24)
+        : el.matches('.sg-popover')
+          ? box(0, 0, 160, 80)
+          : undefined,
+    )
+    key('ArrowRight')
+    key('ArrowDown', { altKey: true })
+    const pop = container.querySelector<HTMLElement>('.sg-popover')!
+    expect(pop.dataset.placement).toBe('above')
+    expect([pop.style.left, pop.style.top]).toEqual(['200px', h - 30 - 2 - 80 + 'px'])
+  })
+})
+
+describe('menu paste chooses between the copy made here and the system clipboard', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete (document as { execCommand?: unknown }).execCommand
+  })
+
+  test('the copy made here is used only while the clipboard is unreadable or still holds its text', () => {
+    expect(pastesInternalCopy(null, '1\t2')).toBe(true)
+    expect(pastesInternalCopy({ 'text/plain': '1\t2' }, '1\t2')).toBe(true)
+    expect(pastesInternalCopy({ 'text/plain': '1\t2\r\n3\r\n' }, '1\t2\n3')).toBe(true)
+    expect(pastesInternalCopy({ 'text/plain': 'copied elsewhere' }, '1\t2')).toBe(false)
+    expect(pastesInternalCopy({ 'text/html': '<b>x</b>' }, '1\t2')).toBe(false)
+    expect(pastesInternalCopy({}, '1\t2')).toBe(false)
+    expect(sameClipText('a\r\nb', 'a\nb')).toBe(true)
+    expect(sameClipText('a', 'b')).toBe(false)
+  })
+
+  /** A readable clipboard: menu Copy writes its text, `system` replaces it as another app would. */
+  function clipboardStub() {
+    const system: Record<string, string> = {}
+    Object.defineProperty(document, 'execCommand', { value: () => false, configurable: true })
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      clipboard: {
+        writeText: async (t: string) => {
+          for (const k of Object.keys(system)) delete system[k]
+          system['text/plain'] = t
+        },
+        read: async () => [
+          {
+            types: Object.keys(system),
+            getType: async (t: string) => ({ text: async () => system[t] }),
+          },
+        ],
+      },
+    })
+    return system
+  }
+  async function menu(id: string) {
+    await act(async () => void (await rec.registry.run(id)))
+  }
+
+  test('pastes what was copied in another app after a copy here', async () => {
+    const system = clipboardStub()
+    mount(sheetFrom({ Budget: { A1: '1', A2: '=A1*2' } }, { rows: 10, cols: 5 }))
+    key('ArrowDown')
+    await menu('edit.copy')
+    await flush()
+    expect(system['text/plain']).toBe('2')
+    // Copied elsewhere since: rich HTML when there is some.
+    for (const k of Object.keys(system)) delete system[k]
+    system['text/plain'] = 'p\tq'
+    system['text/html'] = '<table><tr><td>p</td><td>q</td></tr></table>'
+    key('ArrowRight')
+    await menu('edit.paste')
+    expect([raw('B2'), raw('C2')]).toEqual(['p', 'q'])
+    // Plain text only.
+    for (const k of Object.keys(system)) delete system[k]
+    system['text/plain'] = 'plain'
+    key('ArrowDown')
+    await menu('sheet.paste.values')
+    expect(raw('B3')).toBe('plain')
+  })
+
+  test('keeps the copy made here (formulas and all) while the clipboard still holds it', async () => {
+    const system = clipboardStub()
+    mount(sheetFrom({ Budget: { A1: '1', A2: '=A1*2' } }, { rows: 10, cols: 5 }))
+    key('ArrowDown', { shiftKey: true })
+    await menu('edit.copy')
+    await flush()
+    // Read back with Windows line endings.
+    system['text/plain'] = system['text/plain'].replace(/\n/g, '\r\n') + '\r\n'
+    key('ArrowRight')
+    await menu('edit.paste')
+    expect([raw('B1'), raw('B2')]).toEqual(['1', '=B1*2'])
+  })
+
+  test('an empty or non-text clipboard says so instead of pasting the older copy', async () => {
+    const system = clipboardStub()
+    mount(sheetFrom({ Budget: { A1: 'x' } }, { rows: 5, cols: 5 }))
+    await menu('edit.copy')
+    await flush()
+    for (const k of Object.keys(system)) delete system[k]
+    key('ArrowRight')
+    await menu('edit.paste')
+    expect(raw('B1')).toBeUndefined()
+    expect(rec.notes).toContain('The clipboard has nothing that can be pasted into cells.')
   })
 })

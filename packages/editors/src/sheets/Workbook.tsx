@@ -106,7 +106,7 @@ import {
   type StylePatch,
 } from './format'
 import { FormulaBar } from './FormulaBar'
-import { Grid, groupToggles, type GridApi } from './Grid'
+import { cellDomId, Grid, groupToggles, type GridApi } from './Grid'
 import {
   clearOps,
   collapseGroupOps,
@@ -160,6 +160,42 @@ type View = { selection: Selection; scroll: { x: number; y: number } }
 type Clip = { fragment: Fragment; tsv: string; cut: { tab: string; rect: Rect } | null }
 /** Last copy made in this page, used when the system clipboard drops the native fragment. */
 let internalClip: Clip | null = null
+
+/**
+ * The system clipboard's HTML and plain text, read with the async clipboard API. Null when it cannot be
+ * read: the API is missing (insecure origins) or the person or browser refused.
+ */
+async function readSystemClipboard(): Promise<Record<string, string> | null> {
+  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+  const data: Record<string, string> = {}
+  try {
+    if (clipboard?.read) {
+      for (const item of await clipboard.read())
+        for (const type of item.types)
+          if (type === 'text/html' || type === 'text/plain')
+            data[type] = await (await item.getType(type)).text()
+    } else if (clipboard?.readText) data['text/plain'] = await clipboard.readText()
+    else return null
+  } catch {
+    return null
+  }
+  return data
+}
+
+/** Clipboard text equality, ignoring line-ending conversion and one trailing line break. */
+export function sameClipText(a: string, b: string) {
+  const norm = (s: string) => s.replace(/\r\n?/g, '\n').replace(/\n$/, '')
+  return norm(a) === norm(b)
+}
+
+/**
+ * Whether a menu paste uses the copy kept in this page (whose text is `copied`) rather than the system
+ * clipboard (`system`, null when unreadable): only while the clipboard still holds that copy's text.
+ * Anything copied since, here or in another app, is pasted from the clipboard instead.
+ */
+export function pastesInternalCopy(system: Record<string, string> | null, copied: string) {
+  return !system || (system['text/plain'] !== undefined && sameClipText(system['text/plain'], copied))
+}
 
 /** A tiny external store so panels rendered by the shell (outside this tree) see live context. */
 function createStore<T>(initial: T) {
@@ -256,7 +292,7 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
   const [comments, setComments] = useState<{ id: string; target: CommentTarget; active: boolean }[]>([])
   const [popover, setPopover] = useState<
     | { kind: 'filter'; col: number; x: number; y: number }
-    | { kind: 'list'; r: number; c: number; x: number; y: number }
+    | { kind: 'list'; r: number; c: number; anchor: ClientBox }
     | { kind: 'context'; x: number; y: number }
     | null
   >(null)
@@ -938,7 +974,12 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
         return ''
       }
     })()
-    if ((!read || read.source !== 'fragment') && internalClip && text && text === internalClip.tsv)
+    if (
+      (!read || read.source !== 'fragment') &&
+      internalClip &&
+      text &&
+      sameClipText(text, internalClip.tsv)
+    )
       read = {
         block: internalClip.fragment.cells ?? { rows: [] },
         trusted: true,
@@ -1051,9 +1092,15 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
     pendingPaste.current = null
     pasteRead((m) => e.clipboardData.getData(m), p.mode, p.transpose)
   }
+  /**
+   * Menu Paste and Paste special. The async clipboard API is read first, so whatever was copied last,
+   * here or in another app, is pasted. The copy kept in this page (formulas, formats, cut) is used
+   * while the clipboard still holds its text, or when the clipboard cannot be read.
+   */
   async function pasteSpecial(mode: PasteMode, transpose = false) {
-    if (internalClip) {
-      const clip = internalClip
+    const clip = internalClip
+    const data = await readSystemClipboard()
+    if (clip && pastesInternalCopy(data, clip.tsv)) {
       pasteRead(
         (m) =>
           m === FRAGMENT_MIME ? JSON.stringify(clip.fragment) : m === 'text/plain' ? clip.tsv : '',
@@ -1062,19 +1109,7 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
       )
       return
     }
-    // Reading the clipboard from a menu needs the async clipboard API and the person's permission.
-    // It is missing on insecure origins and can be refused, so failure only explains the shortcut.
-    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
-    const data: Record<string, string> = {}
-    try {
-      if (clipboard?.read) {
-        for (const item of await clipboard.read())
-          for (const type of item.types)
-            if (type === 'text/html' || type === 'text/plain')
-              data[type] = await (await item.getType(type)).text()
-      } else if (clipboard?.readText) data['text/plain'] = await clipboard.readText()
-      else throw new Error('Clipboard reading is unavailable')
-    } catch {
+    if (!data) {
       notify(
         'Use ' +
           (isMac() ? '⌘V' : 'Ctrl+V') +
@@ -1265,17 +1300,15 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
     const on = raw.toUpperCase() === 'TRUE'
     apply(setValuesOps(file, tab.id, [{ r, c, raw: on ? 'FALSE' : 'TRUE' }]), on ? 'Uncheck' : 'Check')
   }
+  /** Opens a cell's dropdown list under the cell (`at` is only a fallback when it is not rendered). */
   function openList(r: number, c: number, at?: { x: number; y: number }) {
     if (!editable(r, c)) return
-    let x = at?.x ?? 0,
-      y = at?.y ?? 0
-    if (!at) {
-      const el = document.getElementById('sg-' + tab.id + '-' + r + '-' + c)
-      const b = el?.getBoundingClientRect()
-      x = b ? b.right : 200
-      y = b ? b.bottom : 200
-    }
-    setPopover({ kind: 'list', r, c, x, y })
+    const b = document.getElementById(cellDomId(tab.id, r, c))?.getBoundingClientRect()
+    const p = at ?? { x: 200, y: 200 }
+    const anchor: ClientBox = b
+      ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom }
+      : { left: p.x, top: p.y, right: p.x, bottom: p.y }
+    setPopover({ kind: 'list', r, c, anchor })
   }
   function sortQuick(desc: boolean) {
     const x = current(selection)
@@ -3159,18 +3192,13 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
                 describedBy="sg-announce"
                 style={editorStyleExtra(base)}
                 handlers={handlers}
-                popup={
-                  cellEdit && popup ? (
-                    <div
-                      className="sg-editor-popup"
-                      style={{
-                        left: base.left,
-                        top: (Number(base.top) || 0) + (Number(base.minHeight) || 24) + 2,
-                      }}
-                    >
-                      {popup}
-                    </div>
-                  ) : null
+                listbox={
+                  cellEdit && completion
+                    ? {
+                        id: 'sg-completions',
+                        active: Math.min(completionIndex, completion.items.length - 1),
+                      }
+                    : undefined
                 }
               />
             )}
@@ -3224,6 +3252,7 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
         <div id="sg-announce" className="sg-sr-only" aria-live="polite" aria-atomic="true">
           {announce}
         </div>
+        {cellEdit && popup && <EditorPopup anchor={editorRef}>{popup}</EditorPopup>}
         {popover?.kind === 'filter' && (
           <div
             className="sg-popover"
@@ -3245,9 +3274,8 @@ export function Workbook({ host, session, setAnchors }: KindEditorProps<SheetFil
         {popover?.kind === 'list' && (
           <div
             className="sg-popover"
-            style={{ left: popover.x, top: popover.y }}
-            key={popover.x + ',' + popover.y}
-            ref={keepInViewport}
+            key={Object.values(popover.anchor).join(',')}
+            ref={(el) => void (el && anchorPopup(el, popover.anchor, true))}
           >
             <ListDropdown
               r={popover.r}
@@ -3314,6 +3342,99 @@ export function keepInViewport(el: HTMLElement | null) {
   const dx = shift(r.left, r.right, window.innerWidth),
     dy = shift(r.top, r.bottom, window.innerHeight)
   if (dx || dy) el.style.translate = `${dx}px ${dy}px`
+}
+
+/** A rectangle in client (viewport) coordinates. */
+export type ClientBox = { left: number; top: number; right: number; bottom: number }
+
+/**
+ * Where a popup of `size` opens for the cell at `anchor`: directly below it and left-aligned with it,
+ * or above it when it does not fit below and there is more room above. It stays inside the window
+ * with an 8px margin; `maxHeight` is the room on the chosen side, so a taller popup scrolls instead of
+ * covering the cell.
+ */
+export function placePopup(
+  anchor: ClientBox,
+  size: { width: number; height: number },
+  view: { width: number; height: number } = { width: window.innerWidth, height: window.innerHeight },
+  gap = 2,
+) {
+  const m = 8
+  const below = view.height - m - (anchor.bottom + gap)
+  const over = anchor.top - gap - m
+  const above = size.height > below && over > below
+  const maxHeight = Math.max(0, above ? over : below)
+  const top = above
+    ? anchor.top - gap - Math.min(size.height, maxHeight)
+    : Math.max(m, anchor.bottom + gap)
+  const left = Math.max(m, Math.min(anchor.left, view.width - m - size.width))
+  return { left, top, maxHeight, above }
+}
+
+/**
+ * Moves a fixed-position popup to `anchor` (see placePopup). The popup's first child is its visible
+ * box: it gets the height limit, and with `matchWidth` the popup is at least as wide as the cell.
+ */
+export function anchorPopup(el: HTMLElement, anchor: ClientBox, matchWidth = false) {
+  const box = (el.firstElementChild as HTMLElement | null) ?? el
+  if (matchWidth) el.style.minWidth = Math.max(0, anchor.right - anchor.left) + 'px'
+  box.style.maxHeight = ''
+  const r = el.getBoundingClientRect()
+  const p = placePopup(anchor, { width: r.width, height: r.height })
+  el.style.left = p.left + 'px'
+  el.style.top = p.top + 'px'
+  if (p.maxHeight < r.height) box.style.maxHeight = p.maxHeight + 'px'
+  el.dataset.placement = p.above ? 'above' : 'below'
+}
+
+/**
+ * Suggestions and argument hints for the cell being edited. The grid panes clip their content
+ * (overflow: hidden, contain: strict), so this renders at the workbook root with fixed positioning,
+ * placed against the editor's client rectangle after every render, scroll and resize. Hidden while
+ * the edited cell is scrolled out of the grid.
+ */
+function EditorPopup({
+  anchor,
+  children,
+}: {
+  anchor: React.RefObject<HTMLElement | null>
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    let frame = 0
+    const place = () => {
+      const el = ref.current,
+        a = anchor.current
+      if (!el || !a) return
+      const r = a.getBoundingClientRect()
+      const clip = a.closest('.sg-viewport')?.getBoundingClientRect()
+      const away =
+        !!clip &&
+        clip.width > 0 &&
+        (r.bottom <= clip.top || r.top >= clip.bottom || r.right <= clip.left || r.left >= clip.right)
+      el.style.visibility = away ? 'hidden' : ''
+      anchorPopup(el, r)
+    }
+    // The grid moves its panes in its own scroll handler, which runs after this capturing listener.
+    const later = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(place)
+    }
+    place()
+    window.addEventListener('scroll', later, true)
+    window.addEventListener('resize', later)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', later, true)
+      window.removeEventListener('resize', later)
+    }
+  })
+  return (
+    <div ref={ref} className="sg-editor-popup">
+      {children}
+    </div>
+  )
 }
 
 /** Custom number format panel: pattern with a live preview on the active cell. */

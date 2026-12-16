@@ -21,6 +21,16 @@
 .editor-root[data-kind='sheet'] label :is(input, select, textarea) {
   margin-top: 0;
 }
+/* The app also gives every <label> 13px medium text in a fixed light color, and the controls inside
+   one (file and color inputs included) 14px text in another fixed color. In panels both follow the
+   panel's type scale and colors instead. :where() keeps these below the panels' own rules
+   (.sp-field captions, .sg-field, the panel control rule), which set their own size and color. */
+.editor-root[data-kind='sheet'] :where(.sp, .sp-popover-body) label,
+.editor-root[data-kind='sheet'] :where(.sp, .sp-popover-body) label :is(input, select, textarea) {
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
 .editor-root[data-kind='sheet'] .sp-h {
   margin: 0;
   font-size: 14px;

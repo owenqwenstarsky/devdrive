@@ -340,6 +340,30 @@ describe('sheet styles vs the app’s global element rules', () => {
     expect(rule(panels, S + ' .sp-table :is(th, td)')).toContain('border: 0;')
   })
 
+  test('labels and their controls follow the panel’s type scale, not the app’s 13px/14px fields', () => {
+    // tokens.css: `label { font-size: 13px; font-weight: 500; color: … }` and
+    // `label input:not([type='checkbox'], [type='radio']), label select, label textarea { font-size: 14px; … }`.
+    const fields = rule(
+      panels,
+      S +
+        ' :where(.sp, .sp-popover-body) label, ' +
+        S +
+        ' :where(.sp, .sp-popover-body) label :is(input, select, textarea)',
+    )
+    for (const d of ['color: inherit;', 'font-size: inherit;', 'font-weight: inherit;'])
+      expect(fields).toContain(d)
+    // :where() keeps the reset (0,2,1)/(0,2,2) above the app's (0,0,1)/(0,1,2) but below the panels'
+    // own label and control rules, which set their size and color.
+    expect(rule(sheets, S + ' .sg-field')).toContain('font-size: 12px;')
+    expect(rule(panels, S + ' .sp-field > span')).toContain('font-size: 12px;')
+  })
+
+  test('cell popups are fixed at client coordinates, outside the clipped grid panes', () => {
+    expect(rule(sheets, S + ' .sg-editor-popup')).toContain('position: fixed;')
+    expect(rule(sheets, S + ' .sg-editor-popup > *')).toContain('overflow-y: auto;')
+    expect(rule(sheets, S + ' .sg-popover, ' + S + ' .sg-context')).toContain('position: fixed;')
+  })
+
   test('print rules only hide the page while a sheet prints and reset the app’s cell styles', () => {
     expect(panels).not.toContain('body > *:not(.sheet-print)')
     expect(rule(panels, 'body:has(> .sheet-print) > :not(.sheet-print)')).toContain(
