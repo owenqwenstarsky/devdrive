@@ -2,44 +2,16 @@
 // their access token as a Bearer token; each request is served as the person who signed them in.
 import {
   getOAuthProtectedResourceMetadataUrl,
-  OAuthError,
-  OAuthErrorCode,
   originValidationResponse,
   requireBearerAuth,
-  type AuthInfo,
 } from '@modelcontextprotocol/server'
-import { agentFromToken, agentsEnabled, type Agent } from '../../../../packages/auth/src/agents'
+import { agentsEnabled, type Agent } from '../../../../packages/auth/src/agents'
 import { mcpResource, throttle } from '../../../../packages/auth/src/server'
-import { Fault } from '../../../../packages/domain/src/policy'
+import { MCP_RATE, verifier } from '../../../../packages/agents/src/auth'
 import { mcpHandler } from '../../../../packages/agents/src/server'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
-
-/** Tool calls and other requests a minute, per person and agent. */
-export const RATE = 300
-
-/** Checks a token and describes it for the SDK; the agent rides along in `extra`. */
-export const verifier = {
-  async verifyAccessToken(token: string): Promise<AuthInfo> {
-    try {
-      const agent = await agentFromToken(token)
-      return {
-        token,
-        clientId: agent.clientId,
-        scopes: agent.scopes,
-        expiresAt: Math.floor(agent.expiresAt.getTime() / 1000),
-        resource: new URL(mcpResource()),
-        extra: { agent },
-      }
-    } catch (e) {
-      // 401 sends the agent back through sign-in; anything else is a server error.
-      if (e instanceof Fault && e.status === 401)
-        throw new OAuthError(OAuthErrorCode.InvalidToken, 'Sign in to DevDrive again')
-      throw e
-    }
-  },
-}
 
 export async function POST(r: Request) {
   if (!(await agentsEnabled())) return new Response(null, { status: 404 })
@@ -54,7 +26,7 @@ export async function POST(r: Request) {
   if (auth instanceof Response) return auth
   const agent = auth.extra!.agent as Agent
   try {
-    throttle('mcp:' + agent.user.id + ':' + agent.clientId, RATE)
+    throttle('mcp:' + agent.user.id + ':' + agent.clientId, MCP_RATE)
   } catch {
     return Response.json(
       {

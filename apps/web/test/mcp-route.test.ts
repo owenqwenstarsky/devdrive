@@ -24,6 +24,7 @@ vi.mock('../../../packages/auth/src/server', () => ({
 }))
 vi.mock('../../../packages/agents/src/server', () => ({ mcpHandler: () => ({ fetch: h.fetch }) }))
 const route = await import('../app/mcp/route')
+const { verifier } = await import('../../../packages/agents/src/auth')
 
 const agent = {
   user: { id: 'u1' },
@@ -80,7 +81,7 @@ test('missing or bad tokens get a 401 pointing at the resource metadata', async 
 
 test('verifier failures other than a bad token are server errors', async () => {
   h.token.mockRejectedValueOnce(new Error('database down'))
-  await expect(route.verifier.verifyAccessToken('x')).rejects.toThrow('database down')
+  await expect(verifier.verifyAccessToken('x')).rejects.toThrow('database down')
   h.token.mockRejectedValueOnce(new Error('database down'))
   expect((await post(bearer)).status).toBe(500)
 })
