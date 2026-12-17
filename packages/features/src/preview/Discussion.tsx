@@ -32,6 +32,7 @@ const verbs: Record<string, string> = {
   notify: 'sent this to someone',
   restoreVersion: 'restored a version',
   label: 'named a version',
+  deleteVersion: 'deleted a version',
 }
 /** One line of history, in plain language. */
 export const sentence = (e: ActivityEntry) =>

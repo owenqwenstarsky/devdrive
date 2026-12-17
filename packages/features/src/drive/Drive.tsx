@@ -966,7 +966,8 @@ export function Drive({
                   {Object.entries(kinds)
                     .filter(
                       ([k]) =>
-                        k !== 'file' && (!mount || k === 'folder') && (k !== 'repo' || repoAllowed),
+                        // Mounted folders hold folders, documents, spreadsheets and presentations.
+                        k !== 'file' && (k !== 'repo' || (!mount && repoAllowed)),
                     )
                     .map(([k, v]) => {
                       const Icon = icons[k as keyof typeof icons]

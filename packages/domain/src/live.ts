@@ -126,6 +126,8 @@ async function editable(tx: Tx, me: User, id: string) {
   if (!caps.edit) throw forbidden('You can view this file but not edit it')
   if (!isEditorKind(item.kind))
     throw invalid(['Live editing is only for documents, spreadsheets and presentations'])
+  // Mounted files save versions to the host; a live room would bypass host-change checks.
+  if (item.mount) throw conflict('Live editing isn’t available for files in mounted folders')
   return { item, kind: item.kind as EditorKind }
 }
 

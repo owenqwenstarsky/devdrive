@@ -6,10 +6,23 @@ import { check } from '../../domain/src/policy'
 
 export type Operation = {
   mount: string
-  kind: 'trash' | 'restore' | 'purge' | 'move' | 'rename' | 'upload' | 'mkdir' | 'copy'
+  kind:
+    | 'trash'
+    | 'restore'
+    | 'purge'
+    | 'move'
+    | 'rename'
+    | 'upload'
+    | 'mkdir'
+    | 'copy'
+    | 'create'
+    | 'save'
+    | 'restore-version'
   item?: string
   source?: string
   target?: string
+  /** Save and restore-version: where the replaced content is kept, relative to the mount. */
+  version?: string
   actor: string
 }
 /** Records intent. Rejects a second concurrent operation on the same item. */

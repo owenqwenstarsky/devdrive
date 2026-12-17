@@ -157,6 +157,47 @@ describe('recovery', () => {
   })
 })
 
+describe('versions', () => {
+  test('the hourly job applies version limits and measures their size', async () => {
+    const m = await register()
+    const top = (await browse(admin, m.item, new URLSearchParams())).items.find(
+      (x) => x.name === 'top.txt',
+    )!
+    // Three kept versions of top.txt, made the way Upload new version keeps them.
+    fs.dir(lib + '/.devdrive/versions/' + top.id)
+    for (const n of [1, 2, 3]) {
+      fs.file(lib + '/.devdrive/versions/' + top.id + '/' + n, 'v' + n)
+      memory.tables.revision.push({
+        item: top.id,
+        number: n,
+        mount: m.id,
+        path: '.devdrive/versions/' + top.id + '/' + n,
+        size: 2n,
+        author: '',
+        created: new Date(),
+        label: null,
+      })
+    }
+    memory.tables.item.find((x) => x.id === top.id)!.head = 4
+    memory.tables.mount[0].versionCount = 1
+    const now = Date.now()
+    await memory.write((tx) => expire(tx, now))
+    expect(memory.tables.job.filter((j) => j.type === 'mount-versions')).toHaveLength(1)
+    // Queued at most once an hour per mount.
+    memory.tables.job = []
+    await memory.write((tx) => expire(tx, now + 1000))
+    expect(memory.tables.job.filter((j) => j.type === 'mount-versions')).toHaveLength(0)
+    // Pruning pauses while the mount is read-only.
+    memory.tables.mount[0].writable = false
+    await run('mount-versions', m.id)
+    expect(fs.names(lib + '/.devdrive/versions/' + top.id)).toEqual(['1', '2', '3'])
+    memory.tables.mount[0].writable = true
+    await run('mount-versions', m.id)
+    expect(fs.names(lib + '/.devdrive/versions/' + top.id)).toEqual(['3'])
+    expect(memory.tables.mount[0].versionBytes).toBe(2n)
+  })
+})
+
 describe('retention', () => {
   test('purges expired trash, but not while the mount is unavailable', async () => {
     const m = await register()

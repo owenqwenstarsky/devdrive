@@ -6,7 +6,15 @@ import { randomUUID } from 'node:crypto'
 import type { Item, Mount, MountedEntry } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { path } from '../../domain/src/access'
-import { check, Fault, indexable, mountOwner } from '../../domain/src/policy'
+import {
+  check,
+  Fault,
+  indexable,
+  isNativeKind,
+  mountedKind,
+  mountOwner,
+  nativeName,
+} from '../../domain/src/policy'
 import { fs, fsFault, type Stat } from './fs'
 import { hidden, inside, joinRel, keepBoth, RESERVED, root, segment, under } from './paths'
 import { archive, respond } from './local'
@@ -213,7 +221,7 @@ export async function index(tx: Tx, m: Mount, parent: string, name: string, st: 
     data: {
       name,
       parent,
-      kind: st.kind === 'dir' ? 'folder' : 'file',
+      kind: mountedKind(name, st.kind === 'dir'),
       owner: mountOwner(m.id),
       mount: m.id,
       size: st.kind === 'file' ? st.size : 0,
@@ -233,7 +241,9 @@ export async function queueIndex(
   tx: Tx,
   items: Pick<Item, 'id' | 'kind' | 'name' | 'head' | 'mount'>[],
 ) {
-  const files = items.filter((x) => x.mount && x.kind === 'file' && x.head > 0 && indexable(x.name))
+  const files = items.filter(
+    (x) => x.mount && x.head > 0 && ((x.kind === 'file' && indexable(x.name)) || isNativeKind(x.kind)),
+  )
   if (!files.length) return
   const done = new Map(
     (await tx.preview.findMany({ where: { item: { in: files.map((x) => x.id) } } })).map((p) => [
@@ -295,12 +305,21 @@ export async function reconcile(
         !dir && (e.size !== BigInt(st.size) || e.mtime.getTime() !== Math.floor(st.mtimeMs))
       if (modified || e.missing) external = true
       if (modified || e.missing || e.mode !== st.mode) await refreshEntry(tx, x.id, st)
-      if (modified) {
+      // Files indexed before native kinds were recognized pick up their kind here.
+      const kind = mountedKind(name, dir)
+      if (modified || kind !== x.kind) {
         x = await tx.item.update({
           where: { id: x.id },
-          data: { head: x.head + 1, size: st.size, updated: new Date(Math.floor(st.mtimeMs)) },
+          data: modified
+            ? {
+                kind,
+                head: x.head + 1,
+                size: st.size,
+                updated: new Date(Math.floor(st.mtimeMs)),
+              }
+            : { kind },
         })
-        changed.push(x.id)
+        if (modified) changed.push(x.id)
       }
       touched.add(x.id)
       out.push(x)
@@ -330,7 +349,14 @@ export async function reconcile(
           parent: folder.id,
           name,
           trashed: null,
-          ...(dir ? {} : { size: st.size, updated: new Date(Math.floor(st.mtimeMs)) }),
+          // A host rename that changes the extension changes the kind.
+          ...(dir
+            ? {}
+            : {
+                kind: mountedKind(name, false),
+                size: st.size,
+                updated: new Date(Math.floor(st.mtimeMs)),
+              }),
         },
       })
       await refreshEntry(tx, moved.id, st)
@@ -446,7 +472,7 @@ export async function folders(m: Mount, base: string, rel: string, create = fals
  * time recorded for its current version, so a public link never serves later content.
  */
 export async function download(x: Item, r: Request, exact = false) {
-  check(x.kind === 'file', 'Item unavailable', 404)
+  check(x.kind === 'file' || isNativeKind(x.kind), 'Item unavailable', 404)
   const m = await mountOf(db, x)
   const base = await connect(m)
   const loc = await locate(db, base, x)
@@ -559,7 +585,8 @@ export async function relocate(
   await safe(base, to.abs)
   const entry = await db.mountedEntry.findUnique({ where: { item: x.id } })
   check(entry?.inode === st.ino, 'This item changed on the host. Refresh to continue.', 409)
-  let name = segment(wanted)
+  // Native files keep their extension, so they can't become plain files by accident.
+  let name = segment(nativeName(wanted, x.kind))
   const target = await exists(join(to.abs, name))
   // A case-only rename on a case-insensitive filesystem resolves to the same inode.
   const self = !!target && target.ino === st.ino && target.dev === st.dev
@@ -601,7 +628,11 @@ export async function relocate(
 }
 /** Copies a file within a mount using a kernel copy, so memory use stays bounded. */
 export async function copy(actor: string, m: Mount, base: string, x: Item, wanted: string) {
-  check(x.kind === 'file', 'Only files can be duplicated in mounted folders for now', 400)
+  check(
+    x.kind === 'file' || isNativeKind(x.kind),
+    'Only files can be duplicated in mounted folders for now',
+    400,
+  )
   const loc = await locate(db, base, x)
   check(!loc.trashed, 'Item unavailable', 404)
   await safe(base, loc.abs)
@@ -612,7 +643,11 @@ export async function copy(actor: string, m: Mount, base: string, x: Item, wante
   try {
     await fs().mkdir(dirname(staging), true)
     await fs().copyFile(loc.abs, staging)
-    name = await place(staging, dir, await freeName(dir, segment(wanted || 'Copy of ' + x.name)))
+    name = await place(
+      staging,
+      dir,
+      await freeName(dir, segment(nativeName(wanted || 'Copy of ' + x.name, x.kind))),
+    )
   } catch (e) {
     await fs()
       .unlink(staging)
@@ -627,5 +662,47 @@ export async function copy(actor: string, m: Mount, base: string, x: Item, wante
     await tx.change.create({ data: { actor, action: 'copy', item: created.id, mount: m.id } })
     await queueIndex(tx, [created])
     return created
+  })
+}
+/**
+ * Creates an empty DevDrive Doc, Sheet or Slides file. Its name always carries the kind's extension,
+ * and an empty file opens as a blank document until the first version is saved.
+ */
+export async function createNative(
+  actor: string,
+  m: Mount,
+  base: string,
+  parent: Item,
+  wanted: string,
+  kind: string,
+) {
+  check(isNativeKind(kind), 'Choose a document, spreadsheet or presentation', 400)
+  const loc = await locate(db, base, parent)
+  check(!loc.trashed, 'Item unavailable', 404)
+  await safe(base, loc.abs)
+  const staging = join(base, RESERVED, 'uploads', randomUUID() + '.part')
+  const wantedName = await freeName(loc.abs, segment(nativeName(wanted, kind)))
+  const op = await record({ mount: m.id, kind: 'create', actor, target: joinRel(loc.rel, wantedName) })
+  let name: string
+  try {
+    await fs().mkdir(dirname(staging), true)
+    await fs().writeAt(staging, Buffer.alloc(0), 0)
+    name = await place(staging, loc.abs, wantedName)
+    await fs()
+      .chmod(join(loc.abs, name), 0o644)
+      .catch(() => {})
+  } catch (e) {
+    await fs()
+      .unlink(staging)
+      .catch(() => {})
+    await settle(op.id, 'failed', String((e as Error).message))
+    fsFault(e)
+  }
+  const st = (await exists(join(loc.abs, name)))!
+  return write(async (tx) => {
+    const x = await index(tx, m, parent.id, name, st)
+    await settle(op.id, 'done', undefined, tx)
+    await tx.change.create({ data: { actor, action: 'create', item: x.id, mount: m.id } })
+    return x
   })
 }

@@ -1,6 +1,7 @@
 // Resumable uploads into mounted folders. Chunks are staged in .devdrive/uploads on the same
-// filesystem, verified, then placed with a no-replace link or checked rename. Replacing an
-// existing file moves the original to trash first, so it stays recoverable.
+// filesystem, verified, then placed with a no-replace link or checked rename. A new version of an
+// existing file keeps the replaced content as a version (versions.ts). Replacing a different file
+// on a name conflict moves that file to trash first, so it stays recoverable.
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { Upload } from '@prisma/client'
@@ -24,6 +25,7 @@ import {
 import { conflictMode, joinRel, RESERVED, segment } from './paths'
 import { record, settle } from './operations'
 import { trash } from './trash'
+import { replace } from './versions'
 
 const staging = (base: string, id: string) => {
   check(/^[a-f0-9-]{36}$/.test(id), 'Invalid upload', 400)
@@ -143,14 +145,32 @@ async function finish(
   const dir = await locate(db, base, folder)
   check(!dir.trashed, 'Item unavailable', 404)
   await safe(base, dir.abs)
+  if (node) {
+    // Upload new version: the replaced content is kept as a version of this item (or goes to trash
+    // when versions are off or full), and the item keeps its identity.
+    const done = await replace(user, m, base, node, {
+      kind: 'upload',
+      staged: {
+        abs: temp,
+        rel: joinRel(RESERVED, 'uploads', upload.id + '.part'),
+        size: Number(upload.size),
+      },
+      head: upload.base,
+      action: 'upload',
+      after: async (tx) => {
+        const u = await tx.upload.findFirst({ where: { id: upload.id } })
+        check(u && !u.result, 'Upload already finished', 409)
+        await tx.upload.update({ where: { id: upload.id }, data: { result: node.id } })
+      },
+    })
+    return db.upload.findUniqueOrThrow({ where: { id: upload.id } }).then((u) => ({
+      ...u,
+      kept: done.kept,
+    }))
+  }
   let name = upload.name,
     mode: number | undefined
-  if (node) {
-    // Upload new version: trash the current content under a new item, keep this item's identity.
-    const current = await exists(join(dir.abs, node.name))
-    mode = current?.mode
-    if (current) await trash(user, m, base, node, true)
-  } else {
+  {
     const clash = await exists(join(dir.abs, name))
     if (clash && conflict === 'skip') {
       await fs()
@@ -182,15 +202,7 @@ async function finish(
   return write(async (tx) => {
     const u = await tx.upload.findFirst({ where: { id: upload.id } })
     check(u && !u.result, 'Upload already finished', 409)
-    let item
-    if (node && name === node.name) {
-      await refreshEntry(tx, node.id, st)
-      item = await tx.item.update({
-        where: { id: node.id },
-        data: { head: node.head + 1, size: st.size, updated: new Date(Math.floor(st.mtimeMs)) },
-      })
-      await tx.preview.deleteMany({ where: { item: node.id } })
-    } else item = await index(tx, m, folder.id, name, st)
+    const item = await index(tx, m, folder.id, name, st)
     await settle(op.id, 'done', undefined, tx)
     await tx.change.create({ data: { actor: user, action: 'upload', item: item.id, mount: m.id } })
     await queueIndex(tx, [item])

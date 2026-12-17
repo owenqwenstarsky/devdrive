@@ -72,6 +72,11 @@ export type MountRow = {
   failed: number
   trashWarning: boolean
   links: boolean
+  versions: boolean
+  versionCount: number
+  versionDays: number
+  versionShare: number
+  versionBytes: number
 }
 export type MountAdmin = {
   roots: string[]
@@ -170,6 +175,15 @@ export type RevisionInfo = {
   author?: string
   label?: string | null
   format?: number | null
+  /**
+   * Mounted files: false when this version's content is not available, because it was not kept
+   * (see `host`) or its kept file is missing. Absent means available.
+   */
+  available?: boolean
+  /** Mounted files: the content changed on the host and DevDrive did not keep this version. */
+  host?: boolean
+  /** Mounted files: how many consecutive versions this not-kept entry stands for. */
+  count?: number
 }
 /** Native format negotiation for this item's kind. */
 export type FormatInfo = {
@@ -200,6 +214,10 @@ export type Detail = {
   members?: Member[]
   /** Mounted files: whether the caller may create public links (mount setting and role). */
   links?: boolean
+  /** Mounted native files that can't be opened for editing (too large or unreadable), and why. */
+  unreadable?: string
+  /** Mounted files: whether the caller may delete individual versions (administrators). */
+  deleteVersions?: boolean
 }
 /** One entry in an item's activity history. `actor` is null for changes made on the host. */
 export type ActivityEntry = {
@@ -279,6 +297,8 @@ export type ErrorCode =
   | 'protected'
   | 'conflict'
   | 'generation'
+  /** A mounted file changed on the host since it was opened. */
+  | 'host_changed'
 export type Desktop = {
   connect: (url: string) => Promise<string>
   instance: () => Promise<string>

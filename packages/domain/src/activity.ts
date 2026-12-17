@@ -25,6 +25,7 @@ const shown = new Set([
   'notify',
   'external',
   'restoreVersion',
+  'deleteVersion',
   'label',
   'transfer',
 ])

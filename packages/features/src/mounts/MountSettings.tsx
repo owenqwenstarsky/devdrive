@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   Archive,
+  History,
   CloudOff,
   Database,
   FolderOpen,
@@ -191,11 +192,33 @@ export function MountSettings({
                   </div>
                 </div>
               ))}
+            {data.mounts
+              .filter((m) => m.writable)
+              .map((m) => (
+                <div key={m.id + ':versions'}>
+                  <History />
+                  <div className="main">
+                    <span>Versions in {m.name}</span>
+                    <small>
+                      {m.versions
+                        ? bytes(m.versionBytes) +
+                          ' · ' +
+                          m.versionCount +
+                          ' per file for ' +
+                          m.versionDays +
+                          ' days' +
+                          (m.versionShare ? ' · limit ' + m.versionShare + '% of the disk' : '')
+                        : 'Off · replaced content goes to trash'}
+                    </small>
+                  </div>
+                </div>
+              ))}
           </div>
           <p className="muted">
             DevDrive backups include mounted-folder settings, access and file details, but not the files
-            themselves. Back up mounted directories, including their .devdrive trash, with your host
-            backup tools. Files deleted outside DevDrive can only be recovered from those backups.
+            themselves. Back up mounted directories, including their .devdrive trash and versions, with
+            your host backup tools. Files deleted outside DevDrive can only be recovered from those
+            backups.
           </p>
         </section>
       )}

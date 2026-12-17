@@ -5,6 +5,7 @@ vi.mock('../../database/src/client', async () =>
   (await import('../../database/src/memory')).memoryClient(),
 )
 import { memory } from '../../database/src/memory'
+import { blankFile } from '../../editors/src/model/defaults'
 import { browse, manage, type Summary } from '../../domain/src/mounts'
 import { transferCommand } from '../../domain/src/crossing'
 import type { TransferInfo } from '../../contracts/src/client'
@@ -14,6 +15,7 @@ import type { MemoryFs } from './memory'
 
 let fs: MemoryFs
 const lib = '/mounts/media/library'
+const body = JSON.stringify(blankFile('doc'))
 const admin = user('admin')
 beforeEach(() => {
   fs = setup()
@@ -108,25 +110,49 @@ describe('copy', () => {
     expect(memory.tables.job.filter((j) => j.type === 'index')).toHaveLength(2)
     expect(fs.names(lib + '/photos')).toEqual(['cat.png', 'dog.png'])
   })
-  test('My Drive files copy into a writable mount, skipping native documents', async () => {
+  test('My Drive files and documents copy into a writable mount, skipping repositories', async () => {
     const m = await register()
     const folder = managed('editor', 'Reports', null)
     managed('editor', 'q1.csv', 'a,b', folder)
-    memory.tables.item.push({
-      ...memory.tables.item.find((x) => x.id === folder),
-      id: 'doc1',
-      name: 'Plan',
-      kind: 'doc',
-      parent: folder,
+    const base = memory.tables.item.find((x) => x.id === folder)
+    memory.tables.item.push({ ...base, id: 'doc1', name: 'Plan', kind: 'doc', parent: folder, head: 1 })
+    memory.tables.revision.push({
+      item: 'doc1',
+      number: 1,
+      size: 10n,
+      body: body,
+      format: 2,
+      author: 'editor',
+      created: new Date(),
     })
+    memory.tables.item.push({ ...base, id: 'repo1', name: 'code', kind: 'repo', parent: folder })
     const done = await drain((await start('editor', 'copyTo', [folder], m.item)).id)
     expect(done).toMatchObject({ state: 'done', skipped: 1 })
     expect(fs.text(lib + '/Reports/q1.csv')).toBe('a,b')
-    expect(fs.names(lib + '/Reports')).toEqual(['q1.csv'])
+    // Documents are stored on the host as native files.
+    expect(fs.names(lib + '/Reports')).toEqual(['Plan.devdoc', 'q1.csv'])
+    expect(fs.text(lib + '/Reports/Plan.devdoc')).toBe(body)
     const copied = memory.tables.item.find((x) => x.name === 'q1.csv' && x.mount)!
     expect(memory.tables.mountedEntry.some((e) => e.item === copied.id)).toBe(true)
+    expect(memory.tables.item.find((x) => x.name === 'Plan.devdoc')!.kind).toBe('doc')
     // The staging area is left empty.
     expect(fs.names(lib + '/.devdrive/uploads')).toEqual([])
+  })
+  test('native files in a mount copy into My Drive as documents after validation', async () => {
+    fs.file(lib + '/Plan.devdoc', body)
+    fs.file(lib + '/Broken.devdoc', '{nope')
+    const m = await register()
+    const plan = await child(m.item, 'Plan.devdoc')
+    const done = await drain((await start('editor', 'copyTo', [plan.id], null)).id)
+    expect(done).toMatchObject({ state: 'done', error: null })
+    const x = memory.tables.item.find((i) => i.name === 'Plan' && !i.mount)!
+    expect(x).toMatchObject({ kind: 'doc', head: 1, owner: 'editor' })
+    expect(memory.tables.revision.find((r) => r.item === x.id)).toMatchObject({ body, format: 2 })
+    const broken = await child(m.item, 'Broken.devdoc')
+    const failed = await drain((await start('editor', 'copyTo', [broken.id], null)).id)
+    expect(failed.state).toBe('failed')
+    expect(failed.error).toMatch(/isn’t a valid document/)
+    expect(memory.tables.item.some((i) => i.name === 'Broken' && !i.mount)).toBe(false)
   })
   test('top-level conflicts keep both, skip, or replace with the original in trash', async () => {
     const m = await register()
@@ -171,15 +197,15 @@ describe('move', () => {
     expect(fs.text(lib + '/draft.md')).toBe('# Draft')
     expect(memory.tables.item.find((x) => x.id === a)!.trashed).toBeInstanceOf(Date)
   })
-  test('a move with documents inside fails before anything is copied', async () => {
+  test('a move with a repository inside fails before anything is copied', async () => {
     const m = await register()
     const folder = managed('editor', 'Mixed', null)
     managed('editor', 'a.txt', 'a', folder)
     memory.tables.item.push({
       ...memory.tables.item.find((x) => x.id === folder),
-      id: 'doc2',
-      name: 'Doc',
-      kind: 'doc',
+      id: 'repo2',
+      name: 'code',
+      kind: 'repo',
       parent: folder,
     })
     const done = await drain((await start('editor', 'moveTo', [folder], m.item)).id)
@@ -325,8 +351,8 @@ describe('requests', () => {
     const x = await child(m.item, 'notes.txt')
     const photos = await child(m.item, 'photos')
     const mine = managed('editor', 'a.txt', 'a')
-    const doc = managed('editor', 'Doc', null)
-    memory.tables.item.find((i) => i.id === doc)!.kind = 'doc'
+    const doc = managed('editor', 'code', null)
+    memory.tables.item.find((i) => i.id === doc)!.kind = 'repo'
     await expect(start('admin', 'copyTo', [x.id], ro.item)).rejects.toThrow('read-only')
     await expect(start('editor', 'copyTo', [doc], m.item)).rejects.toThrow('can’t be stored')
     await expect(start('viewer', 'moveTo', [x.id], null)).rejects.toThrow('unavailable')

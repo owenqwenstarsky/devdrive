@@ -6,7 +6,7 @@ import { z } from 'zod'
 import type { Item, Mount, User } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { capable, event, members as people, mountRole, need, path } from './access'
-import { check, Fault, mountLevel, mountOwner, name as validName } from './policy'
+import { check, Fault, isNativeKind, mountLevel, mountOwner, name as validName } from './policy'
 import { hash, secret } from '../../auth/src/server'
 import { toCommentInfo, wants, type Preference } from './review'
 import { fs } from '../../storage/src/fs'
@@ -25,6 +25,7 @@ import {
 } from '../../storage/src/paths'
 import * as mounted from '../../storage/src/mounted'
 import * as bin from '../../storage/src/trash'
+import { detail as editDetail, edit, editingOps, type EditCommand } from './mountedEditing'
 
 export type Summary = ReturnType<typeof summary>
 export const summary = (m: Mount, level: number, admin: boolean) => ({
@@ -94,18 +95,13 @@ export async function browse(me: User, id: string, p: URLSearchParams) {
 
 // Item commands -------------------------------------------------------------------------------
 
-type Command = {
-  op: string
-  id: string
+type Command = EditCommand & {
   parent: string | null
   kind: string
   name: string
-  value: string
   edit: boolean
-  base: number
   note?: string
 }
-const later = new Set(['draft', 'save', 'restoreVersion', 'label'])
 /** Plain moves stay within one storage location; crossing locations is a verified transfer. */
 const CROSS = 'Moving between storage locations runs as a transfer. Use Move to… instead.'
 /** Public link lifetime, matching My Drive download links. */
@@ -167,18 +163,24 @@ export async function publicFile(
 /** Handles item operations whose target or destination is inside a mounted folder. */
 export async function command(me: User, b: Command) {
   const user = me.id
-  if (later.has(b.op)) throw new Fault('This isn’t available for mounted folders yet', 400)
   if (b.op === 'share' || b.op === 'unshare')
     throw new Fault(
       'Administrators manage access to mounted folders. Use Notify to point a member to this item.',
       400,
     )
   if (b.op === 'create') {
-    check(b.kind === 'folder', 'Only folders can be created in mounted folders for now', 400)
+    check(
+      b.kind === 'folder' || isNativeKind(b.kind),
+      'Repositories can’t be created in mounted folders',
+      400,
+    )
     const folder = await need(db, user, b.parent!, 2)
     check(folder.kind === 'folder', 'Choose a folder', 400)
     const m = await mounted.mountOf(db, folder)
-    return mounted.mkdir(user, m, await mounted.connect(m), folder, b.name)
+    const base = await mounted.connect(m)
+    return b.kind === 'folder'
+      ? mounted.mkdir(user, m, base, folder, b.name)
+      : mounted.createNative(user, m, base, folder, b.name, b.kind)
   }
   const target = await db.item.findUnique({ where: { id: b.id } })
   check(target, 'Item unavailable', 404)
@@ -186,7 +188,13 @@ export async function command(me: User, b: Command) {
     // A managed item with a mounted destination.
     throw new Fault(CROSS, 409)
   const linking = ['link', 'unlink', 'links'].includes(b.op)
-  const level = ['detail', 'star', 'notify'].includes(b.op) || linking ? 1 : b.op === 'purge' ? 3 : 2
+  // Editing checks its own capabilities, so viewers get a clear refusal rather than "unavailable".
+  const level =
+    ['detail', 'star', 'notify'].includes(b.op) || linking || editingOps.has(b.op)
+      ? 1
+      : b.op === 'purge'
+        ? 3
+        : 2
   const x = await need(db, user, b.id, level, ['restore', 'purge'].includes(b.op))
   const m = await mounted.mountOf(db, x)
   if (linking) {
@@ -199,29 +207,12 @@ export async function command(me: User, b: Command) {
       403,
     )
   }
+  if (editingOps.has(b.op)) return edit(me, b, x, m)
   switch (b.op) {
-    case 'detail':
-      return db.$transaction(async (tx) => {
-        const { caps, path: rows } = await capable(tx, user, x.id)
-        const comments = await tx.comment.findMany({
-          where: { item: x.id },
-          orderBy: { created: 'asc' },
-        })
-        return {
-          revisions:
-            x.kind === 'file'
-              ? [{ number: x.head, created: x.updated, size: Number(x.size), author: '' }]
-              : [],
-          head: x.head,
-          body: undefined,
-          draft: null,
-          comments: comments.map(toCommentInfo),
-          grants: [],
-          caps,
-          members: await people(tx, rows, me.admin),
-          links: x.kind === 'file' && (await mayLink(tx, user, m.id)),
-        }
-      })
+    case 'detail': {
+      const d = await editDetail(me, x, m, b.base)
+      return { ...d.detail, links: d.x.kind === 'file' && (await mayLink(db, user, m.id)) }
+    }
     case 'links':
       return linksOf(db, x.id)
     case 'link': {
@@ -367,6 +358,10 @@ const settings = z.object({
   watch: z.boolean().default(true),
   retention: z.int().min(1).max(3650).default(30),
   links: z.boolean().default(false),
+  versions: z.boolean().default(true),
+  versionCount: z.int().min(1).max(1000).default(30),
+  versionDays: z.int().min(1).max(3650).default(30),
+  versionShare: z.int().min(0).max(90).default(10),
 })
 /** Partial settings for update. No defaults, so omitted fields keep their current values. */
 const changes = z
@@ -378,6 +373,10 @@ const changes = z
     retention: z.int().min(1).max(3650),
     links: z.boolean(),
     disabled: z.boolean(),
+    versions: z.boolean(),
+    versionCount: z.int().min(1).max(1000),
+    versionDays: z.int().min(1).max(3650),
+    versionShare: z.int().min(0).max(90),
   })
   .partial()
 const member = z.object({ user: z.string().min(1), edit: z.boolean().default(false) })
@@ -573,6 +572,7 @@ export async function manage(me: User, body: unknown) {
           trashCount: await db.mountTrashEntry.count({ where: { mount: m.id } }),
           failed: await db.mountOperation.count({ where: { mount: m.id, state: 'failed' } }),
           trashWarning: !!cap && Number(m.trashBytes) > cap.total * 0.1,
+          versionBytes: Number(m.versionBytes),
         })
       }
       return {
@@ -658,6 +658,13 @@ export async function manage(me: User, body: unknown) {
         if (s.writable === false)
           await tx.mountGrant.updateMany({ where: { mount: m.id }, data: { edit: false } })
         if (s.hidden !== undefined && s.hidden !== m.hidden) await enqueue(tx, 'mount-scan', m.id)
+        // Tighter limits apply soon rather than at the next hourly pass.
+        if (
+          (s.versionCount ?? m.versionCount) < m.versionCount ||
+          (s.versionDays ?? m.versionDays) < m.versionDays ||
+          (s.versionShare ?? m.versionShare) !== m.versionShare
+        )
+          await enqueue(tx, 'mount-versions', m.id)
         // Turning public links off revokes every existing link in this mount.
         if (s.links === false && m.links) {
           // Links are few; look them up first rather than listing every item in the mount.

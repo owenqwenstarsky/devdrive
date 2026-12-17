@@ -9,6 +9,19 @@ export const staleHead = (head: number, base: number) =>
   new Fault('Revision changed. Save a copy or reload.', 409, 'stale_head', { head, base })
 export const staleDraft = (sequence: number) =>
   new Fault('A newer draft from this session is already saved', 409, 'stale_draft', { sequence })
+/**
+ * A mounted file changed on the host since DevDrive last saw it. `missing` means it was replaced by a
+ * different file or removed, so only saving a copy can keep the work.
+ */
+export const hostChanged = (head: number, missing = false) =>
+  new Fault(
+    missing
+      ? 'This file was replaced or removed on the host. Save your changes as a copy.'
+      : 'This file changed on the host. Save your changes as a copy, reload the latest version, or replace it.',
+    409,
+    'host_changed',
+    { head, missing },
+  )
 export const writerOutdated = (required: number) =>
   new Fault('This file was saved by a newer editor. Reload to keep editing.', 409, 'writer_outdated', {
     required,

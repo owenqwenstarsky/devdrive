@@ -89,7 +89,7 @@ Use strict TypeScript and pnpm workspaces with Turborepo. Keep the Next.js App R
 
 ### 8. Mounted folders
 
-Administrators expose host directories configured as named MOUNT_ROOTS to all administrators and selected users. Files stay on the host. A storage dispatcher routes managed and mounted items behind the same item API and access checks. Mounted metadata is indexed per folder, never copied into blob storage. Release 1 (storage and permissions, management, Drive integration, updates and recovery) and Release 2 (search, comments and activity, Notify, per-mount public links and cross-storage transfers) are implemented and documented in [mounted-folders.md](self-hosting/mounted-folders.md). Release 3 adds editing and revisions. Release 4 adds desktop sync and Git. Each release awaits separate approval.
+Administrators expose host directories configured as named MOUNT_ROOTS to all administrators and selected users. Files stay on the host. A storage dispatcher routes managed and mounted items behind the same item API and access checks. Mounted metadata is indexed per folder, never copied into blob storage. Release 1 (storage and permissions, management, Drive integration, updates and recovery), Release 2 (search, comments and activity, Notify, per-mount public links and cross-storage transfers) and Release 3 (native documents on the host, editing and version history, see [the Release 3 plan](mounted-folders-release-3-plan.md)) are implemented and documented in [mounted-folders.md](self-hosting/mounted-folders.md). Release 4 adds desktop sync and Git. Each release awaits separate approval.
 
 **Acceptance** — In-memory database and filesystem doubles cover roles, revocation, read-only enforcement, traversal and link escapes, reserved paths, overlapping roots, replacement files, conflicts, failed trash moves, restore, retention, disconnection, unexpected filesystems, reconnection without mass deletion, pagination and bounded background work. Host filesystem, watcher and container behavior remain a separate gate.
 
@@ -104,7 +104,7 @@ Administrators expose host directories configured as named MOUNT_ROOTS to all ad
 | QueueEntry, MergeAttempt, Comment | Unique number per repository, priority per target, reviewed commit IDs, recoverable completion and anchored discussion |
 | EditorDocument, Snapshot, EditorUpdate | Schema version, revision references, durable drafts and compactable collaboration updates |
 | Change, Job, AuditEvent | Ordered change cursors, replay-safe jobs, redacted administrative history |
-| Mount, MountGrant, MountedEntry, MountTrashEntry, MountScan, MountOperation | Named root plus relative path, unique location, per-user role, filesystem identity per item, recoverable trash with expiry, scan progress and durable operation state |
+| Mount, MountGrant, MountedEntry, MountTrashEntry, MountScan, MountOperation | Named root plus relative path, unique location, per-user role, filesystem identity per item, recoverable trash with expiry, scan progress, durable operation state and per-mount version limits. Mounted versions are `Revision` rows with `mount` set and a `path` under `.devdrive/versions` when a snapshot is kept |
 
 Use explicit SQL migrations where Prisma cannot express a needed constraint. Handle root-level uniqueness, soft deletion and concurrent moves deliberately. Search and change feeds must account for permission changes, including removal of previously visible items.
 

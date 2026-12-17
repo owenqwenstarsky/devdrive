@@ -261,10 +261,16 @@ model Revision {
   format  Int?
   /// Client idempotency key so retried saves don't create duplicate versions.
   request String?
+  /// Mounted folders: the mount holding this item. Mounted rows keep content on the host, not here.
+  mount   String?
+  /// Mounted folders: where the kept snapshot lives, relative to the mount directory
+  /// (.devdrive/versions/<item>/<number>). Null when the content was not kept (or is current).
+  path    String?
   target  Item     @relation(fields: [item], references: [id], onDelete: Cascade)
 
   @@id([item, number])
   @@unique([item, request])
+  @@index([mount, created])
 }
 
 model Draft {
@@ -479,30 +485,40 @@ model Preview {
 // Mounted folders expose host directories. The host filesystem stays authoritative for content.
 // Item rows with a mount reference index metadata only; no content is copied into blob storage.
 model Mount {
-  id         String       @id @default(uuid())
-  root       String
-  path       String
-  name       String
-  item       String       @unique
-  writable   Boolean      @default(false)
-  hidden     Boolean      @default(false)
-  watch      Boolean      @default(true)
-  retention  Int          @default(30)
-  disabled   Boolean      @default(false)
-  device     String
-  inode      String
-  available  Boolean      @default(true)
-  error      String?
-  seen       DateTime     @default(now())
-  checked    DateTime     @default(now())
-  retries    Int          @default(0)
-  scanned    DateTime?
-  trashBytes BigInt       @default(0)
+  id           String       @id @default(uuid())
+  root         String
+  path         String
+  name         String
+  item         String       @unique
+  writable     Boolean      @default(false)
+  hidden       Boolean      @default(false)
+  watch        Boolean      @default(true)
+  retention    Int          @default(30)
+  disabled     Boolean      @default(false)
+  device       String
+  inode        String
+  available    Boolean      @default(true)
+  error        String?
+  seen         DateTime     @default(now())
+  checked      DateTime     @default(now())
+  retries      Int          @default(0)
+  scanned      DateTime?
+  trashBytes   BigInt       @default(0)
   /// Allows expiring public download links for files in this mount.
-  links      Boolean      @default(false)
-  creator    String
-  created    DateTime     @default(now())
-  grants     MountGrant[]
+  links        Boolean      @default(false)
+  /// Keep replaced content as versions in .devdrive/versions (otherwise it goes to trash).
+  versions     Boolean      @default(true)
+  /// Unnamed versions kept per file, newest first.
+  versionCount Int          @default(30)
+  /// Days unnamed versions are kept.
+  versionDays  Int          @default(30)
+  /// Cap on all versions in this mount, as a percentage of the filesystem. 0 means no cap.
+  versionShare Int          @default(10)
+  /// Bytes used by kept versions, measured by the worker and updated as versions change.
+  versionBytes BigInt       @default(0)
+  creator      String
+  created      DateTime     @default(now())
+  grants       MountGrant[]
 
   @@unique([root, path])
 }
@@ -569,6 +585,8 @@ model MountOperation {
   item    String?
   source  String?
   target  String?
+  /// Save and restore-version: where the replaced content is kept, relative to the mount.
+  version String?
   actor   String
   state   String   @default("pending")
   error   String?

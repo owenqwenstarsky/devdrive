@@ -336,8 +336,8 @@ describe('file operations', () => {
       'Administrators manage access',
     )
     await expect(
-      act('admin', { op: 'create', parent: m.item, kind: 'doc', name: 'Doc' }),
-    ).rejects.toThrow('Only folders')
+      act('admin', { op: 'create', parent: m.item, kind: 'repo', name: 'code' }),
+    ).rejects.toThrow('Repositories can’t be created')
   })
   test('uploads keep both, skip or replace with the original recoverable', async () => {
     const m = await register()
@@ -354,14 +354,15 @@ describe('file operations', () => {
     await act('editor', { op: 'restore', id: entry.item })
     expect(fs.text(lib + '/notes (2).txt')).toBe('hello')
   })
-  test('upload new version keeps the item and trashes the previous content', async () => {
+  test('upload new version keeps the item and the previous content as a version', async () => {
     const m = await register()
     const note = await child('editor', m.item, 'notes.txt')
     await put('editor', m.item, 'notes.txt', 'v2', '', note.id)
     expect(fs.text(lib + '/notes.txt')).toBe('v2')
     const x = memory.tables.item.find((i) => i.id === note.id)!
     expect([x.head, x.trashed]).toEqual([2, null])
-    expect(memory.tables.mountTrashEntry).toHaveLength(1)
+    expect(memory.tables.mountTrashEntry).toHaveLength(0)
+    expect(fs.text(lib + '/.devdrive/versions/' + note.id + '/1')).toBe('hello')
     await expect(put('editor', m.item, 'notes.txt', 'stale', '', note.id)).rejects.toThrow(
       'Revision changed',
     )

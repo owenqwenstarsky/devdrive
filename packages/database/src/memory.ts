@@ -37,9 +37,24 @@ const models: Record<string, Spec> = {
   favorite: { key: ['user', 'item'] },
   revision: {
     key: ['item', 'number'],
-    defaults: () => ({ created: new Date(), key: null, body: null }),
+    unique: [['item', 'request']],
+    defaults: () => ({
+      created: new Date(),
+      key: null,
+      body: null,
+      digest: null,
+      label: null,
+      format: null,
+      request: null,
+      mount: null,
+      path: null,
+    }),
   },
-  draft: { key: ['item', 'user'], updatedAt: 'updated' },
+  draft: {
+    key: ['item', 'user', 'session'],
+    defaults: () => ({ session: 'legacy', sequence: 0, format: 1, device: '', created: new Date() }),
+    updatedAt: 'updated',
+  },
   upload: {
     key: ['id'],
     defaults: () => ({ id: randomUUID(), offset: 0n, result: null, item: null, parent: null }),
@@ -112,6 +127,11 @@ const models: Record<string, Spec> = {
       scanned: null,
       trashBytes: 0n,
       links: false,
+      versions: true,
+      versionCount: 30,
+      versionDays: 30,
+      versionShare: 10,
+      versionBytes: 0n,
       created: new Date(),
     }),
   },
@@ -145,6 +165,7 @@ const models: Record<string, Spec> = {
       item: null,
       source: null,
       target: null,
+      version: null,
       created: new Date(),
       updated: new Date(),
     }),
@@ -158,7 +179,7 @@ const bigints: Record<string, string[]> = {
   item: ['size'],
   revision: ['size'],
   upload: ['size', 'offset'],
-  mount: ['trashBytes'],
+  mount: ['trashBytes', 'versionBytes'],
   mountedEntry: ['size'],
   mountTrashEntry: ['size'],
   transfer: ['bytes', 'doneBytes'],
@@ -324,6 +345,8 @@ export function createMemoryDb() {
     }
     const create = (data: Row) => {
       const row: Row = { ...(spec.defaults?.() || {}), ...data }
+      // Like Prisma, @updatedAt is also set when a row is created.
+      if (spec.updatedAt && row[spec.updatedAt] === undefined) row[spec.updatedAt] = new Date()
       if (model === 'change') row.id = ++sequence
       coerce(model, row)
       conflict(model, row)

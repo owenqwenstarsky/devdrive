@@ -191,6 +191,13 @@ export async function purge(actor: string, m: Mount, base: string, entry: MountT
     await settle(op.id, 'failed', String((e as Error).message))
     fsFault(e)
   }
+  const ids = await descendants(db, [entry.item])
+  // Kept versions of everything deleted go with it.
+  for (const id of ids)
+    if (/^[a-f0-9-]{36}$/.test(id))
+      await fs()
+        .rm(join(base, RESERVED, 'versions', id))
+        .catch(() => {})
   await write(async (tx) => {
     await forget(tx, [entry.item])
     await tx.mountTrashEntry.deleteMany({ where: { id: entry.id } })
@@ -198,8 +205,8 @@ export async function purge(actor: string, m: Mount, base: string, entry: MountT
     await tx.change.create({ data: { actor, action: 'purge', item: entry.item, mount: m.id } })
   })
 }
-/** Removes metadata for items and all their descendants. Never touches host files. */
-export async function forget(tx: Tx, roots: string[]) {
+/** Ids of items and all their descendants. */
+export async function descendants(tx: Tx, roots: string[]) {
   const ids: string[] = []
   for (let frontier = roots; frontier.length;) {
     ids.push(...frontier)
@@ -212,6 +219,14 @@ export async function forget(tx: Tx, roots: string[]) {
       )
     frontier = next
   }
+  return ids
+}
+/**
+ * Removes metadata for items and all their descendants, including version rows (by cascade).
+ * Never touches host files.
+ */
+export async function forget(tx: Tx, roots: string[]) {
+  const ids = await descendants(tx, roots)
   for (let i = 0; i < ids.length; i += 1000) {
     const chunk = { in: ids.slice(i, i + 1000) }
     await tx.mountedEntry.deleteMany({ where: { item: chunk } })

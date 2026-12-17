@@ -14,7 +14,16 @@ import { dirname, join } from 'node:path'
 import type { Item, Mount, Transfer, TransferEntry } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { event, need, quota } from '../../domain/src/access'
-import { check, Fault, name as validName } from '../../domain/src/policy'
+import {
+  check,
+  Fault,
+  isNativeKind,
+  mountedKind,
+  nativeExtension,
+  nativeName,
+  name as validName,
+} from '../../domain/src/policy'
+import { BODY_LIMIT, inspect } from '../../editors/src/schema'
 import { fs, fsFault } from './fs'
 import { file } from './local'
 import * as mounted from './mounted'
@@ -26,7 +35,8 @@ const BUDGET_MS = 15000
 const BUDGET_ENTRIES = 200
 const PLAN_FOLDERS = 25
 const CHUNK = 4 * 1024 * 1024
-export const NATIVE = new Set(['doc', 'sheet', 'slides', 'repo'])
+/** Kinds that can't be stored as host files. Docs, Sheets and Slides travel as native files. */
+export const NATIVE = new Set(['repo'])
 const active = ['planning', 'copying', 'finishing', 'canceling']
 export const isActive = (state: string) => active.includes(state)
 
@@ -124,11 +134,7 @@ async function plan(t: Transfer, mounts: Mounts) {
         skipped = 0
       for (const c of children) {
         if (c.kind === 'native') {
-          check(
-            t.kind === 'copy',
-            'Documents, spreadsheets, presentations and repositories can’t be moved to mounted folders yet',
-            409,
-          )
+          check(t.kind === 'copy', 'Repositories can’t be moved to mounted folders', 409)
           skipped++
           continue
         }
@@ -173,7 +179,7 @@ async function childrenOf(f: TransferEntry, mounts: Mounts): Promise<Child[]> {
     await mounted.safe(base, abs)
     const seen = await mounted.inspect(abs, await mounted.listing(m, abs))
     return seen.map(({ name, st }) => ({
-      kind: st.kind === 'dir' ? 'folder' : 'file',
+      kind: mountedKind(name, st.kind === 'dir'),
       name,
       mount: m.id,
       path: joinRel(f.path || '', name),
@@ -188,9 +194,11 @@ async function childrenOf(f: TransferEntry, mounts: Mounts): Promise<Child[]> {
       ? [{ kind: 'native', name: x.name, size: 0n }]
       : x.kind === 'folder'
         ? [{ kind: 'folder', name: x.name, item: x.id, size: 0n }]
-        : x.head > 0
-          ? [{ kind: 'file', name: x.name, item: x.id, size: x.size }]
-          : [],
+        : isNativeKind(x.kind)
+          ? [{ kind: x.kind, name: x.name, item: x.id, size: x.size }]
+          : x.head > 0
+            ? [{ kind: 'file', name: x.name, item: x.id, size: x.size }]
+            : [],
   )
 }
 /** Checks room at the destination once the whole tree is known, then starts copying. */
@@ -267,7 +275,8 @@ async function skip(t: Transfer, e: TransferEntry) {
 async function copyEntry(t: Transfer, e: TransferEntry, mounts: Mounts) {
   const to = await destinationOf(t, e, mounts)
   if (!to) return skip(t, e)
-  let name = segment(e.name)
+  // Docs, Sheets and Slides are .devdoc, .devsheet and .devslides files on the host.
+  let name = segment(isNativeKind(e.kind) ? hostName(e.name, e.kind, !!to.mount) : e.name)
   // Top-level conflicts follow the chosen policy; nested entries go into new folders.
   if (e.parent === null) {
     const clash = await existing(t, to, name)
@@ -326,6 +335,38 @@ async function copyEntry(t: Transfer, e: TransferEntry, mounts: Mounts) {
         const x = await mounted.index(tx, m, to.item!.id, placed, st)
         await tx.change.create({ data: { actor: t.actor, action: 'transfer', item: x.id, mount: m.id } })
         await mounted.queueIndex(tx, [x])
+        await record(tx, t, e, x.id, size)
+      })
+      recorded = true
+    } else if (isNativeKind(e.kind)) {
+      // A native file from a mount becomes a My Drive document with that body as version 1.
+      const body = await nativeBody(staging, e.name)
+      await write(async (tx) => {
+        check((await quota(tx, owner, size)).allowed, 'Storage quota exceeded', 409, 'quota')
+        const x = await tx.item.create({
+          data: {
+            kind: e.kind,
+            owner,
+            parent: to.item?.id ?? null,
+            name: validName(name),
+            head: body.text ? 1 : 0,
+            size: body.text ? size : 0n,
+          },
+        })
+        if (body.text) {
+          await tx.revision.create({
+            data: {
+              item: x.id,
+              number: 1,
+              author: t.actor,
+              size,
+              body: body.text,
+              format: body.format,
+            },
+          })
+          await tx.job.create({ data: { type: 'index', key: x.id + ':1' } })
+        }
+        await event(tx, t.actor, 'transfer', x.id)
         await record(tx, t, e, x.id, size)
       })
       recorded = true
@@ -443,7 +484,26 @@ async function openSource(e: TransferEntry, mounts: Mounts): Promise<Source> {
     }
   }
   const x = await db.item.findUniqueOrThrow({ where: { id: e.item! } })
-  const rev = await db.revision.findUnique({ where: { item_number: { item: x.id, number: x.head } } })
+  const rev = x.head
+    ? await db.revision.findUnique({ where: { item_number: { item: x.id, number: x.head } } })
+    : null
+  if (isNativeKind(x.kind)) {
+    // A document's current version is its body; a never-saved document is an empty file.
+    const text = Buffer.from(rev?.body ?? '', 'utf8')
+    return {
+      read: async function* () {
+        yield text
+      },
+      size: text.length,
+      digest: null,
+      mode: null,
+      verify: async () => {
+        const now = await db.item.findUnique({ where: { id: x.id } })
+        if (now?.head !== x.head)
+          throw new Fault('“' + e.name + '” changed while copying. Nothing was moved.', 409)
+      },
+    }
+  }
   check(rev?.key, '“' + e.name + '” has no stored content', 409)
   const key = rev.key
   return {
@@ -457,6 +517,33 @@ async function openSource(e: TransferEntry, mounts: Mounts): Promise<Source> {
         throw new Fault('“' + e.name + '” changed while copying. Nothing was moved.', 409)
     },
   }
+}
+/** Destination name of a native file: with its extension in a mount, without it in My Drive. */
+function hostName(name: string, kind: string, toMount: boolean) {
+  if (toMount) return nativeName(name, kind)
+  const ext = nativeExtension(kind)!
+  return name.toLowerCase().endsWith(ext) && name.length > ext.length ? name.slice(0, -ext.length) : name
+}
+/** Reads and validates a staged native file before it becomes a My Drive document. */
+async function nativeBody(staging: string, label: string) {
+  const st = await fs().lstat(staging)
+  check(st.size <= BODY_LIMIT, '“' + label + '” is too large to open as a document', 409)
+  const text = (await fs().readFile(staging)).toString('utf8').replace(/^\uFEFF/, '')
+  await fs()
+    .unlink(staging)
+    .catch(() => {})
+  if (!text) return { text: '', format: null }
+  const kind = mountedKind(label, false)
+  const r = inspect(text, kind)
+  check(
+    r.status === 'ok',
+    '“' +
+      label +
+      '” isn’t a valid ' +
+      (kind === 'doc' ? 'document' : kind === 'sheet' ? 'spreadsheet' : 'presentation'),
+    409,
+  )
+  return { text, format: r.version }
 }
 /** Writes a source stream to a staging file in bounded chunks and returns its SHA-256. */
 async function stream(source: AsyncIterable<Buffer | string>, to: string) {

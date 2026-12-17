@@ -2,7 +2,8 @@ import { open } from 'node:fs/promises'
 import { db, write } from '../../../packages/database/src/client'
 import { archive, entries, file } from '../../../packages/storage/src/local'
 import { extractText } from '../../../packages/editors/src/model/extractText'
-import { indexable } from '../../../packages/domain/src/policy'
+import { indexable, isNativeKind } from '../../../packages/domain/src/policy'
+import { BODY_LIMIT } from '../../../packages/editors/src/schema'
 import { markOffline, probe, locate, safe } from '../../../packages/storage/src/mounted'
 import { fs } from '../../../packages/storage/src/fs'
 const LIMIT = 65536
@@ -49,8 +50,9 @@ export async function indexMounted(mount: string, rest: string) {
   const [item, version] = rest.split(':')
   const head = Number(version)
   const x = await db.item.findUnique({ where: { id: item } })
-  if (!x || x.mount !== mount || x.head !== head || x.kind !== 'file' || x.trashed) return
-  if (!indexable(x.name)) return
+  if (!x || x.mount !== mount || x.head !== head || x.trashed) return
+  const native = isNativeKind(x.kind)
+  if (!native && (x.kind !== 'file' || !indexable(x.name))) return
   const m = await db.mount.findUnique({ where: { id: mount } })
   if (!m || m.disabled) return
   const p = await probe(m)
@@ -72,7 +74,19 @@ export async function indexMounted(mount: string, rest: string) {
   )
     return
   let content = ''
-  if (/\.zip$/i.test(x.name)) content = (await archive(loc.abs).catch(() => [])).join('\n')
+  if (native) {
+    // Docs, Sheets and Slides on the host index their text, like My Drive. Invalid files index empty.
+    if (st.size <= BODY_LIMIT)
+      content = extractText(
+        (
+          await fs()
+            .readFile(loc.abs)
+            .catch(() => Buffer.alloc(0))
+        )
+          .toString('utf8')
+          .replace(/^\uFEFF/, ''),
+      )
+  } else if (/\.zip$/i.test(x.name)) content = (await archive(loc.abs).catch(() => [])).join('\n')
   else {
     const chunks: Buffer[] = []
     let size = 0

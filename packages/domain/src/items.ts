@@ -13,7 +13,7 @@ import { conflict, forbidden, quotaExceeded, staleHead, unavailable } from './er
 import { checkBody, editorFlags, formatInfo, headFormat, upgradeForRestore } from './formats'
 import {
   acceptDraft,
-  clearAfterSave,
+  clearSavedDraft,
   copiedRevision,
   decideSave,
   isTombstone,
@@ -532,30 +532,6 @@ async function authorize(
     baseNumber: base,
     nextBody: body,
   })
-}
-
-/** Clear only what the save acknowledged; edits typed while it was in flight stay. */
-async function clearSavedDraft(
-  tx: Tx,
-  item: string,
-  user: string,
-  b: { session: string; sequence?: number; value: string; device?: string },
-  revision: number,
-  format = 1,
-) {
-  const key = { item_user_session: { item, user, session: b.session } }
-  const stored = await tx.draft.findUnique({ where: key, select: { sequence: true } })
-  const c = clearAfterSave(stored, b.sequence)
-  if (c.action === 'legacy')
-    await tx.draft.deleteMany({ where: { item, user, session: b.session, body: b.value } })
-  if (c.action === 'tombstone') {
-    const data = { base: revision, body: TOMBSTONE, sequence: c.sequence, format }
-    await tx.draft.upsert({
-      where: key,
-      create: { item, user, session: b.session, ...data, device: b.device ?? '' },
-      update: data,
-    })
-  }
 }
 
 const iso = (d: Date | null | undefined) => d?.toISOString() ?? null

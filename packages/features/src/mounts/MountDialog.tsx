@@ -17,7 +17,12 @@ type Settings = {
   watch: boolean
   retention: number
   links: boolean
+  versions: boolean
+  versionCount: number
+  versionDays: number
+  versionShare: number
 }
+const versionDefaults = { versions: true, versionCount: 30, versionDays: 30, versionShare: 10 }
 const steps = ['Choose a directory', 'Configure access', 'Review and confirm']
 
 /** Searches accounts by name or email and lists chosen members with a Viewer or Editor role. */
@@ -181,6 +186,58 @@ function Options({ v, set }: { v: Settings; set: (v: Settings) => void }) {
           <small>Trashed items stay in a hidden .devdrive folder on the same disk until then.</small>
         </label>
       )}
+      {v.writable && (
+        <fieldset className="versions">
+          <legend>Version history</legend>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={v.versions}
+              onChange={(e) => set({ ...v, versions: e.target.checked })}
+            />
+            Keep replaced content as versions
+          </label>
+          {v.versions ? (
+            <div className="row wrap">
+              <label>
+                Versions per file
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={v.versionCount}
+                  onChange={(e) => set({ ...v, versionCount: Number(e.target.value) })}
+                />
+              </label>
+              <label>
+                Keep for (days)
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={v.versionDays}
+                  onChange={(e) => set({ ...v, versionDays: Number(e.target.value) })}
+                />
+              </label>
+              <label>
+                Disk limit (% of disk, 0 for none)
+                <input
+                  type="number"
+                  min={0}
+                  max={90}
+                  value={v.versionShare}
+                  onChange={(e) => set({ ...v, versionShare: Number(e.target.value) })}
+                />
+              </label>
+            </div>
+          ) : null}
+          <small className="muted">
+            {v.versions
+              ? 'Saving, restoring or uploading a new version keeps the previous content in a hidden .devdrive folder on the same disk. Named versions are kept past the count and age limits. When the disk limit is reached, the oldest unnamed versions are removed first, then replaced content goes to trash instead.'
+              : 'Replaced content goes to trash instead of version history.'}
+          </small>
+        </fieldset>
+      )}
       <label className="check">
         <input
           type="checkbox"
@@ -234,8 +291,20 @@ export function MountDialog({
             watch: edit.watch,
             retention: edit.retention,
             links: edit.links,
+            versions: edit.versions ?? versionDefaults.versions,
+            versionCount: edit.versionCount ?? versionDefaults.versionCount,
+            versionDays: edit.versionDays ?? versionDefaults.versionDays,
+            versionShare: edit.versionShare ?? versionDefaults.versionShare,
           }
-        : { name: '', writable: false, hidden: false, watch: true, retention: 30, links: false },
+        : {
+            name: '',
+            writable: false,
+            hidden: false,
+            watch: true,
+            retention: 30,
+            links: false,
+            ...versionDefaults,
+          },
     ),
     [members, setMembers] = useState<MountMember[]>(edit?.members ?? []),
     [error, fail] = useState(''),
@@ -327,6 +396,16 @@ export function MountDialog({
                 <>
                   <dt>Trash</dt>
                   <dd>Kept for {v.retention} days</dd>
+                  <dt>Version history</dt>
+                  <dd>
+                    {v.versions
+                      ? v.versionCount +
+                        ' versions per file for ' +
+                        v.versionDays +
+                        ' days' +
+                        (v.versionShare ? ', up to ' + v.versionShare + '% of the disk' : '')
+                      : 'Off · replaced content goes to trash'}
+                  </dd>
                 </>
               )}
             </dl>

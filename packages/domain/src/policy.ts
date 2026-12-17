@@ -176,7 +176,8 @@ export function mountedCapabilities(level: number): Capabilities {
     level,
     view: level >= 1,
     comment: level >= 1,
-    suggest: false,
+    // Suggestions are stored inside the document, so they need write access to the host file.
+    suggest: level >= 2,
     edit: level >= 2,
     accept: level >= 2,
     share: false,
@@ -185,6 +186,31 @@ export function mountedCapabilities(level: number): Capabilities {
     download: level >= 1,
     present: level >= 1,
   }
+}
+/** Host file extensions of DevDrive Docs, Sheets and Slides stored in mounted folders. */
+export const NATIVE_EXTENSIONS = { doc: '.devdoc', sheet: '.devsheet', slides: '.devslides' } as const
+export type NativeKind = keyof typeof NATIVE_EXTENSIONS
+/** Editor kind of a mounted host file, decided by its extension; null for every other file. */
+export function nativeKind(name: string): NativeKind | null {
+  const lower = name.toLowerCase()
+  for (const [kind, ext] of Object.entries(NATIVE_EXTENSIONS))
+    if (lower.endsWith(ext) && lower.length > ext.length) return kind as NativeKind
+  return null
+}
+export const isNativeKind = (kind: string): kind is NativeKind => kind in NATIVE_EXTENSIONS
+export const nativeExtension = (kind: string) =>
+  (NATIVE_EXTENSIONS as Record<string, string>)[kind] ?? null
+/** Kind of a mounted entry: folder, a native editor kind by extension, or a plain file. */
+export const mountedKind = (name: string, dir: boolean) =>
+  dir ? 'folder' : (nativeKind(name) ?? 'file')
+/**
+ * Name for a native file in a mounted folder. The extension always matches the kind, so a rename
+ * can't turn a document into a plain file by accident; a missing extension is added.
+ */
+export function nativeName(wanted: string, kind: string) {
+  const ext = nativeExtension(kind)
+  if (!ext) return wanted
+  return nativeKind(wanted) === kind ? wanted : wanted + ext
 }
 /** File names whose content is extracted for full-text search: text, code and ZIP listings. */
 export const indexable = (name: string) =>

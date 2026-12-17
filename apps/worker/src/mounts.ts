@@ -10,6 +10,7 @@ import { discard } from '../../../packages/storage/src/transfers'
 import { finishTrash, forget, purge } from '../../../packages/storage/src/trash'
 import { fs } from '../../../packages/storage/src/fs'
 import { Watchers } from '../../../packages/storage/src/watch'
+import * as versions from '../../../packages/storage/src/versions'
 import { directory, measure, scan } from './reconciliation'
 import { indexMounted } from './indexing'
 
@@ -60,6 +61,11 @@ export async function recover(mount: string, base: string) {
     const had = source ? !!(await exists(source).catch(() => null)) : false
     const has = target ? !!(await exists(target).catch(() => null)) : false
     const m = await db.mount.findUniqueOrThrow({ where: { id: mount } })
+    // Replacing a file's content keeps the old content as a version; recovery finishes or reverses it.
+    if (op.kind === 'save' || op.kind === 'restore-version' || (op.kind === 'upload' && op.item)) {
+      await versions.recoverReplace(op, m, base)
+      continue
+    }
     if (op.kind === 'purge') {
       if (had) await settle(op.id, 'abandoned')
       else
@@ -103,6 +109,7 @@ export async function run(type: string, key: string) {
   else if (type === 'mount-usage') await measure(mount)
   else if (type === 'mount-unlink') await discard(mount, rest)
   else if (type === 'mount-index') await indexMounted(mount, rest)
+  else if (type === 'mount-versions') await pruneVersions(mount)
   else if (type === 'mount-purge') {
     const entry = await db.mountTrashEntry.findUnique({ where: { id: key } })
     if (!entry || entry.expires > new Date()) return false
@@ -122,12 +129,35 @@ export async function run(type: string, key: string) {
   }
   return false
 }
-/** Queues retention purges and staging cleanup. Called from the worker cleanup cycle. */
-export async function expire(tx: Tx) {
+/**
+ * Applies a mount's version limits and measures version storage. Pruning deletes files, so it
+ * pauses while the mount is offline, read-only or disabled.
+ */
+export async function pruneVersions(id: string, now = Date.now()) {
+  const m = await db.mount.findUnique({ where: { id } })
+  if (!m || m.disabled || !m.writable || !m.available) return
+  const p = await probe(m)
+  if (!p.ok) return markOffline(m, p.error)
+  await versions.prune(m, p.base, now)
+  await db.mount.update({
+    where: { id },
+    data: { versionBytes: BigInt(await versions.measure(p.base)) },
+  })
+}
+/** When each mount's versions were last pruned by this worker. */
+const pruned = new Map<string, number>()
+/** Queues retention purges and version pruning. Called from the worker cleanup cycle. */
+export async function expire(tx: Tx, now = Date.now()) {
   for (const e of await tx.mountTrashEntry.findMany({
     where: { expires: { lt: new Date() } },
     take: 50,
   }))
     await enqueue(tx, 'mount-purge', e.id)
+  // Version limits are applied hourly; saving also makes room under the cap at once.
+  for (const m of await tx.mount.findMany({ where: { disabled: false, writable: true } })) {
+    if (now - (pruned.get(m.id) ?? 0) < 60 * minute) continue
+    pruned.set(m.id, now)
+    await enqueue(tx, 'mount-versions', m.id)
+  }
 }
 export const isMountJob = (type: string) => type.startsWith('mount-')

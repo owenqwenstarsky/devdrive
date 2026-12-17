@@ -8,12 +8,16 @@ import { check } from '../../domain/src/policy'
 import * as managed from './managed'
 import * as mounted from './mounted'
 import * as transfers from './transfers'
+import * as versions from './versions'
 
 export const backend = (x: { mount?: string | null }) => (x.mount ? 'mounted' : 'managed')
 
 export async function download(user: string, id: string, r: Request) {
   const x = await need(db, user, id)
-  return x.mount ? mounted.download(x, r) : managed.download(user, id, r)
+  if (!x.mount) return managed.download(user, id, r)
+  // An older version of a mounted file is served from its kept copy in .devdrive/versions.
+  const v = Number(new URL(r.url).searchParams.get('v'))
+  return v && v !== x.head ? versions.download(x, v, r) : mounted.download(x, r)
 }
 export async function begin(user: string, input: unknown) {
   const b = z

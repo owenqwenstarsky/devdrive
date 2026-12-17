@@ -9,6 +9,7 @@ import { setup, user } from '../../../packages/storage/src/fixture'
 import type { MemoryFs } from '../../../packages/storage/src/memory'
 import { run } from './mounts'
 import { scan } from './reconciliation'
+import { blankFile } from '../../../packages/editors/src/model/defaults'
 
 let fs: MemoryFs
 const lib = '/mounts/media/library'
@@ -66,5 +67,16 @@ describe('mounted search indexing', () => {
     expect(await work()).toBe(1)
     expect(text('notes.md')).toBeUndefined()
     expect(memory.tables.mount[0].available).toBe(false)
+  })
+  test('Docs, Sheets and Slides on the host index their text; invalid files index empty', async () => {
+    const f = blankFile('doc') as unknown as { tabs: { doc: { content: { content?: unknown[] }[] } }[] }
+    f.tabs[0].doc.content[0].content = [{ type: 'text', text: 'Roadmap for the harbour' }]
+    fs.file(lib + '/Plan.devdoc', JSON.stringify(f))
+    fs.file(lib + '/Broken.devsheet', '{oops')
+    const m = await register()
+    await browse(user('admin'), m.item, new URLSearchParams())
+    await work()
+    expect(text('Plan.devdoc')).toContain('Roadmap for the harbour')
+    expect(text('Broken.devsheet')).toBe('')
   })
 })

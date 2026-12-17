@@ -200,6 +200,16 @@ describe('mounted folders in Drive', () => {
     for (const shown of ['Rename', 'Move', 'Move to trash', 'Duplicate', 'Copy to…', 'Share'])
       expect(menu).toContain(shown)
   })
+  it('offers documents, spreadsheets and presentations, but not repositories, in writable mounts', async () => {
+    const m = summary({ writable: true, level: 2 })
+    await render(state([{ ...base, level: 2 }], [m]), ['files', 'root'])
+    await click(button('New'))
+    const kinds = [...host.querySelectorAll<HTMLInputElement>('dialog input[name=kind]')].map(
+      (i) => i.value,
+    )
+    expect(kinds).toEqual(['folder', 'doc', 'sheet', 'slides'])
+    expect(button('From template')).toBeTruthy()
+  })
   it('reports an outage instead of an empty folder', async () => {
     await render(state([base], [summary({ available: false })]), ['files', 'root'])
     expect(text()).toContain('This folder is unavailable')
@@ -295,6 +305,72 @@ describe('registration wizard', () => {
       members: [],
     })
     expect(done).toHaveBeenCalled()
+  })
+})
+
+describe('version settings', () => {
+  it('edits version limits for writable mounts', async () => {
+    const calls: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_: string, init: RequestInit) => {
+        calls.push(JSON.parse(String(init.body)))
+        return Response.json({ ok: true })
+      }),
+    )
+    const row = {
+      id: 'm',
+      name: 'Media',
+      root: 'media',
+      path: 'Media',
+      item: 'root',
+      writable: true,
+      hidden: false,
+      watch: true,
+      retention: 30,
+      disabled: false,
+      available: true,
+      error: null,
+      seen: '2026-01-01T00:00:00Z',
+      checked: '2026-01-01T00:00:00Z',
+      scanned: null,
+      trashBytes: 0,
+      members: [],
+      scan: null,
+      capacity: null,
+      indexed: 0,
+      trashCount: 0,
+      failed: 0,
+      trashWarning: false,
+      links: false,
+      versions: true,
+      versionCount: 30,
+      versionDays: 30,
+      versionShare: 10,
+      versionBytes: 0,
+    }
+    await act(async () => root.render(<MountDialog edit={row} close={vi.fn()} done={vi.fn()} />))
+    expect(text()).toContain('Version history')
+    const count = find('input[max="1000"]') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(count, '5')
+      count.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    // Turning versions off explains where replaced content goes instead.
+    const toggle = [...host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')].find((i) =>
+      i.parentElement?.textContent?.includes('Keep replaced content'),
+    )!
+    await click(toggle)
+    expect(text()).toContain('Replaced content goes to trash instead')
+    await click(toggle)
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    expect(calls[0]).toMatchObject({
+      op: 'update',
+      versions: true,
+      versionCount: 5,
+      versionDays: 30,
+      versionShare: 10,
+    })
   })
 })
 

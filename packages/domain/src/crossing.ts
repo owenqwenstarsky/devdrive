@@ -7,10 +7,10 @@ import type { Item, User } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import type { TransferInfo } from '../../contracts/src/client'
 import { event, need, path } from './access'
-import { check, Fault } from './policy'
+import { check, Fault, isNativeKind } from './policy'
 
 export const transferOps = new Set(['copyTo', 'moveTo', 'transfers', 'transferCancel'])
-const NATIVE = new Set(['doc', 'sheet', 'slides', 'repo'])
+const NATIVE = new Set(['repo'])
 const start = z.object({
   ids: z.array(z.string().min(1).max(100)).min(1).max(200),
   parent: z.string().min(1).max(100).nullish(),
@@ -98,12 +98,12 @@ export async function transferCommand(me: User, op: string, raw: Record<string, 
     // Moving needs the right to remove the original: Editor in a mount, owner in My Drive.
     await need(db, user, id, kind === 'move' ? (x.mount ? 2 : 3) : 1)
     check(!x.trashed, 'Item unavailable', 404)
+    check(!target?.mount || !NATIVE.has(x.kind), 'Repositories can’t be stored in mounted folders', 400)
     check(
-      !target?.mount || !NATIVE.has(x.kind),
-      'Documents, spreadsheets, presentations and repositories can’t be stored in mounted folders yet',
+      x.kind === 'file' || x.kind === 'folder' || isNativeKind(x.kind),
+      'Only files, folders, documents, spreadsheets and presentations can be copied here',
       400,
     )
-    check(x.kind === 'file' || x.kind === 'folder', 'Only files and folders can be copied here', 400)
     if (x.mount) {
       const m = await db.mount.findUniqueOrThrow({ where: { id: x.mount } })
       check(m.available, 'A mounted folder in this selection is unavailable. Try again later.', 503)
@@ -141,7 +141,7 @@ export async function transferCommand(me: User, op: string, raw: Record<string, 
           path: rel,
           device: entry?.device ?? null,
           inode: entry?.inode ?? null,
-          size: x.kind === 'file' ? x.size : 0n,
+          size: x.kind === 'folder' ? 0n : x.size,
         },
       })
       if (x.kind === 'folder') folders++

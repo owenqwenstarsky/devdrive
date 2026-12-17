@@ -968,6 +968,102 @@ function Toasts({ store }: { store: Store<Toast[]> }) {
   )
 }
 
+/**
+ * A mounted file changed on the host while it was open. The work stays safe; the person decides:
+ * keep it as a copy, open the host's version (keeping the work as a recoverable draft), or replace
+ * the host's version after confirming (the server keeps it as a version first).
+ */
+function HostChanged({
+  conflict,
+  controller,
+  host,
+  toast,
+}: {
+  conflict: NonNullable<SessionSnapshot['conflict']>
+  controller: SessionController
+  host: EditorHost
+  toast: (m: string, a?: Toast['action']) => void
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true)
+    try {
+      await fn()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="ed-banner" data-tone="warn" role="alert">
+      <strong>{conflict.missing ? 'Replaced on the host' : 'Changed on the host'}</strong>
+      <span>{conflict.message} Your changes are safe on this device.</span>
+      <span className="end" />
+      {confirming ? (
+        <>
+          <span>Replace the host’s version? It’s kept in version history.</span>
+          <button
+            type="button"
+            className="small danger"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                if (await controller.replaceLatest()) toast('Saved over the host’s version.')
+                setConfirming(false)
+              })
+            }
+          >
+            {busy ? 'Saving…' : 'Replace'}
+          </button>
+          <button type="button" className="small" onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="small primary"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                const x = await controller.saveConflictCopy()
+                if (x)
+                  toast('Saved your changes as “' + x.name + '”.', {
+                    label: 'Open',
+                    run: () => host.go(linkOf(x)),
+                  })
+              })
+            }
+          >
+            Save as a copy
+          </button>
+          {!conflict.missing && (
+            <>
+              <button
+                type="button"
+                className="small"
+                disabled={busy}
+                onClick={() => run(() => controller.reloadLatest())}
+              >
+                Reload latest
+              </button>
+              <button
+                type="button"
+                className="small"
+                disabled={busy}
+                onClick={() => setConfirming(true)}
+              >
+                Replace latest…
+              </button>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 function Banners({
   snap,
   controller,
@@ -1004,7 +1100,12 @@ function Banners({
         )}
       </div>,
     )
-  if (snap.conflict)
+  const conflict = snap.conflict
+  if (conflict?.kind === 'host-changed')
+    out.push(
+      <HostChanged key="host" conflict={conflict} controller={controller} host={host} toast={toast} />,
+    )
+  else if (snap.conflict)
     out.push(
       <div key="conflict" className="ed-banner" data-tone="warn" role="alert">
         <strong>Newer version saved</strong>
@@ -1377,9 +1478,11 @@ function ShellCommands({
       requires: 'edit',
       checked: () => !!snap.detail?.live,
       enabled: () =>
-        !snap.detail?.format?.collab
-          ? 'Live editing isn’t available for this file type'
-          : caps.owner || 'Only the owner can change live editing',
+        snap.item.mount
+          ? 'Live editing isn’t available for files in mounted folders'
+          : !snap.detail?.format?.collab
+            ? 'Live editing isn’t available for this file type'
+            : caps.owner || 'Only the owner can change live editing',
       run: () => setDialog({ type: 'live' }),
     },
     {

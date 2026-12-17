@@ -1,7 +1,7 @@
 // File-kind dispatcher: creates the editor session for the open file and renders the kind editor
 // inside the shared shell. The route in packages/features/src/App.tsx is keyed by item ID, so each
 // file gets a fresh session; drafts, recovery, history and saving live in session/.
-import { useMemo, type ComponentType } from 'react'
+import { useEffect, useMemo, type ComponentType } from 'react'
 import type { Open } from '../../features/src/App'
 import { DocEditor } from './docs/Editor'
 import { Workbook } from './sheets/Workbook'
@@ -77,6 +77,10 @@ export function Editors(props: Open) {
     [x, s, go, run, refresh, share],
   )
   const controller = useEditorSession(host, { diff: diffFiles })
+  // Mounted files: a newer version in the folder listing means the host changed the file.
+  useEffect(() => {
+    if (x.mount) controller.noticeHostChange(x.head)
+  }, [controller, x.mount, x.head])
   const Editor = editors[x.kind] ?? editors.doc
   return (
     <EditorShell

@@ -31,7 +31,7 @@ const x: Item = {
 }
 
 /** Minimal in-memory transport: one revision, accepts drafts. */
-function transport(level: number): SessionTransport {
+function transport(level: number, extra: Partial<Detail> = {}): SessionTransport {
   const body = JSON.stringify(fixtures.sheet.existing)
   const detail = async (): Promise<Detail> => ({
     head: 1,
@@ -55,6 +55,7 @@ function transport(level: number): SessionTransport {
       present: true,
     },
     live: false,
+    ...extra,
   })
   const fail = async () => {
     throw new Error('not used in this test')
@@ -121,10 +122,10 @@ let root: Root
 let container: HTMLDivElement
 let controller: SessionController
 
-async function mount(level: number) {
-  const state = { me, items: [x] } as unknown as State
+async function mount(level: number, item: Item = x, extra: Partial<Detail> = {}) {
+  const state = { me, items: [item] } as unknown as State
   const host: EditorHost = {
-    item: x,
+    item,
     state,
     go: vi.fn(),
     run: async (fn) => void (await fn()),
@@ -132,7 +133,7 @@ async function mount(level: number) {
     share: vi.fn(),
   }
   controller = new SessionController(host, {
-    transport: transport(level),
+    transport: transport(level, extra),
     journal: Journal.memory(),
     origin: 'https://drive.test',
     device: 'Test device',
@@ -268,5 +269,52 @@ describe('editor shell', () => {
     expect(controller.getSnapshot().dirty).toBe(false)
     // No Save version button for people who cannot edit.
     expect($$('.ed-file button').some((b) => b.textContent === 'Save version')).toBe(false)
+  })
+
+  test('mounted files: history shows kept, not-kept and unavailable versions', async () => {
+    const mounted = { ...x, mount: 'm1', name: 'Budget.devsheet', head: 5 }
+    await mount(3, mounted, {
+      head: 5,
+      deleteVersions: true,
+      revisions: [
+        { number: 5, created: '2026-12-05', size: 10, author: 'ann' },
+        { number: 4, created: '2026-12-04', size: 10, author: 'ann', available: false, host: true },
+        { number: 3, created: '2026-12-03', size: 0, available: false, host: true, count: 2 },
+        { number: 1, created: '2026-12-01', size: 10, available: true },
+        { number: 0, created: '2026-11-30', size: 10, available: false },
+      ],
+    })
+    await click($('[aria-label="Version history"]')!)
+    const panel = $('.ed-history')!.textContent!
+    expect(panel).toContain('Replaced on the host (not kept)')
+    expect(panel).toContain('2 versions changed on the host (not kept)')
+    expect(panel).toContain('On the host')
+    expect(panel).toContain('Unavailable')
+    // Administrators can delete kept versions, never the current one.
+    expect($('[aria-label="Delete version 1"]')).not.toBeNull()
+    expect($('[aria-label="Delete version 5"]')).toBeNull()
+  })
+
+  test('mounted files: a host change offers a copy, reload or replace', async () => {
+    const mounted = { ...x, mount: 'm1', name: 'Budget.devsheet' }
+    await mount(3, mounted)
+    await act(async () => {
+      const t = (controller.getSnapshot().model as SheetFile).tabs[0]
+      controller.apply({
+        ops: [set(['tabs', t.id, 'cells', t.rows[0] + ':' + t.cols[0]], { v: 'mine' })],
+        label: 'Edit',
+      })
+      controller.noticeHostChange(2)
+    })
+    expect($('.ed-banner[role=alert]')!.textContent).toContain('Changed on the host')
+    const labels = $$('.ed-banner button').map((b) => b.textContent)
+    for (const label of ['Save as a copy', 'Reload latest', 'Replace latest…'])
+      expect(labels).toContain(label)
+    await click($$('.ed-banner button').find((b) => b.textContent === 'Replace latest…')!)
+    expect($('.ed-banner[role=alert]')!.textContent).toContain('It’s kept in version history')
+    // Live editing is explained as unavailable for mounted files.
+    expect(registry.state(registry.all().find((c) => c.id === 'file.live')!)).toBe(
+      'Live editing isn’t available for files in mounted folders',
+    )
   })
 })
