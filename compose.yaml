@@ -1,7 +1,7 @@
 name: devdrive
-x-build: &build
-  context: .
-  dockerfile: docker/DevDrive.Dockerfile
+# Services run the prebuilt release images. DEVDRIVE_VERSION in .env pins the release, and
+# scripts/update changes it. To build from this checkout instead, add compose.build.yaml:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
 x-database: &database
   DATABASE_URL: postgresql://drive:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/drive
 x-common: &common
@@ -27,27 +27,21 @@ services:
       retries: 30
     restart: unless-stopped
   migrate:
-    build:
-      <<: *build
-      target: base
+    image: ghcr.io/owenqwenstarsky/devdrive-migrate:${DEVDRIVE_VERSION:-latest}
     environment: *database
     depends_on:
       db:
         condition: service_healthy
     command: ["pnpm","migrate"]
   git:
-    build:
-      <<: *build
-      target: git
+    image: ghcr.io/owenqwenstarsky/devdrive-git:${DEVDRIVE_VERSION:-latest}
     environment: *common
     depends_on: *deps
     volumes:
       - repositories:/data/git
     restart: unless-stopped
   worker:
-    build:
-      <<: *build
-      target: worker
+    image: ghcr.io/owenqwenstarsky/devdrive-worker:${DEVDRIVE_VERSION:-latest}
     environment: *common
     depends_on: *deps
     volumes:
@@ -55,9 +49,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 90s
   web:
-    build:
-      <<: *build
-      target: web
+    image: ghcr.io/owenqwenstarsky/devdrive-web:${DEVDRIVE_VERSION:-latest}
     environment:
       <<: *common
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}

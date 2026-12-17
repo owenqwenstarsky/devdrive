@@ -4,7 +4,22 @@ The macOS package uses the shared renderer, a sandboxed preload and a private dr
 
 With workspace dependencies installed and the Prisma client generated, the desktop bundle script builds renderer, preload and main with esbuild. The root desktop command invokes electron-builder for macOS. Packaging may download Electron binaries. For a local unsigned artifact disable automatic certificate discovery with CSC_IDENTITY_AUTO_DISCOVERY=false. Never distribute an unsigned development artifact as a verified release.
 
-For a separately approved release, use a dedicated signing environment with Developer ID credentials, hardened runtime, reviewed entitlements and Apple notarization. Verify the signature, stapled ticket and clean-machine installation. Keep signing secrets outside the repository and shell history. Windows and Linux packaging profiles and automatic updates are future work.
+For a separately approved release, use a dedicated signing environment with Developer ID credentials, hardened runtime, reviewed entitlements and Apple notarization. Verify the signature, stapled ticket and clean-machine installation. Keep signing secrets outside the repository and shell history. Windows and Linux packaging profiles are future work.
+
+## Updates
+
+CI publishes the app to GitHub Releases on every green push to `master` (Apple silicon only). Each release has `DevDrive-<version>-arm64.dmg` for first installs, `DevDrive-<version>-arm64.zip` for updates, and `latest-mac.json` with the version and each file's size and SHA-256. The app is not signed with a Developer ID. The first time you open it, Control-click it in Applications and choose Open. After that, updates install without that step.
+
+A release build checks `releases/latest/download/latest-mac.json` 15 seconds after starting and every six hours. The menu bar icon shows the version and offers Check for Updates at any time.
+
+1. When a newer release exists, the app asks: Update, What’s New, or Later. Later doesn't ask again for that version until you choose Update to <version> in the menu bar or a newer release appears. Nothing downloads before you choose Update.
+2. It downloads the ZIP into `updates` in the user data folder and refuses it unless the size and SHA-256 match `latest-mac.json`. Then it unpacks the ZIP with `ditto` and checks that the bundle is DevDrive and has the expected version.
+3. It asks to Restart Now or Later. Later installs the update the next time you quit. Quitting still asks about unsaved changes first, and choosing Stay cancels the restart.
+4. After the app quits, a small helper moves the old bundle aside and moves the new one in. If the move fails, it puts the old bundle back. Then it clears the quarantine flag and, for Restart Now, opens the app. Its output goes to `updates/install.log`.
+
+The app can't replace itself when it is running from the disk image or from a translocated copy (opened from Downloads without moving it), or when its folder isn't writable. In those cases it offers the release page instead. Move DevDrive to Applications and update from there.
+
+The app also compares itself with the signed-in server through `GET /api/v1/version`. If the server needs a newer app, it offers to check for updates. If the app needs a newer server, it tells you to ask the server's administrator. Each warning appears once per server and version while the app runs. Development builds (`app.isPackaged` false) skip automatic checks and these warnings.
 
 Select folders only after checking the account and destination. Local files inside selected paths can upload. The root is ~/DevDrive followed by a per-account directory. The client compares hashes and server revision IDs. Hidden files and Git internals are skipped. Do not point a second sync product at these paths.
 

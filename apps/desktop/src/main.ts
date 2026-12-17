@@ -39,6 +39,18 @@ import {
 } from './policy'
 import { z } from 'zod'
 import {
+  CHECK_EVERY,
+  blockerMessage,
+  bundlePath,
+  createUpdater,
+  installBlocker,
+  menuLabel,
+  releasePage,
+  serverCompatibility,
+  systemSteps,
+} from './updater'
+import { MIN_SERVER } from '../../../packages/contracts/src/version'
+import {
   ACCOUNT_PATTERN,
   CACHE_LIMITS,
   ITEM_PATTERN,
@@ -53,7 +65,8 @@ protocol.registerSchemesAsPrivileged([
 ])
 let tray: Tray,
   win: BrowserWindow,
-  quitting = false
+  quitting = false,
+  updater: ReturnType<typeof createUpdater> | undefined
 const assets = new Set([
   'index.html',
   'renderer.js',
@@ -288,8 +301,12 @@ function secure(contents: WebContents, main: boolean) {
       detail: 'Some changes have not been saved to the server or to this Mac yet.',
     })
     if (choice === 0) e.preventDefault()
-    // Staying cancels a quit: closing the window must hide it again, not destroy it.
-    else quitting = false
+    // Staying cancels a quit: closing the window must hide it again, not destroy it. A prepared
+    // update then installs at the next quit without reopening the app by surprise.
+    else {
+      quitting = false
+      updater?.stay()
+    }
   })
   contents.on('context-menu', (_e, params) => showContextMenu(contents, params))
 }
@@ -391,6 +408,7 @@ app.whenReady().then(async () => {
         if (win.isMinimized()) win.restore()
         win.show()
         win.focus()
+        void checkServer()
         return instance
       }
       case 'logout':
@@ -423,14 +441,20 @@ app.whenReady().then(async () => {
     .resize({ width: 22, height: 16 })
   tray = new Tray(icon)
   tray.setToolTip('DevDrive')
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Open DevDrive', click: () => win.show() },
-      { label: 'Quit', click: () => app.quit() },
-    ]),
-  )
+  updater = createDesktopUpdater()
+  trayMenu()
   app.on('activate', () => win.show())
   await win.loadURL('drive://app/')
+  // Release builds look for updates shortly after starting and every few hours after that, and
+  // check that the signed-in server and this app still work together.
+  if (app.isPackaged) {
+    const periodic = () => {
+      void updater?.check()
+      void checkServer()
+    }
+    setTimeout(periodic, 15000)
+    setInterval(periodic, CHECK_EVERY)
+  }
   let last = ''
   setInterval(async () => {
     if (origin)
@@ -447,3 +471,137 @@ app.whenReady().then(async () => {
   }, 60000)
 })
 app.on('before-quit', () => (quitting = true))
+// The quit can no longer be cancelled here, so a prepared update is handed to the install helper.
+app.on('will-quit', () => updater?.quitting())
+
+function trayMenu() {
+  const state = updater?.state ?? { kind: 'idle' as const }
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open DevDrive', click: () => win.show() },
+      { type: 'separator' },
+      { label: 'DevDrive ' + app.getVersion(), enabled: false },
+      {
+        label: menuLabel(state),
+        enabled: state.kind !== 'checking' && state.kind !== 'downloading',
+        click: () => void updater?.act(),
+      },
+      { type: 'separator' },
+      { label: 'Quit', click: () => app.quit() },
+    ]),
+  )
+}
+/** Shows an alert even while the window is hidden (DevDrive keeps running in the menu bar). */
+const ask = async (options: Electron.MessageBoxOptions) =>
+  (await dialog.showMessageBox(options)).response
+function createDesktopUpdater() {
+  const bundle = bundlePath(process.execPath)
+  const steps = systemSteps({ root: join(app.getPath('userData'), 'updates'), get: fetch, bundle })
+  if (app.isPackaged) void steps.cleanup()
+  return createUpdater({
+    version: app.getVersion(),
+    fetch,
+    blocker: async () =>
+      installBlocker({
+        packaged: app.isPackaged,
+        platform: process.platform,
+        bundle,
+        writable: await steps.writable(),
+      }),
+    prepare: steps.prepare,
+    install: steps.install,
+    quit: () => app.quit(),
+    ui: {
+      async offer(manifest, current) {
+        const choice = await ask({
+          type: 'info',
+          message: 'DevDrive ' + manifest.version + ' is available',
+          detail:
+            'You have ' +
+            current +
+            '. DevDrive downloads the update in the background, then asks before restarting.',
+          buttons: ['Update', 'What’s New', 'Later'],
+          defaultId: 0,
+          cancelId: 2,
+        })
+        if (choice === 1) void shell.openExternal(releasePage(manifest.version))
+        return choice === 0 ? 'update' : 'later'
+      },
+      async ready(manifest) {
+        const choice = await ask({
+          type: 'info',
+          message: 'DevDrive ' + manifest.version + ' is ready to install',
+          detail:
+            'Restart now to finish. If you choose Later, it installs the next time you quit DevDrive.',
+          buttons: ['Restart Now', 'Later'],
+          defaultId: 0,
+          cancelId: 1,
+        })
+        return choice === 0 ? 'restart' : 'later'
+      },
+      upToDate: (version) =>
+        void ask({
+          type: 'info',
+          message: 'DevDrive is up to date',
+          detail: 'You have the newest version, ' + version + '.',
+        }),
+      blocked: (manifest, blocker) =>
+        void ask({
+          type: 'warning',
+          message: 'DevDrive ' + manifest.version + ' can’t be installed automatically',
+          detail: blockerMessage[blocker],
+          buttons: ['Open Release Page', 'Cancel'],
+          defaultId: 0,
+          cancelId: 1,
+        }).then((choice) => {
+          if (choice === 0) void shell.openExternal(releasePage(manifest.version))
+        }),
+      failed: (message) => void ask({ type: 'warning', message: 'Update failed', detail: message }),
+      changed(state) {
+        trayMenu()
+        win.setProgressBar(state.kind === 'downloading' ? state.fraction : -1)
+      },
+    },
+  })
+}
+/** Warns once per server and problem when this app and the signed-in server don't fit together. */
+const warned = new Set<string>()
+async function checkServer() {
+  if (!app.isPackaged || !origin) return
+  const instance = origin
+  const { server, result } = await serverCompatibility(fetch, instance, app.getVersion())
+  if (!server || (result !== 'update-app' && result !== 'update-server')) return
+  const key = [instance, result, server.version].join(' ')
+  if (warned.has(key)) return
+  warned.add(key)
+  if (result === 'update-app') {
+    const choice = await ask({
+      type: 'warning',
+      message: 'This server needs a newer DevDrive',
+      detail:
+        new URL(instance).host +
+        ' runs DevDrive ' +
+        server.version +
+        ', which needs DevDrive ' +
+        server.minDesktop +
+        ' or later. You have ' +
+        app.getVersion() +
+        '. Some things may not work until you update.',
+      buttons: ['Check for Updates', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    if (choice === 0) void updater?.check(true)
+  } else
+    await ask({
+      type: 'warning',
+      message: 'Your DevDrive server needs an update',
+      detail:
+        new URL(instance).host +
+        ' runs DevDrive ' +
+        server.version +
+        '. This app needs ' +
+        MIN_SERVER +
+        ' or later, so some things may not work. Ask the server’s administrator to update it.',
+    })
+}

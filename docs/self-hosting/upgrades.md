@@ -1,8 +1,50 @@
 # Upgrades
 
-Record the installed source revision and images. Review new SQL migrations for compatibility, free space and any manual prerequisites. Make a consistent backup and rehearse restoring it first. Pause traffic, stop web, Git and worker writers, then build the reviewed revision and run its migration service. Check the migration result before restarting dependent services. Never use a schema reset against stored data.
+Every change merged to `master` that passes CI is published as a release, for example `0.1.57`. Each release has prebuilt server images on GitHub Container Registry (`ghcr.io/owenqwenstarsky/devdrive-{migrate,web,worker,git}`, for linux/amd64 and linux/arm64) and a macOS app. A server runs the release named by `DEVDRIVE_VERSION` in `.env`.
 
-After upgrade verify account access, inherited permissions, blob digests, clone and push, stale merge rejection, editor history and worker recovery using a dedicated test account. If the schema is incompatible with the prior version, roll back using the old code and fresh volumes restored from the pre-upgrade backup. Keep new writes paused until the decision is made.
+## Finding out about updates
+
+Administration → Instance shows the running version and, when a newer release exists, its release notes and the command to install it. The server asks GitHub at most every six hours. Set `DEVDRIVE_UPDATE_CHECK=0` to turn this off. From the server, `scripts/update --check` prints the running and newest versions without changing anything.
+
+## Updating the server
+
+From the DevDrive checkout on the server, run:
+
+```sh
+scripts/update            # newest release
+scripts/update 0.1.57     # a specific release
+```
+
+It shows what will happen and asks before doing anything. Then it:
+
+1. Fetches release tags and checks that the release exists. It refuses if tracked files in the checkout were changed; keep local settings in `.env` or `compose.override.yaml` instead.
+2. Downloads the new images while the current version keeps running.
+3. Runs `scripts/backup` into `backups/pre-<version>-<time>`. Web, worker and Git stop here and stay stopped. PostgreSQL keeps running.
+4. Checks out the release tag, so `compose.yaml` and the scripts match the images, and sets `DEVDRIVE_VERSION` in `.env`.
+5. Starts the release. The `migrate` service applies database migrations before web, worker and Git start.
+6. Waits up to three minutes for `/api/v1/version` on the local port to report the new version.
+
+If any step after the backup fails, it stops web, worker and Git again so nothing more is written, and prints the exact rollback steps. Options: `--yes` skips the question (for unattended use), `--skip-backup` skips step 3 (not recommended), `--allow-downgrade` permits an older release, and `--help` lists them all.
+
+Before a release with new migrations, read its notes for manual prerequisites and check free disk space: the backup needs room for the database, files and repositories. Move each backup to encrypted off-server storage (see [Backup and recovery](backup-restore.md)). Never use a schema reset against stored data.
+
+After an update, check sign-in, a file download, a Git clone and push, and editor history using a dedicated test account.
+
+## Rolling back
+
+Migrations only move forward, so going back to an older release means restoring the backup made before the update:
+
+1. Keep web, worker and Git stopped (`docker compose stop web worker git`).
+2. Check out the previous revision (`scripts/update` prints it), and set `DEVDRIVE_VERSION` back in `.env`.
+3. If the migration had already changed the database, restore `backups/pre-<version>-<time>` into a fresh project as described in [Backup and recovery](backup-restore.md), verify it, and switch over. If the migration never ran, `docker compose up -d` is enough.
+
+## Building from source
+
+To run unreleased changes, build the images from the checkout with `docker compose -f compose.yaml -f compose.build.yaml up -d --build`. Source builds report the version `dev`, so they show no update notice, and `scripts/update` treats them as unknown. Running `scripts/update` later switches the server back to release images. Before an upgrade between source builds, record the revision, review new SQL migrations, make a backup with `scripts/backup`, then build and start the new revision.
+
+## Desktop app
+
+The macOS app checks for a new release when it starts and every six hours. It asks before downloading, and again before restarting. It also warns when it is too old for the server it is signed in to, or the server is too old for it. See [Desktop packaging](../desktop.md#updates).
 
 ## Editor overhaul (migration 0003)
 
