@@ -45,6 +45,17 @@ export async function activity(tx: Tx, me: User, id: string): Promise<ActivityEn
       })
     ).map((u) => [u.id, u.handle]),
   )
+  const clients = [...new Set(rows.map((r) => r.via).filter((v): v is string => !!v))]
+  const agents = new Map(
+    clients.length
+      ? (
+          await tx.oauthClient.findMany({
+            where: { clientId: { in: clients } },
+            select: { clientId: true, name: true },
+          })
+        ).map((c) => [c.clientId, c.name?.trim().slice(0, 60)])
+      : [],
+  )
   return rows.map((r) => ({
     id: String(r.id),
     action: r.action,
@@ -54,5 +65,7 @@ export async function activity(tx: Tx, me: User, id: string): Promise<ActivityEn
         : (handles.get(r.actor) ?? (r.actor === 'worker' ? 'DevDrive' : 'Former member')),
     host: r.actor === 'filesystem',
     created: r.created.toISOString(),
+    // An agent that was disconnected and removed since is still shown as an agent.
+    via: r.via ? agents.get(r.via) || 'an agent' : null,
   }))
 }

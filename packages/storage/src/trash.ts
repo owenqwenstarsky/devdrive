@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import type { Item, Mount, MountTrashEntry } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { check, Fault } from '../../domain/src/policy'
+import { stamp } from '../../domain/src/attribution'
 import { fs, fsFault } from './fs'
 import { exists, folders, freeName, locate, safe, trashDir } from './mounted'
 import { joinRel, parentRel, RESERVED, segment } from './paths'
@@ -98,7 +99,7 @@ export async function finishTrash(
   await settle(op, 'done', undefined, tx)
   // Public links end when a file goes to trash, as in My Drive.
   await tx.shareLink.deleteMany({ where: { item: x.id } })
-  await tx.change.create({ data: { actor, action: 'trash', item: target.id, mount: m.id } })
+  await tx.change.create({ data: stamp({ actor, action: 'trash', item: target.id, mount: m.id }) })
   await tx.job.upsert({
     where: { type_key: { type: 'mount-usage', key: m.id } },
     create: { type: 'mount-usage', key: m.id },
@@ -168,7 +169,7 @@ export async function restore(
     })
     await tx.mountTrashEntry.delete({ where: { id: entry.id } })
     await settle(op.id, 'done', undefined, tx)
-    await tx.change.create({ data: { actor, action: 'restore', item: x.id, mount: m.id } })
+    await tx.change.create({ data: stamp({ actor, action: 'restore', item: x.id, mount: m.id }) })
     return restored
   })
 }
@@ -202,7 +203,7 @@ export async function purge(actor: string, m: Mount, base: string, entry: MountT
     await forget(tx, [entry.item])
     await tx.mountTrashEntry.deleteMany({ where: { id: entry.id } })
     await settle(op.id, 'done', undefined, tx)
-    await tx.change.create({ data: { actor, action: 'purge', item: entry.item, mount: m.id } })
+    await tx.change.create({ data: stamp({ actor, action: 'purge', item: entry.item, mount: m.id }) })
   })
 }
 /** Ids of items and all their descendants. */

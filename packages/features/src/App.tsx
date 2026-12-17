@@ -22,6 +22,7 @@ import { MountedAccess, PublicLinks } from './drive/ShareParts'
 import { Repository } from './git/Repository'
 import { Editors } from '../../editors/src/Editors'
 import { Settings } from './Settings'
+import { Consent, signInFailure } from './Consent'
 export type Props = {
   s: State
   go: (url: string) => void
@@ -61,12 +62,7 @@ export function readInvite(hash: string) {
 export function afterSignIn(pathname: string) {
   return /^\/(login|join|consent|setup)?\/?$/.test(pathname) ? '/files' : pathname
 }
-/** Message for a failed sign-in or consent request. */
-export function signInFailure(status: number, consent = false) {
-  if (status === 429) return 'Too many attempts. Wait a minute, then try again.'
-  if (status >= 500) return 'The server couldn’t complete sign-in. Try again shortly.'
-  return consent ? 'Couldn’t complete authorization. Try again.' : 'Email or password is incorrect.'
-}
+export { signInFailure }
 function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }) {
   const setup = mode === 'setup'
   const [invite] = useState(() =>
@@ -76,9 +72,8 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
     [error, fail] = useState(''),
     [busy, set] = useState(false),
     [reveal, revealSet] = useState(false)
-  const desktop = mode === 'connect',
-    consent = mode === 'consent'
-  async function submit(form: HTMLFormElement, accept = true) {
+  const desktop = mode === 'connect'
+  async function submit(form: HTMLFormElement) {
     set(true)
     fail('')
     try {
@@ -90,15 +85,16 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
       }
       if (join) await request('setup', values)
       const query = location.search.slice(1)
-      const r = await fetch('/api/auth/' + (consent ? 'oauth2/consent' : 'sign-in/email'), {
+      const r = await fetch('/api/auth/sign-in/email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({
-          ...(consent ? { accept } : { email: values.email, password: values.password }),
+          email: values.email,
+          password: values.password,
           oauth_query: query || undefined,
         }),
       })
-      if (!r.ok) throw Error(signInFailure(r.status, consent))
+      if (!r.ok) throw Error(signInFailure(r.status))
       const result = await r.json()
       if (result.url && query) {
         location.assign(result.url)
@@ -125,13 +121,11 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
         <h1>
           {desktop
             ? 'Connect to DevDrive'
-            : consent
-              ? 'Authorize DevDrive Desktop?'
-              : setup
-                ? 'Set up DevDrive'
-                : join
-                  ? 'Create your account'
-                  : 'Welcome back'}
+            : setup
+              ? 'Set up DevDrive'
+              : join
+                ? 'Create your account'
+                : 'Welcome back'}
         </h1>
         {desktop ? (
           <>
@@ -142,11 +136,6 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
               <small>Your browser opens to finish signing in, then you return here.</small>
             </label>
           </>
-        ) : consent ? (
-          <p>
-            Allow this computer to read and change your files, repositories and account settings while
-            you’re offline.
-          </p>
         ) : (
           <>
             {setup ? (
@@ -213,34 +202,25 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
             ? busy
               ? 'Completing sign-in…'
               : 'Continue in browser ↗'
-            : consent
-              ? 'Allow access'
-              : join
-                ? busy
-                  ? 'Creating account…'
-                  : 'Create account'
-                : busy
-                  ? 'Signing in…'
-                  : 'Sign in'}
+            : join
+              ? busy
+                ? 'Creating account…'
+                : 'Create account'
+              : busy
+                ? 'Signing in…'
+                : 'Sign in'}
         </button>
-        {consent ? (
-          <button type="button" disabled={busy} onClick={(e) => submit(e.currentTarget.form!, false)}>
-            Deny
+        {!desktop && !setup && (
+          <button
+            className="flat"
+            type="button"
+            onClick={() => {
+              fail('')
+              toggle(!join)
+            }}
+          >
+            {join ? 'Already have an account? Sign in' : 'Have an invitation? Create an account'}
           </button>
-        ) : (
-          !desktop &&
-          !setup && (
-            <button
-              className="flat"
-              type="button"
-              onClick={() => {
-                fail('')
-                toggle(!join)
-              }}
-            >
-              {join ? 'Already have an account? Sign in' : 'Have an invitation? Create an account'}
-            </button>
-          )
         )}
       </form>
     </main>
@@ -386,6 +366,7 @@ export default function App() {
     setAccess({ members: d.members ?? [], links: x.mount ? !!d.links : x.kind === 'file' })
     share(x)
   }
+  if (mode === 'consent') return <Consent />
   if (mode) return <Login key={mode} mode={mode} refresh={refresh} />
   if (!s)
     return (

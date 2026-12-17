@@ -6,6 +6,7 @@ const desktop: Desktop = {
   connect: (url) => ipcRenderer.invoke('drive', 'connect', url),
   logout: () => ipcRenderer.invoke('drive', 'logout'),
   sync: (folders, paused) => ipcRenderer.invoke('drive', 'sync', folders, paused),
+  agents: (action, tool) => ipcRenderer.invoke('drive', 'agents', action, tool),
 }
 contextBridge.exposeInMainWorld('desktop', desktop)
 // Native editor offline cache (drafts and pending live edits), validated in the main process.

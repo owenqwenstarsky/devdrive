@@ -4,7 +4,11 @@ import type { Editor } from '@tiptap/core'
 import type { RichNode } from '../model/richtext'
 import { richTextIssues } from '../model/richtext'
 import { downloadBlob } from '../../../ui/src/platform'
-import { acceptAllSuggestions, listSuggestions } from './suggestionsCore'
+import { acceptAllSuggestions } from './suggestionsCore'
+import { markdownImportLosses } from './markdownCore'
+
+// Shared with the server (agents), which converts without an editor.
+export { markdownImportLosses, replacementLosses } from './markdownCore'
 
 export type MarkdownSummary = {
   headings: number
@@ -53,23 +57,6 @@ function count(doc: RichNode): MarkdownSummary {
   return s
 }
 
-/** What Markdown features will be changed or dropped on import. */
-export function markdownImportLosses(text: string): string[] {
-  const out: string[] = []
-  if (/^---\n[\s\S]*?\n---\s*$/m.test(text.slice(0, 4000)) && text.startsWith('---'))
-    out.push('Front matter at the top is kept as plain text')
-  if (/<(div|span|table|iframe|script|style|video|audio|details|summary|font|center)\b/i.test(text))
-    out.push('Raw HTML is converted where possible and otherwise removed')
-  if (/\[\^[^\]]+\]/.test(text)) out.push('Markdown footnotes become plain text')
-  if (/\$\$[\s\S]+?\$\$|\\\(|\\\[/.test(text)) out.push('Math is kept as plain text')
-  if (/!\[[^\]]*\]\((?!https?:|devdrive:)[^)]+\)/.test(text))
-    out.push('Images with relative paths can’t be loaded and show a placeholder')
-  if (/^\s*:\s+\S/m.test(text)) out.push('Definition lists become paragraphs')
-  if (/^(\s*)(?:[-*+]|\d+\.)\s[\s\S]*?^\1\s{8,}\S/m.test(text))
-    out.push('Deeply indented lines may be read as code')
-  return out
-}
-
 export function analyzeMarkdownImport(
   editor: Editor,
   text: string,
@@ -78,28 +65,6 @@ export function analyzeMarkdownImport(
   const losses = markdownImportLosses(text)
   if (!doc) losses.unshift('The file couldn’t be read as Markdown')
   return { doc, report: { summary: doc ? count(doc) : count({ type: 'doc' }), losses } }
-}
-
-/** What will be lost when replacing a tab's content (comments, suggestions, references). */
-export function replacementLosses(current: RichNode, anchoredThreads: number): string[] {
-  const out: string[] = []
-  if (anchoredThreads)
-    out.push(
-      anchoredThreads +
-        (anchoredThreads === 1 ? ' comment loses its place' : ' comments lose their place') +
-        ' in the text',
-    )
-  const pending = listSuggestions(current).length
-  if (pending) out.push(pending + (pending === 1 ? ' suggestion is' : ' suggestions are') + ' discarded')
-  const types = new Set<string>()
-  const walk = (n: RichNode) => {
-    types.add(n.type)
-    n.content?.forEach(walk)
-  }
-  walk(current)
-  if (types.has('footnoteReference')) out.push('Footnotes are removed')
-  if (types.has('image')) out.push('Images in this tab are removed')
-  return out
 }
 
 /** Features of the document that Markdown cannot represent. */

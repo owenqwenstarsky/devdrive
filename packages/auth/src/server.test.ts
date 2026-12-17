@@ -6,6 +6,8 @@ import { Fault } from '../../domain/src/policy'
 const fake = vi.hoisted(() => ({
   config: undefined as any,
   providerOptions: undefined as any,
+  cimdOptions: undefined as any,
+  transport: vi.fn(),
   session: null as null | { user: { id: string } },
   getSession: vi.fn(),
   token: undefined as any,
@@ -27,6 +29,13 @@ vi.mock('@better-auth/oauth-provider', () => ({
     return { id: 'oauth-provider' }
   },
 }))
+vi.mock('@better-auth/cimd', () => ({
+  cimd: (options: unknown) => {
+    fake.cimdOptions = options
+    return { id: 'cimd' }
+  },
+}))
+vi.mock('@better-auth/cimd/node', () => ({ fetchClientMetadataResource: fake.transport }))
 vi.mock('../../database/src/client', () => ({
   db: {
     oauthAccessToken: { findUnique: fake.findToken },
@@ -36,7 +45,7 @@ vi.mock('../../database/src/client', () => ({
 }))
 
 const server = await import('./server')
-const { actor, auth, hash, origin, sameOrigin, throttle, provider } = server
+const { actor, auth, hash, origin, sameOrigin, throttle, provider, plugins } = server
 
 const ORIGIN = 'https://drive.example.test'
 const request = (headers: Record<string, string>) => new Request(ORIGIN + '/api/v1/items', { headers })
@@ -77,7 +86,11 @@ describe('auth instance', () => {
       database: { adapter: 'prisma', options: { provider: 'postgresql' } },
       emailAndPassword: { enabled: true, disableSignUp: true },
       rateLimit: { enabled: true, window: 60, max: 100 },
-      plugins: [{ id: 'oauth-provider' }],
+      plugins: [{ id: 'oauth-provider' }, { id: 'cimd' }],
+    })
+    expect(fake.cimdOptions).toEqual({
+      fetchClientMetadataResource: fake.transport,
+      metadataProfile: 'mcp-2026-07-28',
     })
   })
   test('OAuth provider hashes stored tokens and grants no client privileges', () => {
@@ -86,12 +99,49 @@ describe('auth instance', () => {
       loginPage: '/login',
       consentPage: '/consent',
       disableJwtPlugin: true,
-      scopes: ['profile', 'offline_access', 'drive'],
+      scopes: ['profile', 'offline_access', 'drive', 'drive.read', 'drive.write', 'drive.share'],
     })
     expect(fake.providerOptions.storeTokens.hash('abc')).toBe(hash('abc'))
     expect(fake.providerOptions.clientPrivileges()).toBe(false)
   })
+  test('agents register or identify themselves and are limited to agent scopes for /mcp', () => {
+    provider()
+    const agent = ['offline_access', 'drive.read', 'drive.write', 'drive.share']
+    expect(fake.providerOptions).toMatchObject({
+      advertisedMetadata: { scopes_supported: agent },
+      allowDynamicClientRegistration: true,
+      allowUnauthenticatedClientRegistration: true,
+      clientRegistrationDefaultScopes: agent,
+      clientRegistrationDefaultApplicationType: 'infer',
+      resources: [{ identifier: ORIGIN + '/mcp', name: 'DevDrive agents', allowedScopes: agent }],
+      resourceSeedMode: 'overwrite',
+      enforcePerClientResources: false,
+    })
+    expect(fake.providerOptions.clientRegistrationDefaultScopes).not.toContain('drive')
+  })
+  test('a metadata transport can be supplied', () => {
+    const other = vi.fn()
+    expect(plugins(other)).toEqual([{ id: 'oauth-provider' }, { id: 'cimd' }])
+    expect(fake.cimdOptions.fetchClientMetadataResource).toBe(other)
+  })
+  test('DEVDRIVE_AGENT_DISCOVERY=0 turns metadata discovery off', () => {
+    expect(server.clientDiscovery()).toBe(true)
+    vi.stubEnv('DEVDRIVE_AGENT_DISCOVERY', '0')
+    expect(server.clientDiscovery()).toBe(false)
+    expect(plugins()).toEqual([{ id: 'oauth-provider' }])
+  })
   test('origin is the PUBLIC_URL origin', () => expect(origin()).toBe(ORIGIN))
+  test('the issuer, MCP resource and agent scopes derive from it', () => {
+    expect(server.issuer()).toBe(ORIGIN + '/api/auth')
+    expect(server.mcpResource()).toBe(ORIGIN + '/mcp')
+    expect(server.AGENT_SCOPES).toEqual(['drive.read', 'drive.write', 'drive.share'])
+    expect(['drive.read', 'drive.share', 'drive', 'profile'].map(server.isAgentScope)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ])
+  })
 })
 
 describe('sameOrigin', () => {
@@ -138,6 +188,14 @@ describe('actor', () => {
     ['unknown', () => null],
     ['without user', () => ({ ...valid(), userId: null })],
     ['other client', () => ({ ...valid(), clientId: 'web' })],
+    [
+      'agent',
+      () => ({
+        ...valid(),
+        clientId: 'https://agent.example/c.json',
+        scopes: ['drive.read', 'drive.write'],
+      }),
+    ],
     ['missing drive scope', () => ({ ...valid(), scopes: ['profile'] })],
     ['revoked', () => ({ ...valid(), revoked: new Date() })],
     ['expired', () => ({ ...valid(), expiresAt: new Date(Date.now() - 1) })],

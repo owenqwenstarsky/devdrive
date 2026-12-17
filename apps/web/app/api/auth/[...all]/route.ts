@@ -1,4 +1,5 @@
 import { auth, throttle } from '../../../../../../packages/auth/src/server'
+import { agentsEnabled } from '../../../../../../packages/auth/src/agents'
 async function handle(r: Request) {
   const path = new URL(r.url).pathname.slice('/api/auth/'.length)
   if (
@@ -10,15 +11,19 @@ async function handle(r: Request) {
       'oauth2/token',
       'oauth2/consent',
       'oauth2/revoke',
+      'oauth2/register',
     ].includes(path)
   )
     return new Response(null, { status: 404 })
-  if (path === 'sign-in/email')
-    try {
-      throttle('signin', 60)
-    } catch {
-      return new Response(null, { status: 429 })
-    }
+  // Agents register themselves (RFC 7591) without signing in, so registration is only open while
+  // agents are allowed, and limited per minute across the instance.
+  if (path === 'oauth2/register' && !(await agentsEnabled())) return new Response(null, { status: 404 })
+  try {
+    if (path === 'sign-in/email') throttle('signin', 60)
+    if (path === 'oauth2/register') throttle('register', 20)
+  } catch {
+    return new Response(null, { status: 429 })
+  }
   return auth().handler(r)
 }
 export { handle as GET, handle as POST }

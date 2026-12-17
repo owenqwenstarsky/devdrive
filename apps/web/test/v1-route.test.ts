@@ -26,6 +26,9 @@ vi.mock('../../../packages/auth/src/server', async () => {
     hash: (s: string) => 'hash:' + s,
   }
 })
+vi.mock('../../../packages/auth/src/agents', () => ({
+  consentClient: vi.fn(async (clientId: string) => ({ clientId, name: 'Agent' })),
+}))
 vi.mock('../../../packages/database/src/client', () => ({
   db: {
     instance: { count: async () => h.instances },
@@ -211,6 +214,19 @@ describe('signed-in routes', () => {
       expect(await res.json()).toEqual({ list: path.split('?')[1], size: 5 })
     }
     expect(vi.mocked(items.list).mock.calls[0][0]).toEqual({ id: 'u1' })
+  })
+
+  test('the consent screen reads the requesting app after sign-in', async () => {
+    const { consentClient } = await import('../../../packages/auth/src/agents')
+    const id = 'https://agent.example/c.json'
+    const res = await call('GET', 'consent?client_id=' + encodeURIComponent(id))
+    expect(await res.json()).toEqual({ clientId: id, name: 'Agent' })
+    expect(consentClient).toHaveBeenCalledWith(id)
+    for (const bad of ['consent', 'consent?client_id=', 'consent?client_id=' + 'x'.repeat(2049)])
+      expect((await call('GET', bad)).status).toBe(404)
+    expect(consentClient).toHaveBeenCalledTimes(1)
+    h.user = new Fault('Sign in', 401)
+    expect((await call('GET', 'consent?client_id=a')).status).toBe(401)
   })
 
   test('downloads stream for the signed-in person', async () => {

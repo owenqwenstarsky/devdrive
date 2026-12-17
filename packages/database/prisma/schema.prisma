@@ -192,11 +192,13 @@ model OauthClientAssertion {
 }
 
 model Instance {
-  id        Int    @id @default(1)
-  name      String @default("DevDrive")
-  quota     BigInt @default(53687091200)
-  retention Int    @default(30)
-  banner    String @default("")
+  id        Int     @id @default(1)
+  name      String  @default("DevDrive")
+  quota     BigInt  @default(53687091200)
+  retention Int     @default(30)
+  banner    String  @default("")
+  /// AI agents (MCP clients) may connect. Administrators can turn this off.
+  agents    Boolean @default(true)
 }
 
 model Invitation {
@@ -447,6 +449,8 @@ model Change {
   action  String
   item    String?
   mount   String?
+  /// OAuth client (an agent) the actor made this change through; null in DevDrive itself.
+  via     String?
   created DateTime @default(now())
 
   @@index([item, id])
@@ -627,6 +631,8 @@ model Transfer {
   doneBytes   BigInt          @default(0)
   skipped     Int             @default(0)
   error       String?
+  /// OAuth client (an agent) that started the transfer; its changes record it too.
+  via         String?
   created     DateTime        @default(now())
   updated     DateTime        @updatedAt
   entries     TransferEntry[]

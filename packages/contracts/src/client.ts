@@ -114,7 +114,8 @@ export type State = {
   me: { handle: string; email: string; id: string; admin: boolean }
   items: Item[]
   mounts?: MountSummary[]
-  instance: { name: string; banner: string; quota: number; retention: number }
+  /** `agents` is absent on servers older than AI agent support. */
+  instance: { name: string; banner: string; quota: number; retention: number; agents?: boolean }
   usage: { max: number; used: number }
   cursor: number
   next: string | null
@@ -234,12 +235,50 @@ export type Detail = {
   deleteVersions?: boolean
 }
 /** One entry in an item's activity history. `actor` is null for changes made on the host. */
+/** An AI agent (MCP client) with access to the person's account. */
+export type ConnectedAgent = {
+  clientId: string
+  name: string
+  kind: 'desktop' | 'agent'
+  /** Host that publishes the agent's identity document; null when it registered itself. */
+  verified: string | null
+  uri: string | null
+  scopes: ('drive.read' | 'drive.write' | 'drive.share')[]
+  connected: string
+  active: string
+}
+/** Settings → Agents: whether agents may connect, where, and who is connected. */
+export type AgentsInfo = { enabled: boolean; url: string; agents: ConnectedAgent[] }
+/** Coding agents the desktop app can set up. */
+export type AgentTool = 'claude' | 'codex'
+export type AgentAction = 'status' | 'setup' | 'signIn' | 'cancel' | 'remove'
+/** One agent CLI on this computer, as the desktop app found it. */
+export type AgentSetup = {
+  tool: AgentTool
+  /** Where the CLI was found; null when it isn't installed. */
+  path: string | null
+  version: string | null
+  /** Whether a server named devdrive is configured, and the URL it points to (null for a non-HTTP one). */
+  configured: boolean
+  url: string | null
+  /** Signed in to that server, when the CLI can tell (Codex); null when unknown (Claude Code). */
+  signedIn: boolean | null
+  /** A sign-in started from the app is waiting for the browser. */
+  signingIn: boolean
+}
+export type AgentsStatus = {
+  /** The signed-in server's MCP URL, or null when the server doesn't support agents (or none). */
+  url: string | null
+  tools: AgentSetup[]
+}
 export type ActivityEntry = {
   id: string
   action: string
   actor: string | null
   host: boolean
   created: string
+  /** The agent (an OAuth client's name) the change was made through. Absent on older servers. */
+  via?: string | null
 }
 /** An active public link. The secret code is only shown once, when the link is created. */
 export type LinkInfo = {
@@ -321,6 +360,8 @@ export type Desktop = {
     folders?: string[],
     paused?: boolean,
   ) => Promise<{ folders: string[]; root: string; status: string; paused: boolean; activity: string[] }>
+  /** Sets up Claude Code and Codex. Absent in desktop apps older than AI agent support. */
+  agents?: (action: AgentAction, tool?: AgentTool) => Promise<AgentsStatus>
 }
 declare global {
   interface Window {

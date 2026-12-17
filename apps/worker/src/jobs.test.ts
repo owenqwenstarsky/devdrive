@@ -1,6 +1,6 @@
 // @vitest-environment node
 // The background worker: housekeeping (expired uploads, links and invitations, trash retention,
-// draft tombstones, mounted trash and versions), the leased job queue with retries and backoff, and
+// draft tombstones, mounted trash and versions, unused agent clients), the leased job queue with retries and backoff, and
 // the loop with mount supervision and its SIGTERM shutdown. The database is an in-memory fake; time is fixed.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -81,6 +81,7 @@ vi.mock('./mounts', () => ({
   watchers: { close: vi.fn() },
 }))
 vi.mock('../../../packages/storage/src/crossing', () => ({ runTransfer: vi.fn(async () => false) }))
+vi.mock('../../../packages/auth/src/agents', () => ({ pruneAgentClients: vi.fn(async () => 0) }))
 
 const { db, write } = await import('../../../packages/database/src/client')
 const { indexRevision } = await import('./indexing')
@@ -90,6 +91,7 @@ const { unlink } = await import('node:fs/promises')
 const { setTimeout: sleep } = await import('node:timers/promises')
 const mounts = await import('./mounts')
 const { runTransfer } = await import('../../../packages/storage/src/crossing')
+const { pruneAgentClients } = await import('../../../packages/auth/src/agents')
 const { cleanup, tick, run } = await import('./jobs')
 const calls = (name: string) => h.calls.filter(([n]) => n === name).map(([, args]) => args)
 
@@ -146,6 +148,12 @@ describe('cleanup', () => {
       { where: { id: 'u2' } },
       { where: { id: 'u3' } },
     ])
+  })
+
+  test('agent clients that were never used are pruned in the same transaction', async () => {
+    await cleanup()
+    expect(pruneAgentClients).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(pruneAgentClients).mock.calls[0][0]).toHaveProperty('draft')
   })
 
   test('expired share links, invitations and week-old draft tombstones are deleted', async () => {

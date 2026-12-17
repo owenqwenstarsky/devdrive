@@ -11,6 +11,7 @@ import type { Item, Mount, MountOperation, Revision } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { check } from '../../domain/src/policy'
 import { hostChanged, staleHead } from '../../domain/src/errors'
+import { stamp } from '../../domain/src/attribution'
 import { fs, fsFault, type Stat } from './fs'
 import { connect, exists, locate, mountOf, queueIndex, reconcile, refreshEntry, safe } from './mounted'
 import { respond } from './local'
@@ -379,7 +380,7 @@ async function finish(
     update: {},
   })
   await tx.preview.deleteMany({ where: { item: x.id } })
-  await tx.change.create({ data: { actor, action: r.action, item: x.id, mount: m.id } })
+  await tx.change.create({ data: stamp({ actor, action: r.action, item: x.id, mount: m.id }) })
   await queueIndex(tx, [updated])
   return updated
 }
@@ -474,7 +475,7 @@ export async function removeVersion(actor: string, m: Mount, x: Item, base: stri
   check(row, 'Version unavailable', 404, 'unavailable')
   await drop(base, row)
   await write((tx) =>
-    tx.change.create({ data: { actor, action: 'deleteVersion', item: x.id, mount: m.id } }),
+    tx.change.create({ data: stamp({ actor, action: 'deleteVersion', item: x.id, mount: m.id }) }),
   )
   return { ok: true }
 }

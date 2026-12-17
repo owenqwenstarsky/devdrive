@@ -1,4 +1,5 @@
 import { actor, enroll, sameOrigin, hash } from '../../../../../../packages/auth/src/server'
+import { consentClient } from '../../../../../../packages/auth/src/agents'
 import { db } from '../../../../../../packages/database/src/client'
 import { Fault, check } from '../../../../../../packages/domain/src/policy'
 import { toResponse } from '../../../../../../packages/domain/src/errors'
@@ -60,6 +61,12 @@ async function handle(r: Request) {
         return json(await updates())
       }
       if (route === 'download') return await download(user.id, id, r)
+      // The app asking for access on the consent screen (shown only after signing in).
+      if (route === 'consent') {
+        const client = url.searchParams.get('client_id') ?? ''
+        check(client && client.length <= 2048, 'Unknown app', 404)
+        return json(await consentClient(client))
+      }
       if (route === 'browse' && id) return json(await browse(user, id, url.searchParams))
       if (['items', 'search', 'changes'].includes(route)) return json(await list(user, url.searchParams))
     }

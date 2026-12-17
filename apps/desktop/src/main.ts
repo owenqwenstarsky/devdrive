@@ -24,6 +24,7 @@ import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { authorized, login, logout, restore, origin } from './oauth'
 import { sync, syncing, unwatch } from './filesystem'
+import { createAgents, systemAgents } from './agents'
 import {
   allowPermission,
   attachmentName,
@@ -394,7 +395,24 @@ export async function ready() {
       win.hide()
     }
   })
-  ipcMain.handle('drive', async (e, op: string, value: unknown, paused: unknown) => {
+  // Claude Code and Codex setup. Questions are asked in native dialogs, which the page can't fake.
+  const agents = createAgents({
+    system: systemAgents(),
+    origin: () => origin,
+    fetch: (url, init) => fetch(url, init),
+    confirm: async (q) =>
+      (
+        await dialog.showMessageBox(win, {
+          type: 'question',
+          message: q.message,
+          detail: q.detail,
+          buttons: ['Cancel', q.button],
+          defaultId: 1,
+          cancelId: 0,
+        })
+      ).response === 1,
+  })
+  ipcMain.handle('drive', async (e, op: string, value: unknown, extra: unknown) => {
     if (e.senderFrame !== win.webContents.mainFrame || !e.senderFrame.url.startsWith('drive://app/'))
       throw Error('Invalid caller')
     if ((op === 'connect' || op === 'logout') && syncing())
@@ -426,8 +444,13 @@ export async function ready() {
           ).response !== 1
         )
           throw Error('Canceled')
-        return sync(folders, z.boolean().optional().parse(paused))
+        return sync(folders, z.boolean().optional().parse(extra))
       }
+      case 'agents':
+        return agents.act(
+          z.enum(['status', 'setup', 'signIn', 'cancel', 'remove']).parse(value),
+          z.enum(['claude', 'codex']).optional().parse(extra),
+        )
     }
   })
   ipcMain.handle('editor-cache', (e, op: unknown, account: unknown, item: unknown, entry: unknown) => {

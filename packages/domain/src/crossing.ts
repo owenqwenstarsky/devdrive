@@ -7,6 +7,7 @@ import type { Item, User } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import type { TransferInfo } from '../../contracts/src/client'
 import { event, need, path } from './access'
+import { stamp } from './attribution'
 import { check, Fault, isNativeKind } from './policy'
 
 export const transferOps = new Set(['copyTo', 'moveTo', 'transfers', 'transferCancel'])
@@ -123,7 +124,13 @@ export async function transferCommand(me: User, op: string, raw: Record<string, 
     throw new Fault('Use Move to move items within a mounted folder', 400)
   const created = await write(async (tx) => {
     const t = await tx.transfer.create({
-      data: { actor: user, kind, sources: ids, destination: target?.id ?? null, conflict: b.value },
+      data: stamp({
+        actor: user,
+        kind,
+        sources: ids,
+        destination: target?.id ?? null,
+        conflict: b.value,
+      }),
     })
     let files = 0,
       folders = 0,

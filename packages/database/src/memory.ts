@@ -17,7 +17,7 @@ const models: Record<string, Spec> = {
   },
   instance: {
     key: ['id'],
-    defaults: () => ({ id: 1, name: 'DevDrive', quota: 0n, retention: 30, banner: '' }),
+    defaults: () => ({ id: 1, name: 'DevDrive', quota: 0n, retention: 30, banner: '', agents: true }),
   },
   item: {
     key: ['id'],
@@ -34,6 +34,18 @@ const models: Record<string, Spec> = {
     updatedAt: 'updated',
   },
   grant: { key: ['item', 'user'] },
+  // OAuth (better-auth oauth-provider): enough for agent client housekeeping.
+  oauthClient: { key: ['id'], unique: [['clientId']], defaults: () => ({ id: randomUUID() }) },
+  oauthAccessToken: {
+    key: ['id'],
+    defaults: () => ({ id: randomUUID(), revoked: null, resources: [], scopes: [] }),
+  },
+  oauthRefreshToken: {
+    key: ['id'],
+    defaults: () => ({ id: randomUUID(), revoked: null, resources: [], scopes: [] }),
+  },
+  oauthConsent: { key: ['id'], defaults: () => ({ id: randomUUID() }) },
+  oauthClientResource: { key: ['id'], defaults: () => ({ id: randomUUID() }) },
   favorite: { key: ['user', 'item'] },
   credential: { key: ['id'], defaults: () => ({ write: false }) },
   revision: {
@@ -61,7 +73,10 @@ const models: Record<string, Spec> = {
     defaults: () => ({ id: randomUUID(), offset: 0n, result: null, item: null, parent: null }),
     updatedAt: 'updated',
   },
-  change: { key: ['id'], defaults: () => ({ created: new Date(), item: null, mount: null }) },
+  change: {
+    key: ['id'],
+    defaults: () => ({ created: new Date(), item: null, mount: null, via: null }),
+  },
   job: {
     key: ['id'],
     unique: [['type', 'key']],
@@ -89,6 +104,7 @@ const models: Record<string, Spec> = {
       doneBytes: 0n,
       skipped: 0,
       error: null,
+      via: null,
       created: new Date(),
       updated: new Date(),
     }),
@@ -138,6 +154,16 @@ const models: Record<string, Spec> = {
     }),
   },
   mountGrant: { key: ['mount', 'user'], defaults: () => ({ edit: false }) },
+  // Live editing rooms and Git repositories: enough for reading them.
+  editorRoom: {
+    key: ['item'],
+    defaults: () => ({ generation: 1, seq: 0, snapshotSeq: 0, checkpoint: 0, updated: new Date() }),
+    updatedAt: 'updated',
+  },
+  editorUpdate: { key: ['item', 'generation', 'seq'], defaults: () => ({ created: new Date() }) },
+  repository: { key: ['item'], unique: [['remote']], defaults: () => ({ protected: false }) },
+  queueEntry: { key: ['id'], defaults: () => ({ merged: null }) },
+  release: { key: ['id'], defaults: () => ({ id: randomUUID(), created: new Date() }) },
   mountedEntry: {
     key: ['item'],
     defaults: () => ({
@@ -230,7 +256,9 @@ function test(value: unknown, cond: unknown): boolean {
       a = comparable(arg)
     const ok =
       op === 'equals'
-        ? same(value, arg)
+        ? insensitive
+          ? value != null && text(value) === text(arg)
+          : same(value, arg)
         : op === 'in'
           ? (arg as unknown[]).some((x) => same(value, x))
           : op === 'notIn'

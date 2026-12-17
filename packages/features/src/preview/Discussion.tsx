@@ -36,7 +36,9 @@ const verbs: Record<string, string> = {
 }
 /** One line of history, in plain language. */
 export const sentence = (e: ActivityEntry) =>
-  e.host ? 'Changed on the host' : (e.actor ?? 'Someone') + ' ' + (verbs[e.action] ?? e.action)
+  e.host
+    ? 'Changed on the host'
+    : (e.actor ?? 'Someone') + (e.via ? ' via ' + e.via : '') + ' ' + (verbs[e.action] ?? e.action)
 
 export function History({ id }: { id: string }) {
   const [list, set] = useState<ActivityEntry[] | null>(null),

@@ -208,8 +208,16 @@ vi.mock('../../database/src/client', () => ({
   write: (fn: (tx: unknown) => unknown) => fn(fake.tx),
 }))
 vi.mock('../../auth/src/server', () => ({
+  DESKTOP: 'desktop',
   hash: (s: string) => 'h:' + s,
   secret: () => 'secret-code-0123456789abcdefghijklmnop',
+  mcpResource: () => 'https://drive.example.test/mcp',
+}))
+// Listing and disconnecting agents is tested in packages/auth; here only the ops around them.
+const agents = vi.hoisted(() => ({ connected: vi.fn(), disconnect: vi.fn() }))
+vi.mock('../../auth/src/agents', () => ({
+  connectedAgents: agents.connected,
+  disconnectAgent: agents.disconnect,
 }))
 vi.mock('./review', async (actual) => ({
   ...(await actual<typeof import('./review')>()),
@@ -927,6 +935,17 @@ describe('administration', () => {
       expect((await failAs(admin, { ...config, ...bad })).status).toBe(400)
     expect(events()).toEqual([['config', 'o', undefined]])
   })
+  test('AI agents are turned off and on; leaving the setting out keeps it', async () => {
+    const config = { op: 'config', name: 'Team', quota: 100, retention: 60, banner: '' }
+    fake.t('instance')[0].agents = true
+    await as(admin, { ...config, agents: false })
+    expect(fake.t('instance')[0].agents).toBe(false)
+    await as(admin, config)
+    expect(fake.t('instance')[0].agents).toBe(false)
+    await as(admin, { ...config, agents: true })
+    expect(fake.t('instance')[0].agents).toBe(true)
+    expect((await failAs(admin, { ...config, agents: 'no' })).status).toBe(400)
+  })
   test('per-user quotas are set, or cleared to the instance default', async () => {
     expect(await as(admin, { op: 'quota', id: 'e', value: '1024' })).toEqual({ ok: true })
     expect(row('user', 'e').quota).toBe(1024)
@@ -993,12 +1012,22 @@ describe('account security', () => {
         expiresAt: future,
         createdAt: new Date(0),
       },
+      // An AI agent's refresh token: not a desktop app.
+      {
+        id: 'g1',
+        userId: 'o',
+        clientId: 'https://agent.example/client.json',
+        revoked: null,
+        expiresAt: future,
+        createdAt: new Date(0),
+      },
     )
     fake
       .t('oauthAccessToken')
       .push(
         { id: 'a1', userId: 'o', clientId: 'desktop', revoked: null },
         { id: 'a2', userId: 'e', clientId: 'desktop', revoked: null },
+        { id: 'a3', userId: 'o', clientId: 'https://agent.example/client.json', revoked: null },
       )
   })
   test('security lists only my keys, sessions and active devices without secrets', async () => {
@@ -1024,13 +1053,41 @@ describe('account security', () => {
       ['d1', true],
       ['d2', true],
       ['d3', false],
+      ['g1', false],
     ])
     expect(fake.t('oauthAccessToken').map((t) => [t.id, t.revoked instanceof Date])).toEqual([
       ['a1', true],
       ['a2', false],
+      ['a3', false],
     ])
     await run('e', { op: 'revoke', id: 'd1' })
     expect(row('oauthRefreshToken', 'd3').revoked).toBeNull()
+  })
+  test('an agent is not a device: its id signs nothing out', async () => {
+    expect(await run('o', { op: 'revoke', id: 'g1' })).toEqual({ ok: true })
+    expect(fake.t('oauthRefreshToken').every((t) => t.revoked === null)).toBe(true)
+    expect(fake.t('oauthAccessToken').every((t) => t.revoked === null)).toBe(true)
+  })
+  test('the Agents page gets the switch, the server address and my connected agents', async () => {
+    const claude = { clientId: 'c', name: 'Claude Code' }
+    agents.connected.mockReset().mockResolvedValue([claude])
+    fake.t('instance')[0].agents = false
+    expect(await run('e', { op: 'agents' })).toEqual({
+      enabled: false,
+      url: 'https://drive.example.test/mcp',
+      agents: [claude],
+    })
+    expect(agents.connected).toHaveBeenCalledWith(expect.anything(), 'e')
+    expect(events()).toEqual([])
+  })
+  test('disconnecting an agent is mine alone and recorded; failures record nothing', async () => {
+    agents.disconnect.mockReset().mockResolvedValueOnce({ ok: true })
+    expect(await run('e', { op: 'disconnectAgent', value: 'c' })).toEqual({ ok: true })
+    expect(agents.disconnect).toHaveBeenCalledWith(expect.anything(), 'e', 'c')
+    expect(events()).toEqual([['disconnectAgent', 'e', undefined]])
+    agents.disconnect.mockRejectedValueOnce(Object.assign(Error('Unknown agent'), { status: 404 }))
+    await expect(run('e', { op: 'disconnectAgent', value: 'x' })).rejects.toThrow('Unknown agent')
+    expect(events()).toHaveLength(1)
   })
   test('access tokens are generated, stored hashed and shown once', async () => {
     expect(await run('o', { op: 'token', name: ' CI ', edit: true })).toEqual({ code: SECRET })

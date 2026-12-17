@@ -137,6 +137,26 @@ describe('activity', () => {
     expect(history[1].host).toBe(true)
     await expect(run('stranger', { op: 'activity', id: x.id })).rejects.toThrow('unavailable')
   })
+  test('names the agent a change was made through', async () => {
+    const m = await register()
+    const x = await note(m)
+    await memory.db.oauthClient.create({ data: { clientId: 'cc', name: '  Claude Code  ' } })
+    await memory.db.oauthClient.create({ data: { clientId: 'nameless', name: null } })
+    const { actingVia } = await import('./attribution')
+    await actingVia('cc', () => run('editor', { op: 'tag', id: x.id, value: 'a' }))
+    await actingVia('nameless', () => run('editor', { op: 'rename', id: x.id, name: 'a.txt' }))
+    await actingVia('gone', () => run('editor', { op: 'rename', id: x.id, name: 'b.txt' }))
+    const history = await run<ActivityEntry[]>('viewer', { op: 'activity', id: x.id })
+    expect(history.map((h) => [h.action, h.via])).toEqual([
+      ['rename', 'an agent'],
+      ['rename', 'an agent'],
+    ])
+    const rows = await memory.db.change.findMany({ where: { item: x.id, action: 'tag' } })
+    expect(rows.map((r: { via: string }) => r.via)).toEqual(['cc'])
+    await actingVia('cc', () => run('editor', { op: 'rename', id: x.id, name: 'c.txt' }))
+    const again = await run<ActivityEntry[]>('viewer', { op: 'activity', id: x.id })
+    expect(again[0].via).toBe('Claude Code')
+  })
 })
 
 describe('public links', () => {

@@ -5,6 +5,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   throttled: false,
+  agents: true,
   handler: vi.fn(async (_r: Request) => new Response('auth')),
 }))
 vi.mock('../../../packages/auth/src/server', () => ({
@@ -13,6 +14,7 @@ vi.mock('../../../packages/auth/src/server', () => ({
     if (h.throttled) throw Error('Try again later')
   }),
 }))
+vi.mock('../../../packages/auth/src/agents', () => ({ agentsEnabled: async () => h.agents }))
 const { throttle } = await import('../../../packages/auth/src/server')
 const route = await import('../app/api/auth/[...all]/route')
 const call = (path: string, method = 'POST') =>
@@ -21,6 +23,7 @@ const call = (path: string, method = 'POST') =>
 beforeEach(() => {
   vi.clearAllMocks()
   h.throttled = false
+  h.agents = true
 })
 
 test('GET and POST share the handler', () => expect(route.GET).toBe(route.POST))
@@ -34,16 +37,26 @@ test('the endpoints the app uses reach better-auth', async () => {
     'oauth2/token',
     'oauth2/consent',
     'oauth2/revoke',
+    'oauth2/register',
   ]) {
     const res = await call(path)
     expect(await res.text()).toBe('auth')
   }
-  expect(h.handler).toHaveBeenCalledTimes(7)
+  expect(h.handler).toHaveBeenCalledTimes(8)
   expect(h.handler.mock.calls[0][0].url).toBe('https://drive.example/api/auth/sign-in/email')
 })
 
 test('every other better-auth endpoint is hidden', async () => {
-  for (const path of ['sign-up/email', 'reset-password', 'oauth2/register', 'get-session/x', ''])
+  for (const path of [
+    'sign-up/email',
+    'reset-password',
+    'oauth2/userinfo',
+    'oauth2/introspect',
+    'oauth2/create-client',
+    '.well-known/oauth-authorization-server',
+    'get-session/x',
+    '',
+  ])
     expect((await call(path)).status).toBe(404)
   expect(h.handler).not.toHaveBeenCalled()
 })
@@ -57,4 +70,17 @@ test('password sign-in is limited to 60 attempts a minute; other endpoints are n
   const res = await call('sign-in/email')
   expect(res.status).toBe(429)
   expect(h.handler).toHaveBeenCalledTimes(2)
+})
+
+test('agents register at most 20 times a minute, and only while agents are allowed', async () => {
+  await call('oauth2/register')
+  expect(throttle).toHaveBeenCalledWith('register', 20)
+  h.throttled = true
+  expect((await call('oauth2/register')).status).toBe(429)
+  h.throttled = false
+  h.agents = false
+  expect((await call('oauth2/register')).status).toBe(404)
+  expect(h.handler).toHaveBeenCalledTimes(1)
+  // Turning agents off never affects the desktop app or the browser.
+  expect(await (await call('oauth2/token')).text()).toBe('auth')
 })

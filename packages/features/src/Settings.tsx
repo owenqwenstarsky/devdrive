@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import {
   Activity,
   Archive,
+  Bot,
   CircleArrowUp,
   CircleCheck,
   Database,
@@ -44,6 +45,7 @@ import {
   when,
 } from '../../ui/src/Parts'
 import { MountSettings } from './mounts/MountSettings'
+import { AgentsSettings } from './agents/AgentsSettings'
 import { MountSync } from './mounts/MountSync'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null; admin?: boolean }[]
@@ -85,6 +87,11 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: Shield,
   },
   sync: { title: 'Sync', lede: 'Keep selected folders on this computer up to date.', Icon: Monitor },
+  agents: {
+    title: 'AI agents',
+    lede: 'Let coding agents such as Claude Code and Codex work with your drive.',
+    Icon: Bot,
+  },
 }
 const adminTabs = ['instance', 'users', 'storage', 'git', 'backups', 'logs']
 /** Readable names for audit actions. Unknown actions show their code. */
@@ -108,6 +115,7 @@ export const actionLabels: Record<string, string> = {
   label: 'Named a version',
   copy: 'Duplicated an item',
   restoreVersion: 'Restored an earlier version',
+  disconnectAgent: 'Disconnected an AI agent',
 }
 /** Largest banner image whose data URL fits the server's 2,000,000-character limit. */
 const BANNER_LIMIT = 1_400_000
@@ -228,9 +236,12 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
   const admin = parts[0] === 'admin'
   const tabs = admin
     ? adminTabs
-    : typeof window !== 'undefined' && window.desktop
-      ? ['security', 'sync']
-      : ['security']
+    : [
+        'security',
+        ...(typeof window !== 'undefined' && window.desktop ? ['sync'] : []),
+        // Servers older than AI agent support don't report the setting and have no Agents page.
+        ...(s.instance.agents === undefined ? [] : ['agents']),
+      ]
   // An unknown page (an old link or a typo) shows the section's first page.
   const tab = tabs.includes(parts[1]) ? parts[1] : tabs[0]
   const allowed = !admin || s.me.admin
@@ -255,6 +266,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
   const load = async () => {
     if (!allowed) return
     if (admin) set(await action('admin'))
+    // The Agents page loads its own data.
+    else if (tab === 'agents') return
     else if (tab === 'sync') update(await window.desktop!.sync())
     else keys(await action('security'))
   }
@@ -288,7 +301,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
     })
   }
   const page = pages[tab] || { title: tab, lede: '', Icon: Shield }
-  const ready = !allowed || (admin ? !!data : tab === 'sync' ? !!sync : !!security)
+  const ready =
+    !allowed || (admin ? !!data : tab === 'agents' ? true : tab === 'sync' ? !!sync : !!security)
   const defaultQuota = s.instance.quota ? bytes(s.instance.quota) : 'unlimited'
   const handles = new Map(data?.users.map((u) => [u.id, u.handle]))
   // Session rows can only be matched to this browser by user agent; mark one only when it's unambiguous.
@@ -583,6 +597,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                         banner: tab === 'instance' ? banner : s.instance.banner,
                         quota: Number(f.get('quota') ?? s.instance.quota),
                         retention: Number(f.get('retention') ?? s.instance.retention),
+                        // Only the Instance page has the switch; elsewhere the setting stays as it is.
+                        ...(f.has('agentsShown') ? { agents: f.has('agents') } : {}),
                       })
                       await refresh()
                     })
@@ -699,6 +715,18 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                           <small className="muted">Using the default artwork.</small>
                         )}
                       </div>
+                      {s.instance.agents !== undefined && (
+                        <label className="check">
+                          <input type="hidden" name="agentsShown" value="1" />
+                          <input type="checkbox" name="agents" defaultChecked={s.instance.agents} />{' '}
+                          Allow AI agents
+                          <small className="muted">
+                            People can connect coding agents such as Claude Code and Codex to their
+                            drive. Agents act as the person who approved them. Turning this off stops
+                            every connected agent at once; turning it back on lets them in again.
+                          </small>
+                        </label>
+                      )}
                     </>
                   )}
                   {saveButton}
@@ -882,6 +910,9 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
               ))}
             </Group>
           </div>
+        )}
+        {!admin && tab === 'agents' && (
+          <AgentsSettings run={run} ask={ask} note={note} admin={!!s.me.admin} go={go} />
         )}
         {sync && (
           <div className="stack lg">
