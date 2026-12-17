@@ -20,6 +20,7 @@ import {
   COMMAND_TIMEOUT,
   commands,
   lastLine,
+  loginCommand,
   mcpUrl,
   NAMES,
   notFound,
@@ -187,7 +188,8 @@ export function createAgents({ system, origin, fetch, confirm }: AgentsDeps) {
     const { where, bin, current } = await ready(tool)
     if (!url || !current.configured || current.url !== url)
       throw Error('Set up ' + NAMES[tool] + ' for this server first')
-    const child = system.start(bin, commands(tool, url).login, where.env)
+    const login = loginCommand(tool, bin, url)
+    const child = system.start(login.file, login.args, where.env)
     const mine = { tool, kill: child.kill, canceled: false }
     signing = mine
     let timer: ReturnType<typeof setTimeout> | undefined

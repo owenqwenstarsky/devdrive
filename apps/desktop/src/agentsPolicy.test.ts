@@ -6,6 +6,7 @@ import {
   codexServer,
   fallbackDirs,
   lastLine,
+  loginCommand,
   mcpUrl,
   notFound,
   removeQuestion,
@@ -90,6 +91,23 @@ describe('what is configured', () => {
     expect(lastLine('\x1b[31mfirst\x1b[0m\n  Error: \x1b[1mbad\x1b[0m  \n\n')).toBe('Error: bad')
     expect(lastLine('')).toBe('')
     expect(lastLine('x'.repeat(400))).toHaveLength(300)
+    // In a terminal, links are left out, and a cursor move or a carriage return starts a new line.
+    expect(lastLine('\x1b]8;;https://a.test/\x07https://a.test/\x1b]8;;\x07\r\n')).toBe(
+      'https://a.test/',
+    )
+    expect(lastLine('see \x1b]8;;x\x1b\\the link\x1b]8;;\x1b\\\r\n\r\n')).toBe('see the link')
+    expect(lastLine('Ask: \x1b[33G\x1b[0m\x1b[31mError: bad\x1b[0m\r\n')).toBe('Error: bad')
+    expect(lastLine('\x1b[?25l50%\r100%\r\n')).toBe('100%')
+  })
+  test('Claude Code’s sign-in runs in a terminal from script; Codex’s runs as it is', () => {
+    expect(loginCommand('claude', '/bin/claude', URL)).toEqual({
+      file: '/usr/bin/script',
+      args: ['-q', '/dev/null', '/bin/claude', 'mcp', 'login', 'devdrive'],
+    })
+    expect(loginCommand('codex', '/bin/codex', URL)).toEqual({
+      file: '/bin/codex',
+      args: ['mcp', 'login', 'devdrive'],
+    })
   })
 })
 
