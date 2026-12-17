@@ -13,6 +13,7 @@ import {
   Trash2,
   Shield,
   Monitor,
+  Laptop,
   Settings,
   LogOut,
   File,
@@ -130,6 +131,10 @@ function settingsPages(admin: boolean) {
     { name: 'Security & devices', url: '/settings/security', Icon: Shield, hint: 'Settings' },
     ...(typeof window !== 'undefined' && window.desktop
       ? [{ name: 'Sync', url: '/settings/sync', Icon: Monitor, hint: 'Settings' }]
+      : []),
+    // Settings shows this page only in desktop builds that report their updates.
+    ...(typeof window !== 'undefined' && window.desktop?.update && window.desktop.onUpdate
+      ? [{ name: 'Desktop app and updates', url: '/settings/app', Icon: Laptop, hint: 'Settings' }]
       : []),
   ]
   if (admin)
@@ -318,6 +323,12 @@ export function Shell({
                 <button onClick={() => open('/settings/sync')}>
                   <Monitor />
                   Sync settings
+                </button>
+              )}
+              {window.desktop?.update && window.desktop.onUpdate && (
+                <button onClick={() => open('/settings/app')}>
+                  <Laptop />
+                  Desktop app and updates
                 </button>
               )}
               {s.me.admin && (

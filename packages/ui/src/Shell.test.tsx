@@ -196,6 +196,28 @@ it('offers administration and sync pages to the people who have them', async () 
   expect(go).toHaveBeenLastCalledWith('/admin/backups')
 })
 
+it('offers the desktop app page only to desktop builds that report their updates', async () => {
+  window.desktop = { connect: vi.fn(), instance: async () => '', logout: vi.fn(), sync: vi.fn() }
+  await open([], { admin: false })
+  await ui.click(ui.$('[aria-label=Account]'))
+  expect(ui.byText('Desktop app and updates')).toBeUndefined()
+  await ui.click(ui.$('[aria-label=Search]'))
+  await ui.type(ui.$<HTMLInputElement>('[aria-label="Find files or pages"]'), 'updates')
+  expect(ui.$$('dialog .menu button span').map((s) => s.textContent)).not.toContain(
+    'Desktop app and updates',
+  )
+
+  window.desktop = { ...window.desktop, update: vi.fn(), onUpdate: vi.fn() }
+  await open([], { admin: false })
+  await ui.click(ui.$('[aria-label=Account]'))
+  await ui.click(ui.byText('Desktop app and updates'))
+  expect(go).toHaveBeenLastCalledWith('/settings/app')
+  await ui.click(ui.$('[aria-label=Search]'))
+  await ui.type(ui.$<HTMLInputElement>('[aria-label="Find files or pages"]'), 'updates')
+  await ui.click(ui.byText('Desktop app and updates', 'dialog .menu button'))
+  expect(go).toHaveBeenLastCalledWith('/settings/app')
+})
+
 it('lists notifications, then the ten most recently updated items', async () => {
   vi.stubGlobal(
     'fetch',

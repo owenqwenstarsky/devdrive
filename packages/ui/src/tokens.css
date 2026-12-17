@@ -3118,6 +3118,10 @@ label .size-input select,
   width: 140px;
   accent-color: var(--accent);
 }
+.update-progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
 .comments,
 .history {
   display: grid;

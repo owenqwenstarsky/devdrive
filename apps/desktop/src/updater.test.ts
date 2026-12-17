@@ -279,6 +279,135 @@ describe('createUpdater', () => {
   })
 })
 
+describe('updating from Settings', () => {
+  /** Every dialog shown so far. */
+  const dialogs = (deps: UpdaterDeps) =>
+    [deps.ui.offer, deps.ui.ready, deps.ui.upToDate, deps.ui.blocked, deps.ui.failed].flatMap(
+      (fn): unknown[][] => vi.mocked(fn).mock.calls,
+    )
+  it('checks, downloads and waits for the restart button without a single dialog', async () => {
+    const { deps, updater } = harness()
+    expect(updater.snapshot()).toEqual({ current: '0.1.57', state: 'idle' })
+    await updater.refresh()
+    expect(updater.snapshot()).toEqual({
+      current: '0.1.57',
+      state: 'available',
+      latest: '0.1.60',
+      notes: `https://github.com/${RELEASE_REPO}/releases/tag/v0.1.60`,
+      checked: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+    })
+    const progress: (number | undefined)[] = []
+    deps.ui.changed = () => progress.push(updater.snapshot().progress)
+    await updater.install()
+    expect(progress).toEqual([undefined, 0, 0.5, 1, undefined])
+    expect(updater.snapshot()).toMatchObject({ state: 'ready', latest: '0.1.60' })
+    expect(deps.quit).not.toHaveBeenCalled()
+    expect(dialogs(deps)).toEqual([])
+    updater.restart()
+    expect(deps.quit).toHaveBeenCalledTimes(1)
+    updater.quitting()
+    expect(deps.install).toHaveBeenCalledWith('/tmp/updates/0.1.60/unpacked/DevDrive.app', true)
+  })
+  it('checks again while an update waits, and moves to a newer release', async () => {
+    let version = '0.1.60'
+    const { deps, updater } = harness({ fetch: vi.fn(async () => Response.json(manifest(version))) })
+    await updater.refresh()
+    expect(updater.snapshot().latest).toBe('0.1.60')
+    version = '0.1.61'
+    await updater.refresh()
+    expect(updater.snapshot()).toMatchObject({ state: 'available', latest: '0.1.61' })
+    await updater.install()
+    expect(deps.prepare).toHaveBeenCalledWith(manifest('0.1.61'), expect.any(Function))
+  })
+  it('says the app is current by the check time alone', async () => {
+    const { deps, updater } = harness({ fetch: vi.fn(async () => Response.json(manifest('0.1.57'))) })
+    await updater.refresh()
+    expect(updater.snapshot()).toEqual({ current: '0.1.57', state: 'idle', checked: expect.any(String) })
+    expect(dialogs(deps)).toEqual([])
+  })
+  it('shows failures on the page and clears them on the next attempt', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockRejectedValueOnce(Error('offline'))
+      .mockResolvedValue(Response.json(manifest()))
+    const { deps, updater } = harness({ fetch })
+    await updater.refresh()
+    expect(updater.snapshot()).toEqual({
+      current: '0.1.57',
+      state: 'idle',
+      problem: 'Couldn’t check for updates. offline',
+    })
+    await updater.refresh()
+    expect(updater.snapshot().problem).toBeUndefined()
+    expect(dialogs(deps)).toEqual([])
+  })
+  it('keeps the update available after a failed download and explains why', async () => {
+    const { deps, updater } = harness({
+      prepare: vi.fn(async () => Promise.reject(Error('checksum mismatch'))),
+    })
+    await updater.refresh()
+    await updater.install()
+    expect(updater.snapshot()).toMatchObject({
+      state: 'available',
+      problem: 'The update couldn’t be downloaded. checksum mismatch',
+    })
+    expect(dialogs(deps)).toEqual([])
+  })
+  it('explains why a copy cannot replace itself', async () => {
+    const { deps, updater } = harness({ blocker: vi.fn(async () => 'translocated' as const) })
+    await updater.refresh()
+    await updater.install()
+    expect(updater.snapshot()).toMatchObject({
+      state: 'available',
+      problem: expect.stringContaining('Applications folder'),
+    })
+    expect(deps.prepare).not.toHaveBeenCalled()
+    expect(dialogs(deps)).toEqual([])
+  })
+  it('passes on download progress once per whole percent', async () => {
+    const { deps, updater } = harness({
+      prepare: vi.fn(async (_m, progress) => {
+        // A 300 MB release arrives in thousands of chunks.
+        for (let i = 1; i <= 5000; i++) progress(i / 5000)
+        return '/tmp/updates/0.1.60/unpacked/DevDrive.app'
+      }),
+    })
+    await updater.refresh()
+    const progress: number[] = []
+    deps.ui.changed = (s) =>
+      void (s.kind === 'downloading' && progress.push(Math.round(s.fraction * 100)))
+    await updater.install()
+    expect(progress).toEqual(Array.from({ length: 101 }, (_, i) => i))
+    expect(updater.state.kind).toBe('ready')
+  })
+  it('does nothing out of turn', async () => {
+    const { deps, updater } = harness()
+    await updater.install()
+    updater.restart()
+    expect(deps.prepare).not.toHaveBeenCalled()
+    expect(deps.quit).not.toHaveBeenCalled()
+    await updater.refresh()
+    await updater.install()
+    await updater.refresh()
+    await updater.install()
+    expect(deps.fetch).toHaveBeenCalledTimes(1)
+    expect(deps.prepare).toHaveBeenCalledTimes(1)
+  })
+  it('downloads once when Settings and the background offer both say update', async () => {
+    let agree!: (choice: 'update') => void
+    const offer = vi.fn(() => new Promise<'update'>((r) => (agree = r)))
+    const { deps, updater } = harness({}, { offer, ready: vi.fn(async () => 'later' as const) })
+    const background = updater.check()
+    await vi.waitFor(() => expect(offer).toHaveBeenCalled())
+    await updater.install()
+    agree('update')
+    await background
+    expect(deps.prepare).toHaveBeenCalledTimes(1)
+    expect(deps.ui.ready).not.toHaveBeenCalled()
+    expect(updater.state.kind).toBe('ready')
+  })
+})
+
 describe('server compatibility', () => {
   const answer = (body: unknown, status = 200) => vi.fn(async () => Response.json(body, { status }))
   it('reads the public version endpoint without following redirects', async () => {

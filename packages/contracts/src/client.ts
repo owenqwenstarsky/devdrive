@@ -349,6 +349,22 @@ export type ErrorCode =
   | 'generation'
   /** A mounted file changed on the host since it was opened. */
   | 'host_changed'
+/** The desktop app's own update, as Settings › Desktop app shows it. */
+export type DesktopUpdate = {
+  /** Version of the running app. */
+  current: string
+  state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready'
+  /** The newer release, once one was found. */
+  latest?: string
+  /** Release notes for `latest`. */
+  notes?: string
+  /** Download progress from 0 to 1, while downloading. */
+  progress?: number
+  /** When the app last heard from the release server (ISO time). */
+  checked?: string
+  /** Why the last check or update started from Settings did not work. */
+  problem?: string
+}
 export type Desktop = {
   connect: (url: string) => Promise<string>
   instance: () => Promise<string>
@@ -357,6 +373,13 @@ export type Desktop = {
     folders?: string[],
     paused?: boolean,
   ) => Promise<{ folders: string[]; root: string; status: string; paused: boolean; activity: string[] }>
+  /**
+   * Reads the app's update state or, with an operation, checks for a release, downloads it or
+   * restarts into it, without the dialogs the background check shows.
+   */
+  update?: (op?: 'check' | 'install' | 'restart') => Promise<DesktopUpdate>
+  /** Calls the listener on every update state change, such as download progress. Returns an unsubscribe. */
+  onUpdate?: (listener: (update: DesktopUpdate) => void) => () => void
 }
 declare global {
   interface Window {
