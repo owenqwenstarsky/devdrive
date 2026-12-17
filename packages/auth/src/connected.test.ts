@@ -10,7 +10,8 @@ vi.mock('../../database/src/client', async () => {
 const { db, write } = (await import('../../database/src/client')) as unknown as ReturnType<
   typeof import('../../database/src/memory').createMemoryDb
 >
-const { connectedAgents, disconnectAgent } = await import('./agents')
+const { allowAgentScopes, connectedAgents, disconnectAgent } = await import('./agents')
+const { AGENT_CLIENT_SCOPES } = await import('./server')
 
 const NOW = new Date('2026-12-17T12:00:00Z')
 const at = (hours: number) => new Date(NOW.getTime() + hours * 3600000)
@@ -160,5 +161,30 @@ describe('disconnectAgent', () => {
     expect(
       (await db.oauthRefreshToken.findMany({ where: { clientId: 'desktop' } }))[0].revoked,
     ).toBeNull()
+  })
+})
+
+describe('allowAgentScopes', () => {
+  const OLD = ['offline_access', 'drive.read', 'drive.write', 'drive.share']
+  const scopesOf = async (clientId: string) =>
+    (await db.oauthClient.findMany({ where: { clientId } }))[0]?.scopes
+  test('widens an agent registered before a scope existed to every agent scope', async () => {
+    await db.oauthClient.create({ data: { clientId: 'old-agent', name: 'Old', scopes: OLD } })
+    await allowAgentScopes('old-agent')
+    expect(await scopesOf('old-agent')).toEqual([...AGENT_CLIENT_SCOPES])
+  })
+  test('leaves the desktop app, disabled, unknown and up-to-date clients alone', async () => {
+    await db.oauthClient.update({
+      where: { clientId: 'desktop' },
+      data: { scopes: ['drive', 'profile'] },
+    })
+    await db.oauthClient.create({ data: { clientId: 'off', disabled: true, scopes: OLD } })
+    await db.oauthClient.create({ data: { clientId: 'new', scopes: [...AGENT_CLIENT_SCOPES] } })
+    const before = (await db.oauthClient.findMany({ where: { clientId: 'new' } }))[0]
+    for (const id of ['desktop', 'off', 'new', 'missing', '', null]) await allowAgentScopes(id)
+    expect(await scopesOf('desktop')).toEqual(['drive', 'profile'])
+    expect(await scopesOf('off')).toEqual(OLD)
+    expect((await db.oauthClient.findMany({ where: { clientId: 'new' } }))[0]).toEqual(before)
+    expect(await scopesOf('missing')).toBeUndefined()
   })
 })

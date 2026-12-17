@@ -10,6 +10,8 @@ These instructions have not been deployment-tested. Tailscale Services were in p
 - The `sites` Compose service serves each site's live version at `/<handle>/<slug>`. It only reads PostgreSQL. Its port is published on host loopback (`127.0.0.1:3100` by default).
 - The host's Tailscale client serves that port to the tailnet as a [Tailscale Service](https://tailscale.com/docs/features/tailscale-services) named `svc:sites`. The Service has its own name and Tailscale address. No extra machine joins the tailnet.
 - Markdown is rendered to a themed page (GitHub-flavoured Markdown, highlighted code, light and dark) when it is published. HTML is served exactly as written. A document can be up to 2,000,000 bytes. Drafts and stored versions count toward the owner's storage quota.
+- [AI agents](../agents.md#sites) connected over MCP can make sites for the person who approved them, with the same rules. Drafting needs their **Change your files** access. Publishing, unpublishing and making an earlier version live need **Publish sites**, which is off unless the person ticks it. Agents can't delete sites. The site tools exist only while `SITES_URL` is set.
+- The site editor and agents check that a draft hasn't changed since they read it, so neither overwrites the other. When it has, the editor shows a warning and lets the person load the latest draft or keep theirs.
 
 ## Security model
 
@@ -62,8 +64,8 @@ These instructions have not been deployment-tested. Tailscale Services were in p
 
 ## Running Sites
 
-- **Turning Sites off:** Administration → Sites → clear **Let people publish sites**. Every site goes offline, owners can only see their list, and nothing is deleted. Turn it back on to republish everything that was live.
-- **Taking a site down:** owners use **Unpublish** or **Delete** in the site editor. Administrators can do the same for any site in Administration → Sites.
+- **Turning Sites off:** Administration → Sites → clear **Let people publish sites**. Every site goes offline, owners and their agents can only see their list, and nothing is deleted. Turn it back on to republish everything that was live.
+- **Taking a site down:** owners use **Unpublish** or **Delete** in the site editor. Administrators can do the same for any site in Administration → Sites, including sites agents published. Each site's versions list shows the agent that published a version, and the audit activity records agents' site changes.
 - **Taking the Service offline:** `tailscale serve drain svc:sites`, then `tailscale serve clear svc:sites` once open connections have finished.
 - **Renaming the Service** changes the address. Define the new Service, move the `tailscale serve` configuration to it, and update `SITES_URL`. Existing links stop working.
 - **Moving to another host:** define nothing new. Tag the new host, run step 4 there, and `tailscale serve clear svc:sites` on the old one.

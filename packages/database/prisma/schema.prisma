@@ -711,6 +711,8 @@ model SiteVersion {
   /// SHA-256 of format and source, as in Site.digest.
   digest  String
   author  String
+  /// The agent (OAuth client id) that published it on the author's behalf, if any.
+  via     String?
   created DateTime @default(now())
   target  Site     @relation(fields: [site], references: [id], onDelete: Cascade)
 

@@ -7,7 +7,7 @@ import { betterAuth } from 'better-auth'
 import { memoryAdapter, type MemoryDB } from 'better-auth/adapters/memory'
 import { oauthProviderAuthServerMetadata } from '@better-auth/oauth-provider'
 import { createHash } from 'node:crypto'
-import { desktopClient, plugins, hash, secret } from './server'
+import { AGENT_CLIENT_SCOPES, desktopClient, plugins, hash, secret } from './server'
 
 const baseURL = 'https://drive.example.test'
 const MCP = baseURL + '/mcp'
@@ -215,7 +215,7 @@ describe('agents that register themselves', () => {
     const stored = memory.oauthClient.find((c) => c.clientId === client.client_id)!
     expect(stored).toMatchObject({ name: 'Codex', tokenEndpointAuthMethod: 'none' })
     expect([...stored.scopes].sort()).toEqual(
-      ['drive.read', 'drive.share', 'drive.write', 'offline_access'].sort(),
+      ['drive.read', 'drive.share', 'drive.write', 'offline_access', 'sites.publish'].sort(),
     )
     // Public clients must use PKCE.
     const res2 = await send(
@@ -312,6 +312,45 @@ describe('agents that register themselves', () => {
   })
 })
 
+describe('agents asking for a scope they did not register with', () => {
+  const query = (client_id: string, scope: string) =>
+    new URLSearchParams({
+      scope,
+      response_type: 'code',
+      client_id,
+      redirect_uri: 'http://127.0.0.1:41234/callback',
+      code_challenge_method: 'S256',
+      code_challenge: pkce().challenge,
+      resource: MCP,
+      state: 's',
+    })
+  test('registration stores every agent scope, even when the agent asks for fewer', async () => {
+    const { client_id } = await (await register({ scope: 'offline_access drive.read' })).json()
+    const stored = memory.oauthClient.find((c) => c.clientId === client_id)!
+    expect([...stored.scopes].sort()).toEqual([...AGENT_CLIENT_SCOPES].sort())
+  })
+  test('an agent registered before a scope existed is refused it until the client is widened', async () => {
+    const { client_id } = await (await register()).json()
+    const stored = memory.oauthClient.find((c) => c.clientId === client_id)!
+    // The scopes stored before Publish sites existed.
+    stored.scopes = ['offline_access', 'drive.read', 'drive.write', 'drive.share']
+    const wanted = 'offline_access drive.read sites.publish'
+    const refused = await (await send('oauth2/authorize?' + query(client_id, wanted))).json()
+    expect(new URL(refused.url).searchParams.get('error')).toBe('invalid_scope')
+    // What allowAgentScopes stores before each authorization (tested against Prisma in connected.test).
+    stored.scopes = [...AGENT_CLIENT_SCOPES]
+    const { oauth_query, cookie } = await toConsent(query(client_id, wanted))
+    const result = await (
+      await send(
+        'oauth2/consent',
+        { oauth_query, accept: true, scope: 'drive.read sites.publish' },
+        cookie,
+      )
+    ).json()
+    expect(new URL(result.url).searchParams.get('code')).toBeTruthy()
+  })
+})
+
 describe('agents with a Client ID Metadata Document', () => {
   test('are created from the fetched document and get a token for /mcp', async () => {
     const tokens = await agentTokens(CIMD_ID)
@@ -319,6 +358,7 @@ describe('agents with a Client ID Metadata Document', () => {
     expect(String((metadata.mock.calls[0] as unknown[])[0])).toBe(CIMD_ID)
     const client = memory.oauthClient.find((c) => c.clientId === CIMD_ID)!
     expect(client).toMatchObject({ name: 'Example Agent', clientDiscoveryId: 'cimd' })
+    expect([...client.scopes].sort()).toEqual([...AGENT_CLIENT_SCOPES].sort())
     const row = memory.oauthAccessToken.find((t) => t.token === hash(tokens.access_token))!
     expect(row.resources).toEqual([MCP])
     expect([...row.scopes].sort()).toEqual(
@@ -337,7 +377,7 @@ test('authorization server metadata advertises registration, CIMD and the agent 
     authorization_endpoint: baseURL + '/api/auth/oauth2/authorize',
     token_endpoint: baseURL + '/api/auth/oauth2/token',
     registration_endpoint: baseURL + '/api/auth/oauth2/register',
-    scopes_supported: ['offline_access', 'drive.read', 'drive.write', 'drive.share'],
+    scopes_supported: ['offline_access', 'drive.read', 'drive.write', 'drive.share', 'sites.publish'],
     code_challenge_methods_supported: ['S256'],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true,

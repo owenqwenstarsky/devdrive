@@ -99,14 +99,22 @@ describe('auth instance', () => {
       loginPage: '/login',
       consentPage: '/consent',
       disableJwtPlugin: true,
-      scopes: ['profile', 'offline_access', 'drive', 'drive.read', 'drive.write', 'drive.share'],
+      scopes: [
+        'profile',
+        'offline_access',
+        'drive',
+        'drive.read',
+        'drive.write',
+        'drive.share',
+        'sites.publish',
+      ],
     })
     expect(fake.providerOptions.storeTokens.hash('abc')).toBe(hash('abc'))
     expect(fake.providerOptions.clientPrivileges()).toBe(false)
   })
   test('agents register or identify themselves and are limited to agent scopes for /mcp', () => {
     provider()
-    const agent = ['offline_access', 'drive.read', 'drive.write', 'drive.share']
+    const agent = ['offline_access', 'drive.read', 'drive.write', 'drive.share', 'sites.publish']
     expect(fake.providerOptions).toMatchObject({
       advertisedMetadata: { scopes_supported: agent },
       allowDynamicClientRegistration: true,
@@ -134,7 +142,7 @@ describe('auth instance', () => {
   test('the issuer, MCP resource and agent scopes derive from it', () => {
     expect(server.issuer()).toBe(ORIGIN + '/api/auth')
     expect(server.mcpResource()).toBe(ORIGIN + '/mcp')
-    expect(server.AGENT_SCOPES).toEqual(['drive.read', 'drive.write', 'drive.share'])
+    expect(server.AGENT_SCOPES).toEqual(['drive.read', 'drive.write', 'drive.share', 'sites.publish'])
     expect(['drive.read', 'drive.share', 'drive', 'profile'].map(server.isAgentScope)).toEqual([
       true,
       true,

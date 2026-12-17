@@ -147,6 +147,15 @@ describe('discovery and scopes', () => {
     )
     expect(s.status).toBe(403)
     expect(s.headers.get('www-authenticate')).toContain('scope="drive.read drive.write drive.share"')
+    // Publish sites is an agent scope too, so stepping up keeps it.
+    const p = await rpc(
+      'editor',
+      'tools/call',
+      { name: 'star_item', arguments: { item: 'x' } },
+      ['drive.read', 'sites.publish'],
+      'star_item',
+    )
+    expect(p.headers.get('www-authenticate')).toContain('scope="drive.read sites.publish drive.write"')
   })
   test(`at most ${WRITE_RATE} writes a minute per person and agent`, async () => {
     const x = await put('editor', 'a.txt', 'a')

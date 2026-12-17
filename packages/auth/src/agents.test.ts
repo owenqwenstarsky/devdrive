@@ -170,7 +170,7 @@ describe('protectedResourceMetadata', () => {
     expect(await protectedResourceMetadata()).toEqual({
       resource: ORIGIN + '/mcp',
       authorization_servers: [ORIGIN + '/api/auth'],
-      scopes_supported: ['drive.read', 'drive.write', 'drive.share'],
+      scopes_supported: ['drive.read', 'drive.write', 'drive.share', 'sites.publish'],
       bearer_methods_supported: ['header'],
       resource_name: 'Team Drive',
     })

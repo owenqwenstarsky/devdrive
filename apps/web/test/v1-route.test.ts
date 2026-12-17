@@ -236,12 +236,17 @@ describe('signed-in routes', () => {
   test('the consent screen reads the requesting app after sign-in', async () => {
     const { consentClient } = await import('../../../packages/auth/src/agents')
     const id = 'https://agent.example/c.json'
+    vi.stubEnv('SITES_URL', '')
     const res = await call('GET', 'consent?client_id=' + encodeURIComponent(id))
-    expect(await res.json()).toEqual({ clientId: id, name: 'Agent' })
+    // Publish sites is offered only when Sites are set up.
+    expect(await res.json()).toEqual({ clientId: id, name: 'Agent', sites: false })
     expect(consentClient).toHaveBeenCalledWith(id)
+    vi.stubEnv('SITES_URL', 'https://sites.example.ts.net')
+    expect(await (await call('GET', 'consent?client_id=a')).json()).toMatchObject({ sites: true })
+    vi.unstubAllEnvs()
     for (const bad of ['consent', 'consent?client_id=', 'consent?client_id=' + 'x'.repeat(2049)])
       expect((await call('GET', bad)).status).toBe(404)
-    expect(consentClient).toHaveBeenCalledTimes(1)
+    expect(consentClient).toHaveBeenCalledTimes(2)
     h.user = new Fault('Sign in', 401)
     expect((await call('GET', 'consent?client_id=a')).status).toBe(401)
   })

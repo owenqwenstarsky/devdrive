@@ -2,9 +2,14 @@
 // that runs every call as the agent (attribution, the write limit) and turns failures into tool errors.
 import type { User } from '@prisma/client'
 import type { z } from 'zod'
-import { requireScopes, type CallToolResult, type McpServer } from '@modelcontextprotocol/server'
+import {
+  requireScopes,
+  type CallToolResult,
+  type JSONRPCRequest,
+  type McpServer,
+} from '@modelcontextprotocol/server'
 import type { Agent } from '../../../auth/src/agents'
-import { throttle, type AgentScope } from '../../../auth/src/server'
+import { isAgentScope, throttle, type AgentScope } from '../../../auth/src/server'
 import { actingVia } from '../../../domain/src/attribution'
 import { toolError } from '../errors'
 
@@ -22,6 +27,16 @@ export type ToolSpec<I extends z.ZodObject> = {
   scope?: AgentScope
   /** Changes something (write and share tools). Read tools are read-only and idempotent. */
   writes?: { destructive: boolean; idempotent: boolean }
+  /** Reaches beyond the drive, such as publishing a page others can open. */
+  openWorld?: boolean
+  /**
+   * A further scope some calls need, decided from their arguments as sent, before the call runs. A
+   * token without it gets a step-up challenge. Arguments haven't been checked yet, so treat them
+   * with care, and recheck in `run`.
+   */
+  stepUp?: (args: Record<string, unknown>) => Promise<AgentScope | null>
+  /** Hints for failure codes, in place of the general ones (errors.ts). */
+  hints?: Record<string, string>
   run: (args: z.infer<I>) => Promise<CallToolResult>
 }
 export type Define = <I extends z.ZodObject>(name: string, spec: ToolSpec<I>) => void
@@ -48,13 +63,17 @@ export function registrar(server: McpServer, { me, agent }: Context): Define {
           readOnlyHint: !spec.writes,
           destructiveHint: spec.writes?.destructive ?? false,
           idempotentHint: spec.writes?.idempotent ?? true,
-          openWorldHint: false,
+          openWorldHint: spec.openWorld ?? false,
         },
         scopeChallenge: async (c) => {
+          if (!c.authInfo) return undefined
+          const held = c.authInfo.scopes.filter(isAgentScope)
           const missing = await challenge(c)
-          if (!missing) return undefined
-          const held = (c.authInfo?.scopes ?? []).filter((s) => s.startsWith('drive.'))
-          return { ...missing, scopes: [...new Set([...held, scope])] as [string, ...string[]] }
+          // Ask for everything the call needs at once, so the person approves once.
+          const extra = spec.stepUp ? await stepUp(spec.stepUp, c.request) : null
+          if (!missing && (!extra || held.includes(extra))) return undefined
+          const scopes = [...new Set([...held, scope, ...(extra ? [extra] : [])])]
+          return { ...missing, scopes: scopes as [string, ...string[]] }
         },
       },
       (async (args: z.infer<typeof spec.input>) => {
@@ -62,10 +81,21 @@ export function registrar(server: McpServer, { me, agent }: Context): Define {
           if (spec.writes) throttle('mcp-write:' + me.id + ':' + agent.clientId, WRITE_RATE)
           return await actingVia(agent.clientId, () => spec.run(args))
         } catch (e) {
-          return toolError(e)
+          return toolError(e, spec.hints)
         }
       }) as never,
     )
+  }
+}
+
+/** The scope a step-up check asks for. A check that fails asks for nothing; the call then decides. */
+async function stepUp(check: NonNullable<ToolSpec<z.ZodObject>['stepUp']>, request: JSONRPCRequest) {
+  const args = (request.params as { arguments?: unknown } | undefined)?.arguments
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+  try {
+    return await check(args as Record<string, unknown>)
+  } catch {
+    return null
   }
 }
 

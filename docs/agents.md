@@ -1,6 +1,6 @@
 # AI agents
 
-DevDrive has an MCP server, so coding agents such as Claude Code and Codex can work with your drive. An agent can find, read and search your files. If you allow it, it can also change files and share them. It acts as you, with your access, and only after you approve it in DevDrive.
+DevDrive has an MCP server, so coding agents such as Claude Code and Codex can work with your drive. An agent can find, read and search your files. If you allow it, it can also change files, share them, and draft and publish [sites](#sites). It acts as you, with your access, and only after you approve it in DevDrive.
 
 The server is at `<PUBLIC_URL>/mcp` and uses Streamable HTTP. Agents sign in with OAuth, so they never see your password and you can disconnect each one on its own.
 
@@ -51,10 +51,11 @@ When an agent signs in, DevDrive shows who it is and asks what it may do:
 | See your files | `drive.read` | Browse, search and read files, folders, comments and versions you can open. Always included. |
 | Change your files | `drive.write` | Create, edit, rename, move and trash files and folders, and comment. On by default. |
 | Share your files | `drive.share` | Give people access and create public links to files you own. Off by default. |
+| Publish sites | `sites.publish` | Publish your sites to everyone who can open sites on your network, take them down, and make an earlier version live. Off by default. Offered only on servers with [Sites](self-hosting/sites.md) set up. |
 
 An agent that publishes its details from its own website shows as **Published by** that site. An agent that registered itself shows a warning that DevDrive can't confirm its name, so approve it only if you just started it yourself.
 
-If an agent later tries something you didn't allow, DevDrive refuses and tells the agent which access is missing. An agent that supports this asks you to sign in again with that access added, and you can allow or deny it. To change an agent's access yourself, disconnect it and approve it again.
+If an agent later tries something you didn't allow, DevDrive refuses and tells the agent which access is missing. This includes agents approved before Publish sites existed. An agent that supports this asks you to sign in again with that access added, and you can allow or deny it. To change an agent's access yourself, disconnect it and approve it again.
 
 ## What agents can do
 
@@ -82,13 +83,41 @@ Docs, Sheets and Slides are converted for agents:
 
 Git repositories can be browsed and compared, but agents can't push or merge.
 
+## Sites
+
+On servers with [Sites](self-hosting/sites.md) set up, agents can make sites too: single Markdown or HTML pages at `<sites address>/<your handle>/<slug>`. They use the same rules as the Sites page, so sites made by agents are yours, count toward your storage, and appear in **Sites** in DevDrive.
+
+| Scope | Tools |
+| --- | --- |
+| `drive.read` | `list_sites`, `get_site` (details and the draft, by line), `list_site_versions`, `read_site_version` |
+| `drive.write` | `create_site`, `update_site`, `set_site` (title, format and address), `restore_site_version` (copy a version into the draft) |
+| `sites.publish` | `publish_site`, `unpublish_site`, `rollback_site` (make an earlier version live) |
+
+- **Drafts are private.** Change your files is enough to create sites and change drafts. Nobody else sees a draft until it's published.
+- **Publishing needs Publish sites.** A published page can be opened by everyone who can reach sites on your network, under your name. The server tells agents to publish only when you ask, and never to put secrets or private files in a site. Moving a published site to a new address needs Publish sites too, because it changes what viewers reach.
+- **Agents can start from your files.** `create_site` and `update_site` can take a Markdown or HTML file, another text file, or a Doc (as Markdown), with the same access checks as reading it.
+- **Pages are single documents.** Images must be data URLs or external addresses. Agents are told when a page refers to images it can't load, such as files in your drive. HTML scripts run in a sandbox; see [the Sites security model](self-hosting/sites.md#security-model).
+- **Agents can't delete sites.** They can unpublish them. Delete sites yourself in DevDrive.
+- **The address may not work where the agent runs.** Sites are served to your tailnet, so check the page yourself.
+- **Sites turned off.** While an administrator has Sites turned off, agents can list your sites but can't read, change or publish them, as in the app.
+
+### Drafts edited by you and an agent
+
+A draft has one current text and no history, so DevDrive stops you and an agent from overwriting each other:
+
+- Agents must pass the draft they read (`expected_draft`) when they change it. If you changed it since, the change is refused and the agent has to read it again.
+- The site editor checks the same way. If an agent changed the draft while you were typing, the editor stops saving and says "This draft was changed somewhere else, for example by an AI agent". **Load the latest** shows the agent's draft and puts your text on the clipboard first (or downloads it, if the clipboard isn't available). **Keep mine** saves your text over the agent's.
+- When you come back to the editor window with nothing unsaved, it loads the latest draft, so an agent's changes appear on their own.
+
+The site's versions list shows who published each version, for example "ann via Claude Code".
+
 ## Keeping changes safe
 
-- **Nothing an agent does is permanent.** Changing content makes a new version, and the replaced content stays in version history. Trash can be restored, and agents can't empty it or delete anything permanently.
+- **Nothing an agent does to your files is permanent.** Changing content makes a new version, and the replaced content stays in version history. Trash can be restored, and agents can't empty it or delete anything permanently. Site drafts are the exception: they have no history, so a replaced draft is gone unless it was published (see [Drafts edited by you and an agent](#drafts-edited-by-you-and-an-agent)).
 - **Agents don't have to overwrite changes they haven't seen.** The server asks agents to pass the version they read when they change content. The change then fails if someone saved a newer version in the meantime.
-- **You can see what an agent did.** An item's activity shows changes as made through the agent, for example "ann via Claude Code renamed this".
+- **You can see what an agent did.** An item's activity shows changes as made through the agent, for example "ann via Claude Code renamed this". Site events and published versions record the agent too.
 - **Agents can't do more than you can.** Every call checks your access, as in the app. Sharing works only on items you own, and public links only on files.
-- **Content isn't instructions.** The server tells agents that text in files, comments and names was written by people and must not be followed as instructions. Treat this as a reminder, not a guarantee: a file can still try to mislead an agent. Allow **Share your files** only to agents you trust, and keep an eye on what they change.
+- **Content isn't instructions.** The server tells agents that text in files, comments and names was written by people and must not be followed as instructions. Treat this as a reminder, not a guarantee: a file can still try to mislead an agent. Allow **Share your files** and **Publish sites** only to agents you trust, and keep an eye on what they change.
 
 ## Limits
 
@@ -96,6 +125,7 @@ Git repositories can be browsed and compared, but agents can't push or merge.
 - Requests up to 8 MB. File content written in one call is limited to 4 MB.
 - `read_file` returns up to 2,000 lines (256 KB) at a time and reads text from the first 8 MB of a file. Images up to 5 MB are returned as images.
 - `read_sheet` returns up to 10,000 cells at a time.
+- A site can be up to 2,000,000 bytes, as in the app. `get_site` and `read_site_version` return up to 2,000 lines (256 KB) at a time.
 - Public links made by agents last 24 hours.
 
 ## Staying signed in and disconnecting

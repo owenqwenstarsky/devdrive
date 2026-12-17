@@ -26,20 +26,21 @@ export type ToolFailure = {
   hint?: string
 }
 
-/** The failure a thrown value stands for, as tools report it. */
-export function failure(e: unknown): ToolFailure {
+/** The failure a thrown value stands for, as tools report it. `hints` replace the general ones. */
+export function failure(e: unknown, hints: Record<string, string> = {}): ToolFailure {
   const { status, body } = toResponse(e)
   const code = status === 429 ? 'rate_limited' : body.code
+  const hint = code && (hints[code] ?? HINTS[code])
   if (status >= 500 && !body.code) console.error('DevDrive agent tool failed', e)
   return {
     error: body.error,
     ...(code && { code }),
     ...(body.details && { details: body.details }),
-    ...(code && HINTS[code] && { hint: HINTS[code] }),
+    ...(hint && { hint }),
   }
 }
 
-export function toolError(e: unknown): CallToolResult {
-  const f = failure(e)
+export function toolError(e: unknown, hints?: Record<string, string>): CallToolResult {
+  const f = failure(e, hints)
   return { isError: true, content: [{ type: 'text', text: JSON.stringify(f) }] }
 }

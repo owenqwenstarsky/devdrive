@@ -45,7 +45,7 @@ const codex: ConnectedAgent = {
   clientId: 'c2',
   name: 'Codex',
   verified: null,
-  scopes: ['drive.read', 'drive.write', 'drive.share'],
+  scopes: ['drive.read', 'drive.write', 'drive.share', 'sites.publish'],
 }
 const tool = (over: Partial<AgentSetup> & { tool: AgentTool }): AgentSetup => ({
   path: '/bin/' + over.tool,
@@ -147,7 +147,7 @@ describe('the page', () => {
     expect(rows.map((r) => r.querySelector('strong')!.textContent)).toEqual(['Claude Code', 'Codex'])
     expect(rows[0].textContent).toContain('Identified by claude.example · Read, Change files')
     expect(rows[1].textContent).toContain(
-      'Registered itself; name not verified · Read, Change files, Share',
+      'Registered itself; name not verified · Read, Change files, Share, Publish sites',
     )
     expect(rows[0].textContent).toContain('Last active')
 

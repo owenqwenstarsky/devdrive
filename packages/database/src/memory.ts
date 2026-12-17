@@ -185,7 +185,7 @@ const models: Record<string, Spec> = {
     }),
     updatedAt: 'edited',
   },
-  siteVersion: { key: ['site', 'number'], defaults: () => ({ created: new Date() }) },
+  siteVersion: { key: ['site', 'number'], defaults: () => ({ via: null, created: new Date() }) },
   mountedEntry: {
     key: ['item'],
     defaults: () => ({

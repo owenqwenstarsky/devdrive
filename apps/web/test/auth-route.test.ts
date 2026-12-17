@@ -14,7 +14,11 @@ vi.mock('../../../packages/auth/src/server', () => ({
     if (h.throttled) throw Error('Try again later')
   }),
 }))
-vi.mock('../../../packages/auth/src/agents', () => ({ agentsEnabled: async () => h.agents }))
+const allowAgentScopes = vi.hoisted(() => vi.fn(async (_client: string | null) => {}))
+vi.mock('../../../packages/auth/src/agents', () => ({
+  agentsEnabled: async () => h.agents,
+  allowAgentScopes,
+}))
 const { throttle } = await import('../../../packages/auth/src/server')
 const route = await import('../app/api/auth/[...all]/route')
 const call = (path: string, method = 'POST') =>
@@ -83,4 +87,20 @@ test('agents register at most 20 times a minute, and only while agents are allow
   expect(h.handler).toHaveBeenCalledTimes(1)
   // Turning agents off never affects the desktop app or the browser.
   expect(await (await call('oauth2/token')).text()).toBe('auth')
+})
+
+test('before an agent authorizes, its client may ask for every agent scope', async () => {
+  const authorize = (q: string) =>
+    route.GET(new Request('https://drive.example/api/auth/oauth2/authorize' + q))
+  await authorize('?client_id=agent-1&scope=drive.read')
+  expect(allowAgentScopes).toHaveBeenCalledWith('agent-1')
+  await authorize('')
+  expect(allowAgentScopes).toHaveBeenLastCalledWith(null)
+  expect(h.handler).toHaveBeenCalledTimes(2)
+  // Not while agents are off, and not for other endpoints.
+  allowAgentScopes.mockClear()
+  h.agents = false
+  await authorize('?client_id=agent-1')
+  await call('oauth2/token')
+  expect(allowAgentScopes).not.toHaveBeenCalled()
 })

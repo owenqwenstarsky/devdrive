@@ -1,7 +1,7 @@
 'use client'
 // The OAuth consent screen. The desktop app gets a fixed explanation. AI agents (MCP clients) show
 // who they are and let the person choose what they may do: read is required, changing files is
-// offered by default and sharing has to be ticked.
+// offered by default, and sharing and publishing sites have to be ticked.
 import { useEffect, useState } from 'react'
 import { request } from '../../contracts/src/client'
 import { Brand } from '../../ui/src/Shell'
@@ -20,6 +20,8 @@ export type ConsentClient = {
   kind: 'desktop' | 'agent'
   verified: string | null
   uri: string | null
+  /** Sites are set up on this server, so Publish sites can be offered. Absent from older servers. */
+  sites?: boolean
 }
 /** Agent scopes the consent screen explains, in the order shown. */
 export const agentScopes = [
@@ -41,6 +43,13 @@ export const agentScopes = [
     scope: 'drive.share',
     label: 'Share your files',
     detail: 'Give people access and create public links to files you own.',
+    required: false,
+    initial: false,
+  },
+  {
+    scope: 'sites.publish',
+    label: 'Publish sites',
+    detail: 'Publish your sites to everyone who can open sites on this network, and take them down.',
     required: false,
     initial: false,
   },
@@ -72,6 +81,8 @@ export function Consent() {
     )
   }, [clientId])
   const agent = client?.kind === 'agent' ? client : null
+  // Publish sites only where Sites are set up. A hidden choice is never ticked, so never granted.
+  const shown = offered.filter((s) => s.scope !== 'sites.publish' || agent?.sites)
   async function submit(accept: boolean) {
     set(true)
     fail('')
@@ -137,7 +148,7 @@ export function Consent() {
             </p>
             <fieldset className="choices">
               <legend>Access</legend>
-              {offered.map((s) => (
+              {shown.map((s) => (
                 <label className="check" key={s.scope}>
                   <input
                     type="checkbox"

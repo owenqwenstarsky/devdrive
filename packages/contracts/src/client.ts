@@ -255,7 +255,7 @@ export type ConnectedAgent = {
   /** Host that publishes the agent's identity document; null when it registered itself. */
   verified: string | null
   uri: string | null
-  scopes: ('drive.read' | 'drive.write' | 'drive.share')[]
+  scopes: ('drive.read' | 'drive.write' | 'drive.share' | 'sites.publish')[]
   connected: string
   active: string
 }
@@ -365,6 +365,11 @@ export type SiteSummary = {
   bytes: number
   created: string
   edited: string
+  /**
+   * SHA-256 of the format and draft. Sent back as `base` when saving, so a draft changed elsewhere
+   * (by an agent, or another window) isn't overwritten. Absent from servers older than this.
+   */
+  digest?: string
 }
 /** One site with its draft, for the editor. */
 export type SiteDetail = SiteSummary & { draft: string; versions: number }
@@ -375,6 +380,8 @@ export type SiteVersionInfo = {
   created: string
   /** Handle of the account that published it. */
   author: string
+  /** Name of the AI agent that published it for the author, if one did. */
+  via?: string | null
   live: boolean
 }
 /** A site in the administrator's list of every site. */

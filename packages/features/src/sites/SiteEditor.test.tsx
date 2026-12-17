@@ -720,3 +720,297 @@ describe('settings', () => {
     expect(status()).toMatch(/^Couldn’t save the draft: Disk full/)
   })
 })
+
+describe('drafts changed elsewhere', () => {
+  const [D1, D2, D3] = ['1', '2', '3'].map((c) => c.repeat(64))
+  /** The server's answer when the draft changed since the editor loaded or saved it. */
+  const stale = (digest: string) => () =>
+    Response.json(
+      { error: 'This draft changed since you last loaded it', code: 'stale_draft', details: { digest } },
+      { status: 409 },
+    )
+  const callout = () => ui.$('.site-conflict')
+  const focus = async () => {
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    await ui.flush()
+  }
+  /** Opens a site, types, and has the autosave refused as stale. */
+  async function conflicted() {
+    answers.save = stale(D3)
+    await open(detail({ digest: D1 }))
+    await ui.type(source(), '# Mine')
+    await tick(SAVE_DELAY)
+  }
+
+  it('sends the digest of the draft it loaded or last saved', async () => {
+    answers.save = (call: Call) => summary({ digest: call.body.source === 'a' ? D2 : D3 })
+    await open(detail({ digest: D1 }))
+    await ui.type(source(), 'a')
+    await tick(SAVE_DELAY)
+    await ui.type(source(), 'ab')
+    await tick(SAVE_DELAY)
+    expect(saves()).toEqual([
+      { op: 'save', id: 's1', source: 'a', base: D1 },
+      { op: 'save', id: 's1', source: 'ab', base: D2 },
+    ])
+    // Leaving with unsaved typing saves it, checked the same way.
+    await ui.type(source(), 'abc')
+    await leave()
+    expect(saves().at(-1)).toEqual({ op: 'save', id: 's1', source: 'abc', base: D3 })
+  })
+
+  it('stops autosaving and explains when a save is refused', async () => {
+    await conflicted()
+    expect(callout()!.getAttribute('role')).toBe('alert')
+    expect(callout()!.querySelector('strong')!.textContent).toBe(
+      'This draft was changed somewhere else, for example by an AI agent.',
+    )
+    expect(status()).toBe('Not saved: the draft changed somewhere else')
+    expect(failures).toEqual([])
+    expect(tool('Publish').disabled).toBe(true)
+    await ui.type(source(), '# Mine, more')
+    await tick(SAVE_DELAY * 3)
+    expect(saves()).toHaveLength(1)
+    expect(status()).toBe('Not saved: the draft changed somewhere else')
+    // Leaving doesn't save over the other changes either.
+    await leave()
+    expect(saves()).toHaveLength(1)
+  })
+
+  it('loads the latest after copying the person’s version to the clipboard', async () => {
+    await conflicted()
+    answers.get = detail({ draft: '# From an agent', digest: D3 })
+    await ui.click(tool('Load the latest'))
+    expect(mocks.copyText).toHaveBeenCalledWith('# Mine')
+    expect(ops().slice(-1)).toEqual(['get'])
+    expect(source().value).toBe('# From an agent')
+    expect(callout()).toBeNull()
+    expect(status()).toBe('Draft saved')
+    expect(notice()).toBe('Loaded the latest draft. Your version was copied to the clipboard.')
+    answers.save = (call: Call) => summary({ bytes: call.body.source.length })
+    await ui.type(source(), '# From an agent, edited')
+    await tick(SAVE_DELAY)
+    expect(saves().at(-1)).toEqual({
+      op: 'save',
+      id: 's1',
+      source: '# From an agent, edited',
+      base: D3,
+    })
+  })
+
+  it('downloads the person’s version when it can’t be copied, and replaces nothing when neither works', async () => {
+    await conflicted()
+    answers.get = detail({ draft: '# From an agent', digest: D3 })
+    mocks.copyText.mockResolvedValue(false)
+    mocks.downloadBlob.mockReturnValueOnce(false)
+    await ui.click(tool('Load the latest'))
+    expect(failures).toEqual([
+      'Couldn’t keep a copy of your version, so nothing was replaced. Select the text and copy it first.',
+    ])
+    expect(source().value).toBe('# Mine')
+    expect(callout()).not.toBeNull()
+    await ui.click(tool('Load the latest'))
+    const [blob, name] = mocks.downloadBlob.mock.calls[1]
+    expect([name, blob.type, await blob.text()]).toEqual([
+      'team-notes-mine.md',
+      'text/markdown',
+      '# Mine',
+    ])
+    expect(source().value).toBe('# From an agent')
+    expect(notice()).toBe('Loaded the latest draft. Your version was downloaded as a file.')
+    mocks.copyText.mockResolvedValue(true)
+  })
+
+  it('keeps the callout when the latest can’t be loaded', async () => {
+    await conflicted()
+    answers.get = fail('Server unavailable', 503)
+    await ui.click(tool('Load the latest'))
+    expect(failures).toEqual(['Server unavailable'])
+    expect(source().value).toBe('# Mine')
+    expect(callout()).not.toBeNull()
+  })
+
+  it('keeps the person’s version by saving over the server’s', async () => {
+    await conflicted()
+    answers.save = (call: Call) => summary({ digest: call.body.base === D3 ? D2 : D1 })
+    await ui.click(tool('Keep mine'))
+    expect(saves().at(-1)).toEqual({ op: 'save', id: 's1', source: '# Mine', base: D3 })
+    expect(callout()).toBeNull()
+    expect(status()).toBe('Draft saved')
+    // Changed yet again in the meantime: the callout comes back.
+    await ui.type(source(), '# Mine!')
+    answers.save = stale(D1)
+    await tick(SAVE_DELAY)
+    expect(saves().at(-1)).toMatchObject({ base: D2 })
+    expect(callout()).not.toBeNull()
+  })
+
+  it('publishes only the draft it holds, and keeping it saves even without typing', async () => {
+    answers.publish = stale(D3)
+    await open(live({ changed: true, digest: D1 }))
+    await ui.click(tool('Publish'))
+    expect(api.posts().at(-1)).toEqual({ op: 'publish', id: 's1', base: D1 })
+    expect(failures).toEqual([])
+    expect(callout()).not.toBeNull()
+    // Publishing waits until the person chooses.
+    expect(tool('Publish').disabled).toBe(true)
+    answers.save = () => summary({ digest: D2 })
+    await ui.click(tool('Keep mine'))
+    expect(saves()).toEqual([{ op: 'save', id: 's1', source: '# Hello', base: D3 }])
+    answers.publish = () => summary({ live: 3, changed: false, digest: D2 })
+    await ui.click(tool('Publish'))
+    expect(api.posts().at(-1)).toEqual({ op: 'publish', id: 's1', base: D2 })
+    expect(notice()).toBe('Published version 3')
+  })
+
+  it('stops other actions once the callout shows', async () => {
+    await conflicted()
+    answers.settings = summary({ format: 'html' })
+    await pick([new File(['<p>x</p>'], 'page.html')])
+    expect(ops()).not.toContain('settings')
+    expect(failures).toEqual([])
+    await ui.click(tool('Settings'))
+    await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+    expect(ops()).not.toContain('settings')
+    expect(ui.$('dialog')).toBeNull()
+    expect(failures).toEqual([])
+  })
+
+  it('checks settings and switches of format, adopting the new digest', async () => {
+    answers.settings = () => summary({ format: 'html', digest: D2 })
+    answers.save = () => summary({ format: 'html', digest: D3 })
+    await open(detail({ digest: D1 }))
+    await pick([new File(['<p>From file</p>'], 'page.html')])
+    expect(api.posts().at(-1)).toEqual({ op: 'settings', id: 's1', format: 'html', base: D1 })
+    await tick(SAVE_DELAY)
+    expect(saves()).toEqual([{ op: 'save', id: 's1', source: '<p>From file</p>', base: D2 }])
+    answers.settings = stale(D3)
+    await ui.click(tool('Settings'))
+    await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+    expect(api.posts().at(-1)).toMatchObject({ op: 'settings', base: D3 })
+    // The dialog makes way for the callout.
+    expect(ui.$('dialog')).toBeNull()
+    expect(callout()).not.toBeNull()
+    expect(failures).toEqual([])
+  })
+
+  it('checks copying a version into the draft', async () => {
+    answers.versions = () => ({
+      versions: [
+        {
+          number: 1,
+          format: 'markdown',
+          bytes: 1,
+          created: '2026-01-02T00:00:00Z',
+          author: 'me',
+          live: true,
+        },
+      ],
+    })
+    answers.restore = stale(D3)
+    answers.save = () => summary({ digest: D2 })
+    await open(live({ digest: D1 }))
+    await ui.type(source(), '# Typed')
+    await ui.click(tool('Versions'))
+    await ui.click(ui.byText('Copy to draft'))
+    expect(api.posts().slice(-2)).toEqual([
+      { op: 'save', id: 's1', source: '# Typed', base: D1 },
+      { op: 'restore', id: 's1', number: 1, base: D2 },
+    ])
+    // The dialog makes way for the callout, and the person's text stays.
+    expect(ui.$('dialog')).toBeNull()
+    expect(callout()).not.toBeNull()
+    expect(failures).toEqual([])
+    expect(source().value).toBe('# Typed')
+    answers.restore = () => detail({ draft: 'v1', digest: D1, versions: 1 })
+    answers.get = live({ draft: '# Agent', digest: D3 })
+    await ui.click(tool('Load the latest'))
+    await ui.click(tool('Versions'))
+    await ui.click(ui.byText('Copy to draft'))
+    expect(api.posts().at(-1)).toEqual({ op: 'restore', id: 's1', number: 1, base: D3 })
+    expect(source().value).toBe('v1')
+    await ui.type(source(), 'v1!')
+    await tick(SAVE_DELAY)
+    expect(saves().at(-1)).toEqual({ op: 'save', id: 's1', source: 'v1!', base: D1 })
+  })
+
+  it('shows changes made elsewhere when the window regains focus with nothing unsaved', async () => {
+    await open(detail({ digest: D1 }))
+    answers.get = detail({ draft: '# From an agent', digest: D2, title: 'Agent title' })
+    await focus()
+    expect(source().value).toBe('# From an agent')
+    expect(ui.$('h1')!.textContent).toBe('Agent title')
+    expect(notice()).toBe('This draft was changed somewhere else. Showing the latest.')
+    expect(status()).toBe('Draft saved')
+    await ui.type(source(), '# Next')
+    await tick(SAVE_DELAY)
+    expect(saves()).toEqual([{ op: 'save', id: 's1', source: '# Next', base: D2 }])
+    // The same draft again: nothing to say.
+    answers.get = detail({ draft: '# Next', digest: D3 })
+    await ui.click(ui.$('.notice [aria-label=Dismiss]'))
+    await focus()
+    expect(notice()).toBeNull()
+    expect(ops().filter((o) => o === 'get')).toHaveLength(3)
+  })
+
+  it('leaves unsaved typing alone on focus, and typing that starts during the reload', async () => {
+    await open(detail({ digest: D1 }))
+    await ui.type(source(), '# Unsaved')
+    await focus()
+    expect(ops()).toEqual(['get'])
+    await tick(SAVE_DELAY)
+    const g = gate(() => detail({ draft: '# From an agent', digest: D2 }))
+    answers.get = g.answer
+    await focus()
+    await ui.type(source(), '# Typing')
+    await g.release()
+    expect(source().value).toBe('# Typing')
+    expect(notice()).toBeNull()
+  })
+
+  it('leaves the editor alone on focus during a conflict or an action', async () => {
+    await conflicted()
+    await focus()
+    expect(ops().filter((o) => o === 'get')).toHaveLength(1)
+    await leave()
+    const pub = gate(() => summary({ live: 1, changed: false }))
+    answers.publish = pub.answer
+    await open(detail({ digest: D1 }))
+    await ui.click(tool('Publish'))
+    await focus()
+    await pub.release()
+    expect(ops().filter((o) => o === 'get')).toHaveLength(2)
+  })
+
+  it('says the site is gone when it was deleted elsewhere, and ignores other reload failures', async () => {
+    await open(detail({ digest: D1 }))
+    answers.get = fail('Server unavailable', 503)
+    await focus()
+    expect(failures).toEqual([])
+    expect(source().value).toBe('# Hello')
+    answers.get = fail('Not found', 404)
+    await focus()
+    expect(ui.$('.empty h2')!.textContent).toBe('This site isn’t available')
+  })
+
+  it('names the agent that published a version', async () => {
+    answers.versions = () => ({
+      versions: [
+        {
+          number: 1,
+          format: 'markdown',
+          bytes: 7,
+          created: '2026-01-03T00:00:00Z',
+          author: 'me',
+          via: 'Claude Code',
+          live: true,
+        },
+      ],
+    })
+    await open(live())
+    await ui.click(tool('Versions'))
+    expect(ui.$('dialog .rows small')!.textContent).toBe(
+      when('2026-01-03T00:00:00Z') + ' · Markdown · ' + bytes(7) + ' · me via Claude Code',
+    )
+  })
+})

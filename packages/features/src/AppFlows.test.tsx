@@ -180,6 +180,46 @@ it('says when an agent registered itself, and offers only the scopes it asked fo
   expect(ui.$$<HTMLInputElement>('input[name=scope]').map((b) => b.value)).toEqual(['drive.read'])
 })
 
+it('offers Publish sites, unticked, only where Sites are set up', async () => {
+  const search = agentQuery('offline_access drive.read drive.write sites.publish')
+  fakeLocation('/consent', search)
+  let sites = true
+  answer = (call) => {
+    if (call.url.startsWith('/api/v1/consent'))
+      return { clientId: AGENT, name: 'Claude Code', kind: 'agent', verified: null, uri: null, sites }
+    if (call.url === '/api/auth/oauth2/consent') return { url: 'http://127.0.0.1/callback?code=1' }
+    return signedIn()
+  }
+  await ui.render(<App />)
+  const boxes = ui.$$<HTMLInputElement>('input[name=scope]')
+  expect(boxes.map((b) => [b.value, b.checked])).toEqual([
+    ['drive.read', true],
+    ['drive.write', true],
+    ['sites.publish', false],
+  ])
+  expect(ui.$('form')!.textContent).toContain('Publish your sites to everyone who can open sites')
+  await ui.click(ui.byText('Allow access'))
+  expect(api.calls.at(-1)!.body.scope).toBe('offline_access drive.read drive.write')
+  await ui.click(boxes[2])
+  await ui.click(ui.byText('Allow access'))
+  expect(api.calls.at(-1)!.body.scope).toBe('offline_access drive.read drive.write sites.publish')
+
+  // Without Sites (or on an older server that doesn't say), the choice isn't shown or granted.
+  for (const value of [false, undefined]) {
+    sites = value as boolean
+    await ui.unmount()
+    ui = mount()
+    fakeLocation('/consent', search)
+    await ui.render(<App />)
+    expect(ui.$$<HTMLInputElement>('input[name=scope]').map((b) => b.value)).toEqual([
+      'drive.read',
+      'drive.write',
+    ])
+    await ui.click(ui.byText('Allow access'))
+    expect(api.calls.at(-1)!.body.scope).toBe('offline_access drive.read drive.write')
+  }
+})
+
 it('explains an unknown agent and keeps the buttons off', async () => {
   fakeLocation('/consent', agentQuery())
   answer = (call) =>

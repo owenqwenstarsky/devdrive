@@ -4,6 +4,7 @@ import type { User } from '@prisma/client'
 import { db, type Tx } from '../../database/src/client'
 import { check } from '../../domain/src/policy'
 import {
+  AGENT_CLIENT_SCOPES,
   AGENT_SCOPES,
   DESKTOP,
   hash,
@@ -84,6 +85,23 @@ export async function consentClient(clientId: string): Promise<ConsentClient> {
     verified,
     uri: c.uri && /^https:\/\//.test(c.uri) ? c.uri : null,
   }
+}
+
+/**
+ * Lets an agent client ask for every agent scope. The OAuth server stores the agent scopes that
+ * existed when a client registered and refuses anything else at authorization. So without this, an
+ * agent registered before a scope was added (such as `sites.publish`) could never ask for it, even
+ * when the person would agree. It grants nothing: the person still chooses on the consent screen.
+ * Runs before each authorization request; the desktop app and disabled clients are left alone.
+ */
+export async function allowAgentScopes(clientId: string | null) {
+  if (!clientId || clientId === DESKTOP) return
+  const c = await db.oauthClient.findUnique({
+    where: { clientId },
+    select: { scopes: true, disabled: true },
+  })
+  if (!c || c.disabled || AGENT_CLIENT_SCOPES.every((s) => c.scopes.includes(s))) return
+  await db.oauthClient.update({ where: { clientId }, data: { scopes: [...AGENT_CLIENT_SCOPES] } })
 }
 
 /** RFC 9728 protected resource metadata for /mcp. */

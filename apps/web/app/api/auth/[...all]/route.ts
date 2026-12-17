@@ -1,5 +1,5 @@
 import { auth, throttle } from '../../../../../../packages/auth/src/server'
-import { agentsEnabled } from '../../../../../../packages/auth/src/agents'
+import { agentsEnabled, allowAgentScopes } from '../../../../../../packages/auth/src/agents'
 async function handle(r: Request) {
   const path = new URL(r.url).pathname.slice('/api/auth/'.length)
   if (
@@ -24,6 +24,9 @@ async function handle(r: Request) {
   } catch {
     return new Response(null, { status: 429 })
   }
+  // Before an agent signs in, let it ask for every agent scope (the person still chooses).
+  if (path === 'oauth2/authorize' && (await agentsEnabled()))
+    await allowAgentScopes(new URL(r.url).searchParams.get('client_id'))
   return auth().handler(r)
 }
 export { handle as GET, handle as POST }

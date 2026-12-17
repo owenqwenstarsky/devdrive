@@ -46,6 +46,7 @@ const ACCESS: Record<ConnectedAgent['scopes'][number], string> = {
   'drive.read': 'Read',
   'drive.write': 'Change files',
   'drive.share': 'Share',
+  'sites.publish': 'Publish sites',
 }
 /** Connected agents that are probably this tool, by the name the agent gave itself. */
 const named: Record<AgentTool, RegExp> = { claude: /claude/i, codex: /codex/i }

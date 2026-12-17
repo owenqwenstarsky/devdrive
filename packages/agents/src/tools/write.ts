@@ -24,7 +24,7 @@ import {
   markdownToDoc,
   replacementLosses,
 } from '../../../editors/src/docs/markdownCore'
-import { decodeText, unifiedDiff } from '../content'
+import { applyEdits, decodeText, unifiedDiff } from '../content'
 import { describe, itemRef, resolve, ROOTS, UUID } from '../paths'
 import { nativeFile } from '../native'
 import { readSheet, sheetFromCsv, writeSheet } from '../sheets'
@@ -53,12 +53,23 @@ const parents = z
   .boolean()
   .default(false)
   .describe('Create missing folders along the path (in My Drive or a mounted folder)')
+/** Exact replacements, as edit_file and update_site take them. */
+export const textEdits = z
+  .array(
+    z.object({
+      old: z.string().min(1).describe('Text to find, exactly as it appears'),
+      new: z.string().describe('Text to put in its place'),
+      replace_all: z.boolean().default(false).describe('Replace every occurrence'),
+    }),
+  )
+  .min(1)
+  .max(50)
 const cellValue = z.union([z.string().max(50_000), z.number(), z.boolean(), z.null()])
 
 /** Text writes and decoded binary writes, per call. */
 export const WRITE_LIMIT = UPLOAD_PART
 /** Text of the edit's result returned as a diff, at most. */
-const DIFF_LIMIT = 20_000
+export const DIFF_LIMIT = 20_000
 const BOM = Buffer.from([0xef, 0xbb, 0xbf])
 
 const LIVE =
@@ -322,16 +333,7 @@ export const writeTools: Tools = (t, { me }) => {
       'Replaces exact text in a text file. Each old string must appear exactly once (or set replace_all). All edits apply together or not at all, in order, each to the result of the one before. Returns a diff of the change.',
     input: z.object({
       item: ref,
-      edits: z
-        .array(
-          z.object({
-            old: z.string().min(1).describe('Text to find, exactly as it appears'),
-            new: z.string().describe('Text to put in its place'),
-            replace_all: z.boolean().default(false).describe('Replace every occurrence'),
-          }),
-        )
-        .min(1)
-        .max(50),
+      edits: textEdits,
       expected_head: expectedHead,
     }),
     ...write,
@@ -351,22 +353,7 @@ export const writeTools: Tools = (t, { me }) => {
       if (read.truncated || read.size > WRITE_LIMIT) throw tooLarge(read.size, WRITE_LIMIT)
       const before = decodeText(read.data)
       if (before === null) throw new Fault('This file isn’t text', 400, 'invalid')
-      let after = before
-      let replaced = 0
-      edits.forEach((e, i) => {
-        const count = after.split(e.old).length - 1
-        if (!count)
-          throw new Fault(`Edit ${i + 1}: the old text wasn’t found`, 400, 'invalid', { edit: i + 1 })
-        if (count > 1 && !e.replace_all)
-          throw new Fault(
-            `Edit ${i + 1}: the old text appears ${count} times. Include more context, or set replace_all.`,
-            400,
-            'invalid',
-            { edit: i + 1, count },
-          )
-        after = after.split(e.old).join(e.new)
-        replaced += count
-      })
+      const { text: after, replacements: replaced } = applyEdits(before, edits)
       if (after === before) return json({ item: d.entry, replacements: replaced, changed: false })
       // The decoder drops a byte-order mark; keep the file's own.
       const bom = read.data.subarray(0, 3).equals(BOM) ? BOM : Buffer.alloc(0)

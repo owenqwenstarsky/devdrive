@@ -17,9 +17,10 @@ export const issuer = () => origin() + '/api/auth'
 export const mcpResource = () => origin() + '/mcp'
 /**
  * Scopes for AI agents (MCP clients). The desktop app's `drive` scope is separate: agent tokens never
- * carry it, and `actor()` never accepts agent tokens.
+ * carry it, and `actor()` never accepts agent tokens. `sites.publish` lets an agent publish, unpublish
+ * and roll back the person's sites; drafting them needs only `drive.write`.
  */
-export const AGENT_SCOPES = ['drive.read', 'drive.write', 'drive.share'] as const
+export const AGENT_SCOPES = ['drive.read', 'drive.write', 'drive.share', 'sites.publish'] as const
 export type AgentScope = (typeof AGENT_SCOPES)[number]
 export const isAgentScope = (s: string): s is AgentScope =>
   (AGENT_SCOPES as readonly string[]).includes(s)
@@ -150,7 +151,7 @@ export async function enroll(input: unknown) {
 }
 
 /** Scopes an agent client may hold: the agent scopes, plus refresh tokens. */
-const AGENT_CLIENT_SCOPES = ['offline_access', ...AGENT_SCOPES]
+export const AGENT_CLIENT_SCOPES = ['offline_access', ...AGENT_SCOPES]
 export const provider = () =>
   oauthProvider({
     loginPage: '/login',

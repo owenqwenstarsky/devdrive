@@ -1,6 +1,7 @@
 // File content for agents: telling text from binary, paging text by lines, and turning native
-// Docs and Slides into text. Everything here is pure.
+// Docs and Slides into text, and exact text edits. Everything here is pure.
 import type { SlidesFile, TextBody } from '../../editors/src/model/v2'
+import { Fault } from '../../domain/src/policy'
 
 /** Text files are read by line from at most this much of the start of the file. */
 export const TEXT_LIMIT = 8 * 1024 * 1024
@@ -108,6 +109,33 @@ export function pageLines(all: string[], offset: number, limit: number, complete
     next_offset: end < all.length ? end : null,
     ...(cut && { cut_lines: cut }),
   }
+}
+
+/* ───────────────────────── Edits ───────────────────────── */
+
+export type TextEdit = { old: string; new: string; replace_all: boolean }
+/**
+ * Applies exact replacements in order, each to the result of the one before. Each old text must
+ * appear exactly once unless replace_all is set. Nothing is applied when any edit fails.
+ */
+export function applyEdits(text: string, edits: TextEdit[]) {
+  let after = text
+  let replacements = 0
+  edits.forEach((e, i) => {
+    const count = after.split(e.old).length - 1
+    if (!count)
+      throw new Fault(`Edit ${i + 1}: the old text wasn’t found`, 400, 'invalid', { edit: i + 1 })
+    if (count > 1 && !e.replace_all)
+      throw new Fault(
+        `Edit ${i + 1}: the old text appears ${count} times. Include more context, or set replace_all.`,
+        400,
+        'invalid',
+        { edit: i + 1, count },
+      )
+    after = after.split(e.old).join(e.new)
+    replacements += count
+  })
+  return { text: after, replacements }
 }
 
 /* ───────────────────────── Slides ───────────────────────── */

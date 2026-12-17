@@ -17,6 +17,7 @@ vi.mock('../../sites/src/render', async (actual) => {
 import { memory } from '../../database/src/memory'
 import { setup, user, type Who } from '../../storage/src/fixture'
 import { digestOf, siteCommand } from './sites'
+import { actingVia } from './attribution'
 import { sitesUrl } from './sitesConfig'
 import { quota } from './access'
 import { list } from './items'
@@ -248,6 +249,92 @@ describe('publishing', () => {
     await expect(run('editor', 'restore', { id: d.id, number: 1 })).rejects.toMatchObject({
       code: 'quota',
     })
+  })
+})
+
+describe('drafts changed elsewhere', () => {
+  const stale = { status: 409, code: 'stale_draft' }
+  test('every summary carries the draft’s digest', async () => {
+    const d = await create('editor', { source: '# Hi' })
+    expect(d.digest).toBe(digestOf('markdown', '# Hi'))
+    const saved = await run('editor', 'save', { id: d.id, source: '# Bye' })
+    expect(saved.digest).toBe(digestOf('markdown', '# Bye'))
+    const { sites } = await run<{ sites: SiteSummary[] }>('editor', 'list')
+    expect(sites[0].digest).toBe(saved.digest)
+    // A format change is a change to the draft too.
+    const html = await run('editor', 'settings', { id: d.id, format: 'html' })
+    expect(html.digest).toBe(digestOf('html', '# Bye'))
+  })
+  test('a save based on an older draft is refused and changes nothing', async () => {
+    const d = await create('editor', { source: 'mine' })
+    const theirs = await run('editor', 'save', { id: d.id, source: 'theirs', base: d.digest })
+    await expect(
+      run('editor', 'save', { id: d.id, source: 'mine again', base: d.digest }),
+    ).rejects.toMatchObject({ ...stale, details: { digest: theirs.digest } })
+    expect((await run<SiteDetail>('editor', 'get', { id: d.id })).draft).toBe('theirs')
+    // Saving with the current digest works; leaving it out saves as before.
+    await run('editor', 'save', { id: d.id, source: 'merged', base: theirs.digest })
+    await run('editor', 'save', { id: d.id, source: 'blind' })
+    expect((await run<SiteDetail>('editor', 'get', { id: d.id })).draft).toBe('blind')
+    await expect(
+      run('editor', 'save', { id: d.id, source: 'x', base: 'not-a-digest' }),
+    ).rejects.toMatchObject({ name: 'ZodError' })
+  })
+  test('publishing and restoring check the draft the caller saw', async () => {
+    const d = await create('editor', { source: 'one' })
+    await run('editor', 'publish', { id: d.id, base: d.digest })
+    const two = await run('editor', 'save', { id: d.id, source: 'two' })
+    await expect(run('editor', 'publish', { id: d.id, base: d.digest })).rejects.toMatchObject(stale)
+    expect(memory.tables.siteVersion).toHaveLength(1)
+    await expect(
+      run('editor', 'restore', { id: d.id, number: 1, base: d.digest }),
+    ).rejects.toMatchObject(stale)
+    expect((await run<SiteDetail>('editor', 'get', { id: d.id })).draft).toBe('two')
+    expect(await run('editor', 'publish', { id: d.id, base: two.digest })).toMatchObject({ live: 2 })
+    const restored = await run<SiteDetail>('editor', 'restore', {
+      id: d.id,
+      number: 1,
+      base: two.digest,
+    })
+    expect(restored.draft).toBe('one')
+  })
+  test('settings check the draft the caller saw', async () => {
+    const d = await create('editor', { source: 'one' })
+    const two = await run('editor', 'save', { id: d.id, source: 'two' })
+    await expect(
+      run('editor', 'settings', { id: d.id, format: 'html', base: d.digest }),
+    ).rejects.toMatchObject({ ...stale, details: { digest: two.digest } })
+    expect(memory.tables.site[0].format).toBe('markdown')
+    const html = await run('editor', 'settings', { id: d.id, format: 'html', base: two.digest })
+    expect(html.digest).toBe(digestOf('html', 'two'))
+  })
+})
+
+describe('agents', () => {
+  const CLIENT = 'https://claude.example/client.json'
+  test('a version published through an agent records it, and the list names it', async () => {
+    memory.tables.oauthClient.push({ id: 'c1', clientId: CLIENT, name: ' Claude Code ' })
+    const d = await create('editor', { source: 'one' })
+    await actingVia(CLIENT, () => run('editor', 'publish', { id: d.id }))
+    await run('editor', 'save', { id: d.id, source: 'two' })
+    await run('editor', 'publish', { id: d.id })
+    await actingVia('removed-client', async () => {
+      await run('editor', 'save', { id: d.id, source: 'three' })
+      await run('editor', 'publish', { id: d.id })
+    })
+    expect(memory.tables.siteVersion.map((v) => v.via)).toEqual([CLIENT, null, 'removed-client'])
+    const { versions } = await run<{ versions: SiteVersionInfo[] }>('editor', 'versions', {
+      id: d.id,
+    })
+    expect(versions.map((v) => [v.number, v.author, v.via])).toEqual([
+      [3, 'ed', 'an agent'],
+      [2, 'ed', null],
+      [1, 'ed', 'Claude Code'],
+    ])
+    // Site events record the agent too, through the change log.
+    expect(
+      memory.tables.change.filter((c) => c.action === 'sitePublish').map((c) => c.via ?? null),
+    ).toEqual([CLIENT, null, 'removed-client'])
   })
 })
 

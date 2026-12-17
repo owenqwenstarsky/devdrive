@@ -19,6 +19,8 @@ import {
   type SiteFormat,
 } from '../../sites/src/rules'
 import { event, quota } from './access'
+import { agentName, agentNames } from './activity'
+import { stamp } from './attribution'
 import { check, Fault } from './policy'
 import { conflict, forbidden, quotaExceeded, tooLarge, unavailable } from './errors'
 import { sitesUrl } from './sitesConfig'
@@ -32,6 +34,11 @@ const slug = z.string().regex(slugPattern, 'Use lowercase letters, digits and hy
 const format = z.enum(siteFormats)
 const source = z.string().max(SITE_LIMIT * 4)
 const number = z.int().min(1).max(2147483647)
+/** The draft's digest as the caller last saw it. Optional, so callers that don't send it save as before. */
+const base = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .optional()
 
 export const digestOf = (f: string, text: string) =>
   createHash('sha256')
@@ -39,6 +46,13 @@ export const digestOf = (f: string, text: string) =>
     .digest('hex')
 
 const missing = () => unavailable('Site unavailable')
+/** Fails when the draft changed since the caller read it (`base`), so neither side overwrites the other. */
+export function unchanged(s: Pick<Site, 'digest'>, seen: string | undefined) {
+  if (seen !== undefined && seen !== s.digest)
+    throw new Fault('This draft changed since you last loaded it', 409, 'stale_draft', {
+      digest: s.digest,
+    })
+}
 const sizeOf = (text: string) => {
   const n = bytesOf(text)
   if (n > SITE_LIMIT) throw tooLarge(n, SITE_LIMIT)
@@ -61,6 +75,7 @@ function summary(s: Site, handle: string, origin: string, live: Live): SiteSumma
     bytes: s.draftBytes,
     created: s.created.toISOString(),
     edited: s.edited.toISOString(),
+    digest: s.digest,
   }
 }
 async function liveOf(tx: Tx, s: Site) {
@@ -134,10 +149,11 @@ const owner = {
   },
   /** Autosave. Writes no Change row: open clients refresh on every change, and drafts are private. */
   async save(me: User, origin: string, b: unknown) {
-    const q = z.object({ id, source }).parse(b)
+    const q = z.object({ id, source, base }).parse(b)
     const draftBytes = sizeOf(q.source)
     return write(async (tx) => {
       const s = await own(tx, me, q.id)
+      unchanged(s, q.base)
       await room(tx, me.id, draftBytes - s.draftBytes)
       const next = await tx.site.update({
         where: { id: s.id },
@@ -148,10 +164,18 @@ const owner = {
   },
   async settings(me: User, origin: string, b: unknown) {
     const q = z
-      .object({ id, title: title.optional(), slug: slug.optional(), format: format.optional() })
+      .object({
+        id,
+        title: title.optional(),
+        slug: slug.optional(),
+        format: format.optional(),
+        base,
+      })
       .parse(b)
     return write(async (tx) => {
       const s = await own(tx, me, q.id)
+      // A format change changes the digest, so a caller that saw an older draft can't adopt the new one.
+      unchanged(s, q.base)
       if (q.slug && q.slug !== s.slug) await taken(tx, me.id, q.slug)
       const f = q.format ?? (s.format as SiteFormat)
       const next = await tx.site.update({
@@ -163,10 +187,12 @@ const owner = {
     })
   },
   async publish(me: User, origin: string, b: unknown) {
-    const q = z.object({ id }).parse(b)
+    const q = z.object({ id, base }).parse(b)
     // Render outside the write lock; a large Markdown document can take a moment.
     const before = await db.site.findUnique({ where: { id: q.id } })
     if (!before || before.owner !== me.id) throw missing()
+    // Publish only the draft the caller saw. A change during rendering is caught below.
+    unchanged(before, q.base)
     const html = renderSite({
       format: before.format as SiteFormat,
       source: before.draft,
@@ -192,7 +218,7 @@ const owner = {
       const pruned = old.slice(VERSION_KEEP - 1)
       await room(tx, me.id, bytes - pruned.reduce((sum, v) => sum + v.bytes, 0))
       await tx.siteVersion.create({
-        data: {
+        data: stamp({
           site: s.id,
           number: n,
           format: s.format,
@@ -201,7 +227,7 @@ const owner = {
           bytes,
           digest: s.digest,
           author: me.id,
-        },
+        }),
       })
       if (pruned.length)
         await tx.siteVersion.deleteMany({
@@ -228,11 +254,15 @@ const owner = {
       const rows = await tx.siteVersion.findMany({
         where: { site: s.id },
         orderBy: { number: 'desc' },
-        select: { number: true, format: true, bytes: true, created: true, author: true },
+        select: { number: true, format: true, bytes: true, created: true, author: true, via: true },
       })
       const ids = [...new Set(rows.map((r) => r.author))]
       const users = await tx.user.findMany({ where: { id: { in: ids } } })
       const handles = new Map(users.map((u) => [u.id, u.handle]))
+      const agents = await agentNames(
+        tx,
+        rows.map((r) => r.via),
+      )
       return {
         versions: rows.map((r): SiteVersionInfo => ({
           number: r.number,
@@ -240,6 +270,7 @@ const owner = {
           bytes: r.bytes,
           created: r.created.toISOString(),
           author: handles.get(r.author) ?? '',
+          via: agentName(agents, r.via),
           live: r.number === s.live,
         })),
       }
@@ -273,9 +304,10 @@ const owner = {
   },
   /** Replaces the draft (and format) with an earlier version's source. */
   async restore(me: User, origin: string, b: unknown) {
-    const q = z.object({ id, number }).parse(b)
+    const q = z.object({ id, number, base }).parse(b)
     return write(async (tx) => {
       const s = await own(tx, me, q.id)
+      unchanged(s, q.base)
       const v = await tx.siteVersion.findUnique({
         where: { site_number: { site: s.id, number: q.number } },
       })
