@@ -10,8 +10,8 @@ export default defineConfig({
       include: ['apps/**/*.{ts,tsx}', 'packages/**/*.{ts,tsx}', 'scripts/**/*.mjs'],
       exclude: [
         '**/*.test.{ts,tsx,mjs}',
-        '**/*.test-utils.ts',
-        '**/testkit.ts',
+        '**/*.test-utils.{ts,tsx}',
+        '**/testkit*.ts',
         '**/testing.ts',
         '**/*.d.ts',
         '**/.next/**',
@@ -19,6 +19,7 @@ export default defineConfig({
       ],
       reporter: ['text-summary', 'json-summary', 'html', 'lcov'],
       reportsDirectory: 'coverage',
+      thresholds: { lines: 90, statements: 90, functions: 90, branches: 80 },
     },
   },
 })

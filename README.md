@@ -28,6 +28,8 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 | packages/contracts, features, ui | Shared API, screens, components and artwork |
 | packages/editors, sync | Native document formats, calculation and sync planning |
 
-For local code work use Node 24 and pnpm 10.34.5 at the root. Install with `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm generate`. Schema changes require regenerating the client. Run `pnpm check` and `pnpm test`. No database or running server is needed for these checks. The test suite substitutes memory adapters for storage, authentication and Git operations.
+For local code work use Node 24 and pnpm 10.34.5 at the root. Install with `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm generate`. Schema changes require regenerating the client. Run `pnpm check`, `pnpm lint`, `pnpm format:check` and `pnpm test`, or `pnpm test:coverage` for an HTML report in `coverage/`. No database or running server is needed for these checks. The test suite substitutes memory adapters for storage, authentication and Git operations.
+
+GitHub Actions runs the same checks, the web build and the desktop bundle on every branch and pull request (`.github/workflows/ci.yml`). Coverage below 90% lines, statements and functions or 80% branches fails the build. Each green push to `master` publishes the macOS desktop app as the latest GitHub Release (`.github/workflows/release.yml`); bump the base version in the root `package.json` by hand.
 
 For a separately authorized development environment, inject the settings in .env.example into the process environment. Use accessible, separate BLOB_ROOT and REPO_ROOT directories and a disposable PostgreSQL instance. Run migrations before starting the web, worker and Git processes. Never put real credentials in a client-side variable.
