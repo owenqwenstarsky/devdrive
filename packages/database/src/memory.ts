@@ -17,7 +17,15 @@ const models: Record<string, Spec> = {
   },
   instance: {
     key: ['id'],
-    defaults: () => ({ id: 1, name: 'DevDrive', quota: 0n, retention: 30, banner: '', agents: true }),
+    defaults: () => ({
+      id: 1,
+      name: 'DevDrive',
+      quota: 0n,
+      retention: 30,
+      banner: '',
+      agents: true,
+      sites: true,
+    }),
   },
   item: {
     key: ['id'],
@@ -164,6 +172,20 @@ const models: Record<string, Spec> = {
   repository: { key: ['item'], unique: [['remote']], defaults: () => ({ protected: false }) },
   queueEntry: { key: ['id'], defaults: () => ({ merged: null }) },
   release: { key: ['id'], defaults: () => ({ id: randomUUID(), created: new Date() }) },
+  site: {
+    key: ['id'],
+    unique: [['owner', 'slug']],
+    defaults: () => ({
+      id: randomUUID(),
+      draft: '',
+      draftBytes: 0,
+      digest: '',
+      live: null,
+      created: new Date(),
+    }),
+    updatedAt: 'edited',
+  },
+  siteVersion: { key: ['site', 'number'], defaults: () => ({ created: new Date() }) },
   mountedEntry: {
     key: ['item'],
     defaults: () => ({
@@ -233,6 +255,7 @@ const relations: Record<string, Record<string, { model: string; field: string }>
 // Many-to-one relations usable in filters, such as revision.target (the Item it belongs to).
 const parents: Record<string, Record<string, { model: string; field: string }>> = {
   revision: { target: { model: 'item', field: 'item' } },
+  siteVersion: { target: { model: 'site', field: 'site' } },
 }
 let lookup: (model: string, id: unknown) => Row | undefined = () => undefined
 const comparable = (v: unknown) => (v instanceof Date ? v.getTime() : v)
@@ -465,6 +488,7 @@ export function createMemoryDb() {
     if (model === 'item')
       for (const t of ['grant', 'revision']) tables[t] = tables[t].filter((r) => !ids.has(r.item))
     if (model === 'mount') tables.mountGrant = tables.mountGrant.filter((r) => !ids.has(r.mount))
+    if (model === 'site') tables.siteVersion = tables.siteVersion.filter((r) => !ids.has(r.site))
     if (model === 'transfer')
       tables.transferEntry = tables.transferEntry.filter((r) => !ids.has(r.transfer))
   }

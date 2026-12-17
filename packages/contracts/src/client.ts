@@ -114,9 +114,21 @@ export type State = {
   me: { handle: string; email: string; id: string; admin: boolean }
   items: Item[]
   mounts?: MountSummary[]
-  /** `agents` is absent on servers older than AI agent support. */
-  instance: { name: string; banner: string; quota: number; retention: number; agents?: boolean }
+  /** `agents` and `sites` are absent on servers older than AI agent support and Sites. */
+  instance: {
+    name: string
+    banner: string
+    quota: number
+    retention: number
+    agents?: boolean
+    sites?: boolean
+  }
   usage: { max: number; used: number }
+  /**
+   * Present only when the server has a sites address (SITES_URL). Older servers never send it, so
+   * the Sites section stays hidden there.
+   */
+  sites?: { url: string; enabled: boolean }
   cursor: number
   next: string | null
 }
@@ -336,6 +348,37 @@ export type WriteRequest = {
   request?: string
   label?: string
 }
+export type SiteFormat = 'markdown' | 'html'
+/** A site as its owner (or an administrator) sees it in lists. */
+export type SiteSummary = {
+  id: string
+  title: string
+  slug: string
+  format: SiteFormat
+  /** Number of the live version; null when unpublished. */
+  live: number | null
+  /** The draft differs from the live version. Always true for an unpublished site with content. */
+  changed: boolean
+  /** Public address, built from the server's SITES_URL, the owner's handle and the slug. */
+  address: string
+  /** Draft size in UTF-8 bytes. */
+  bytes: number
+  created: string
+  edited: string
+}
+/** One site with its draft, for the editor. */
+export type SiteDetail = SiteSummary & { draft: string; versions: number }
+export type SiteVersionInfo = {
+  number: number
+  format: SiteFormat
+  bytes: number
+  created: string
+  /** Handle of the account that published it. */
+  author: string
+  live: boolean
+}
+/** A site in the administrator's list of every site. */
+export type SiteAdminRow = SiteSummary & { owner: { id: string; handle: string; email: string } }
 /** Typed error codes returned with failures. */
 export type ErrorCode =
   | 'stale_head'
@@ -352,6 +395,22 @@ export type ErrorCode =
   | 'generation'
   /** A mounted file changed on the host since it was opened. */
   | 'host_changed'
+/** The desktop app's own update, as Settings › Desktop app shows it. */
+export type DesktopUpdate = {
+  /** Version of the running app. */
+  current: string
+  state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready'
+  /** The newer release, once one was found. */
+  latest?: string
+  /** Release notes for `latest`. */
+  notes?: string
+  /** Download progress from 0 to 1, while downloading. */
+  progress?: number
+  /** When the app last heard from the release server (ISO time). */
+  checked?: string
+  /** Why the last check or update started from Settings did not work. */
+  problem?: string
+}
 export type Desktop = {
   connect: (url: string) => Promise<string>
   instance: () => Promise<string>
@@ -362,6 +421,13 @@ export type Desktop = {
   ) => Promise<{ folders: string[]; root: string; status: string; paused: boolean; activity: string[] }>
   /** Sets up Claude Code and Codex. Absent in desktop apps older than AI agent support. */
   agents?: (action: AgentAction, tool?: AgentTool) => Promise<AgentsStatus>
+  /**
+   * Reads the app's update state or, with an operation, checks for a release, downloads it or
+   * restarts into it, without the dialogs the background check shows.
+   */
+  update?: (op?: 'check' | 'install' | 'restart') => Promise<DesktopUpdate>
+  /** Calls the listener on every update state change, such as download progress. Returns an unsubscribe. */
+  onUpdate?: (listener: (update: DesktopUpdate) => void) => () => void
 }
 declare global {
   interface Window {
@@ -429,6 +495,7 @@ export const browse = (id: string, after = '', limit?: number) =>
     'browse/' + id + '?' + new URLSearchParams({ after, ...(limit ? { limit: String(limit) } : {}) }),
   )
 export const mountAction = <T>(op: string, data: object = {}) => request<T>('mounts', { ...data, op })
+export const siteAction = <T>(op: string, data: object = {}) => request<T>('sites', { ...data, op })
 export async function snapshot() {
   const s = await request<State>('items')
   const seen = new Set<string>()

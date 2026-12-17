@@ -26,3 +26,8 @@ services:
     build:
       <<: *build
       target: web
+  sites:
+    image: devdrive-local-worker
+    build:
+      <<: *build
+      target: worker

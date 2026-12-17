@@ -67,6 +67,8 @@ services:
     environment:
       <<: [*common, *mounts]
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
+      # Address of the sites service, e.g. https://sites.<tailnet>.ts.net. Empty hides Sites.
+      SITES_URL: ${SITES_URL:-}
       BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:?Set BOOTSTRAP_SECRET}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
       DEVDRIVE_AGENT_DISCOVERY: ${DEVDRIVE_AGENT_DISCOVERY:-1}
@@ -78,6 +80,30 @@ services:
       # Mounted folders: keep these identical to the worker service. Use :ro for read-only roots.
       # - /mnt/media:/mounts/media:ro
       # - /mnt/storage:/mounts/storage:rw
+    restart: unless-stopped
+  # Sites: serves published Markdown and HTML sites. Off unless COMPOSE_PROFILES includes "sites".
+  # It reuses the worker image and only reads the database. The port is published on loopback only;
+  # the host's Tailscale client serves it to the tailnet as the svc:sites Tailscale Service (see
+  # docs/self-hosting/sites.md).
+  sites:
+    image: ghcr.io/owenqwenstarsky/devdrive-worker:${DEVDRIVE_VERSION:-latest}
+    command: ['pnpm', 'sites']
+    profiles: [sites]
+    environment: *database
+    depends_on: *deps
+    ports:
+      - '127.0.0.1:${SITES_PORT:-3100}:3100'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3100/_health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
 volumes:
   database:

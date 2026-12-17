@@ -4,7 +4,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { item, mount, polyfillDialog, state } from '../../features/src/dom.test-utils'
-import type { Item } from '../../contracts/src/client'
+import type { Item, State } from '../../contracts/src/client'
 import { Confirm, Dialog, Shell } from './Shell'
 
 let ui: ReturnType<typeof mount>
@@ -68,6 +68,40 @@ it('shows the header and workspace navigation', async () => {
   await ui.click(ui.$('.home'))
   expect(go).toHaveBeenLastCalledWith('/files')
   expect(ui.$('#content')).not.toBeNull()
+})
+
+it('offers Sites after Repositories only when the server has them turned on', async () => {
+  const names = () => ui.$$('.workspace-nav button').map((b) => b.textContent)
+  const render = (sites: State['sites'], view = 'recent') =>
+    ui.render(
+      <Shell s={{ ...state(), sites }} go={go} view={view} tree={tree} logout={logout}>
+        <p />
+      </Shell>,
+    )
+  await render(undefined)
+  expect(names()).not.toContain('Sites')
+  await render({ url: 'https://sites.example.ts.net', enabled: false })
+  expect(names()).not.toContain('Sites')
+  await render({ url: 'https://sites.example.ts.net', enabled: true }, 'sites')
+  expect(names()).toEqual([
+    '',
+    'All files',
+    'Repositories',
+    'Sites',
+    'Recent',
+    'Starred',
+    'Shared',
+    'Trash',
+  ])
+  const sites = ui.$$('.workspace-nav button')[3]
+  expect(sites.getAttribute('aria-current')).toBe('page')
+  await ui.click(sites)
+  expect(go).toHaveBeenLastCalledWith('/sites')
+  // The ⌘K palette offers it too.
+  await ui.click(ui.$('[aria-label=Search]'))
+  await ui.type(ui.$<HTMLInputElement>('[aria-label="Find files or pages"]'), 'sites')
+  await ui.click(ui.$('dialog .menu button'))
+  expect(go).toHaveBeenLastCalledWith('/sites')
 })
 
 it('hides navigation while focused on an editor', async () => {
@@ -160,6 +194,28 @@ it('offers administration and sync pages to the people who have them', async () 
   expect(ui.$('dialog .menu button small')!.textContent).toBe('Administration')
   await ui.click(ui.$('dialog .menu button'))
   expect(go).toHaveBeenLastCalledWith('/admin/backups')
+})
+
+it('offers the desktop app page only to desktop builds that report their updates', async () => {
+  window.desktop = { connect: vi.fn(), instance: async () => '', logout: vi.fn(), sync: vi.fn() }
+  await open([], { admin: false })
+  await ui.click(ui.$('[aria-label=Account]'))
+  expect(ui.byText('Desktop app and updates')).toBeUndefined()
+  await ui.click(ui.$('[aria-label=Search]'))
+  await ui.type(ui.$<HTMLInputElement>('[aria-label="Find files or pages"]'), 'updates')
+  expect(ui.$$('dialog .menu button span').map((s) => s.textContent)).not.toContain(
+    'Desktop app and updates',
+  )
+
+  window.desktop = { ...window.desktop, update: vi.fn(), onUpdate: vi.fn() }
+  await open([], { admin: false })
+  await ui.click(ui.$('[aria-label=Account]'))
+  await ui.click(ui.byText('Desktop app and updates'))
+  expect(go).toHaveBeenLastCalledWith('/settings/app')
+  await ui.click(ui.$('[aria-label=Search]'))
+  await ui.type(ui.$<HTMLInputElement>('[aria-label="Find files or pages"]'), 'updates')
+  await ui.click(ui.byText('Desktop app and updates', 'dialog .menu button'))
+  expect(go).toHaveBeenLastCalledWith('/settings/app')
 })
 
 it('lists notifications, then the ten most recently updated items', async () => {

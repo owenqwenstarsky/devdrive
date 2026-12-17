@@ -23,6 +23,7 @@ import { Repository } from './git/Repository'
 import { Editors } from '../../editors/src/Editors'
 import { Settings } from './Settings'
 import { Consent, signInFailure } from './Consent'
+import { Sites } from './sites/Sites'
 export type Props = {
   s: State
   go: (url: string) => void
@@ -300,8 +301,9 @@ export default function App() {
         stateRef.current = data
         path(location.pathname)
         show(location.pathname === '/consent' ? 'consent' : '')
-        const target = location.pathname.split('/').filter(Boolean)[1]
-        if (location.pathname !== '/consent' && mountedTarget(target, data.items)) await load(target)
+        const [first, target] = location.pathname.split('/').filter(Boolean)
+        if (location.pathname !== '/consent' && first !== 'sites' && mountedTarget(target, data.items))
+          await load(target)
       }
     } catch (e) {
       if (e instanceof RequestError && e.status === 401) {
@@ -335,7 +337,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', pop)
   }, [])
   useEffect(() => {
-    if (!s || !id || !mountedTarget(id)) return
+    if (!s || !id || view === 'sites' || !mountedTarget(id)) return
     let live = true
     setPending(id)
     void run(() => load(id)).finally(() => live && setPending(''))
@@ -352,7 +354,7 @@ export default function App() {
       void (async () => {
         const { cursor } = await request<{ cursor: number }>('changes?cursor')
         if (cursor !== stateRef.current?.cursor) await refresh()
-        else if (id && mountedTarget(id)) await load(id)
+        else if (id && view !== 'sites' && mountedTarget(id)) await load(id)
       })().catch(() => {})
     }, 15000)
     return () => clearInterval(timer)
@@ -447,6 +449,8 @@ export default function App() {
     >
       {['admin', 'settings'].includes(view) ? (
         <Settings {...props} key={url} />
+      ) : view === 'sites' ? (
+        <Sites {...props} key={id || 'sites'} />
       ) : id && !x && pending === id ? (
         <main className="center">
           <p className="row" role="status">

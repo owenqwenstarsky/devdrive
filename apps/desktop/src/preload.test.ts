@@ -7,9 +7,16 @@ import type { DesktopEditorCache } from '../../../packages/editors/src/collab/of
 
 const exposed = vi.hoisted(() => new Map<string, unknown>())
 const invoke = vi.hoisted(() => vi.fn(async (...args: unknown[]) => args))
+const listeners = vi.hoisted(() => new Map<string, Set<(...args: unknown[]) => void>>())
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: (key: string, api: unknown) => exposed.set(key, api) },
-  ipcRenderer: { invoke },
+  ipcRenderer: {
+    invoke,
+    on: (channel: string, fn: (...args: unknown[]) => void) =>
+      listeners.set(channel, (listeners.get(channel) ?? new Set()).add(fn)),
+    removeListener: (channel: string, fn: (...args: unknown[]) => void) =>
+      listeners.get(channel)?.delete(fn),
+  },
 }))
 
 await import('./preload')
@@ -25,13 +32,28 @@ test('desktop calls go through the drive channel', async () => {
   await desktop.logout()
   await desktop.sync(['f1'], true)
   await desktop.agents!('setup', 'codex')
+  await desktop.update!()
+  await desktop.update!('install')
   expect(invoke.mock.calls).toEqual([
     ['drive', 'instance'],
     ['drive', 'connect', 'https://drive.example'],
     ['drive', 'logout'],
     ['drive', 'sync', ['f1'], true],
     ['drive', 'agents', 'setup', 'codex'],
+    ['drive', 'update', undefined],
+    ['drive', 'update', 'install'],
   ])
+})
+
+test('update events reach the listener without the IPC event, until it unsubscribes', () => {
+  const desktop = exposed.get('desktop') as Desktop
+  const heard = vi.fn()
+  const stop = desktop.onUpdate!(heard)
+  const update = { current: '0.1.57', state: 'idle' }
+  for (const fn of listeners.get('update')!) fn({ sender: 'ipc' }, update)
+  expect(heard.mock.calls).toEqual([[update]])
+  stop()
+  expect(listeners.get('update')!.size).toBe(0)
 })
 
 test('editor cache calls go through the editor-cache channel', async () => {

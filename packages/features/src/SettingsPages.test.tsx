@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // Settings pages beyond Settings.test.tsx: navigation, instance branding, storage defaults, Git and
-// backup help, empty logs, SSH keys, sessions and desktops, and desktop sync.
+// backup help, empty logs, SSH keys, sessions and desktops, desktop sync and desktop app updates.
 import { act } from 'react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { Desktop, Item } from '../../contracts/src/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Desktop, DesktopUpdate, Item } from '../../contracts/src/client'
 import { fakeApi, item, mount, polyfillDialog, state, type Call } from './dom.test-utils'
 import { Settings, describeAgent } from './Settings'
 
@@ -86,6 +86,7 @@ it('navigates between settings and administration pages', async () => {
     'Users',
     'Storage',
     'Git',
+    'Sites',
     'Backups',
     'Logs',
     'Your settings',
@@ -370,6 +371,95 @@ it('explains sync with no folders and no transfers yet', async () => {
   expect(ui.$('h3')!.textContent).toBe('Sync is paused')
   expect(ui.$('form.card')!.textContent).toContain('You don’t have any top-level folders yet.')
   expect(ui.$('main')!.textContent).toContain('No transfers yet.')
+})
+
+describe('desktop app updates', () => {
+  let listener: ((u: DesktopUpdate) => void) | undefined
+  const base: DesktopUpdate = { current: '0.2.5', state: 'idle' }
+  const notes = 'https://github.com/o/r/releases/tag/v0.2.9'
+  const update = vi.fn<NonNullable<Desktop['update']>>()
+  const push = (u: Partial<DesktopUpdate>) => act(async () => listener!({ ...base, ...u }))
+  beforeEach(() => {
+    listener = undefined
+    update.mockImplementation(async () => base)
+    window.desktop = {
+      sync: vi.fn(),
+      connect: vi.fn(),
+      instance: async () => 'https://drive.test',
+      logout: vi.fn(),
+      update,
+      onUpdate: (fn) => {
+        listener = fn
+        return () => void (listener = undefined)
+      },
+    }
+  })
+
+  it('is a desktop page, left out by desktop builds that can’t report updates', async () => {
+    await open(['settings', 'app'], { admin: false })
+    expect(ui.$$('aside button').map((b) => b.textContent)).toEqual([
+      'Security & devices',
+      'Sync',
+      'Desktop app',
+    ])
+    expect(ui.$('h1')!.textContent).toBe('Desktop app')
+    window.desktop = { ...window.desktop!, update: undefined, onUpdate: undefined }
+    await open(['settings', 'app'], { admin: false })
+    expect(ui.$$('aside button').map((b) => b.textContent)).toEqual(['Security & devices', 'Sync'])
+  })
+
+  it('checks on request and walks through download and restart on the page', async () => {
+    await open(['settings', 'app'], { admin: false })
+    expect(update).toHaveBeenCalledWith()
+    expect(ui.$('h3')!.textContent).toBe('DevDrive 0.2.5')
+    expect(ui.$('.badge')).toBeNull()
+
+    await ui.click(ui.byText('Check for Updates'))
+    expect(update).toHaveBeenLastCalledWith('check')
+    await push({ state: 'checking' })
+    expect(ui.byText('Checking…')!.disabled).toBe(true)
+    await push({ state: 'available', latest: '0.2.9', notes, checked: '2026-12-17T10:00:00Z' })
+    expect(ui.$('.card-head p')!.textContent).toMatch(/^Last checked /)
+    expect(ui.$('.callout')!.textContent).toContain('DevDrive 0.2.9 is available.')
+    expect(ui.$<HTMLAnchorElement>('.callout a')!.href).toBe(notes)
+    expect(ui.$('.callout a')!.textContent).toContain('What’s new in 0.2.9')
+    // Checking again stays possible, for example when another release came out since.
+    await ui.click(ui.byText('Check for Updates'))
+    expect(update).toHaveBeenLastCalledWith('check')
+
+    await ui.click(ui.byText('Update', '.callout button'))
+    expect(update).toHaveBeenLastCalledWith('install')
+    await push({ state: 'downloading', latest: '0.2.9', progress: 0.42 })
+    expect(ui.$('.callout strong')!.textContent).toBe('Downloading DevDrive 0.2.9… 42%')
+    expect(ui.$<HTMLProgressElement>('progress')!.value).toBeCloseTo(0.42)
+    expect(ui.byText('Check for Updates')!.disabled).toBe(true)
+    expect(ui.byText('Check for Updates')!.title).toBe('Wait for the download to finish')
+
+    await push({ state: 'ready', latest: '0.2.9', notes })
+    expect(ui.$('.callout.ok')!.textContent).toContain('DevDrive 0.2.9 is ready to install.')
+    expect(ui.byText('Check for Updates')!.disabled).toBe(true)
+    expect(ui.byText('Check for Updates')!.title).toBe('Restart to install the downloaded update first')
+    await ui.click(ui.byText('Restart to Update'))
+    expect(update).toHaveBeenLastCalledWith('restart')
+  })
+
+  it('says when the app is current, and explains problems', async () => {
+    await open(['settings', 'app'], { admin: false })
+    await push({ checked: '2026-12-17T10:00:00Z' })
+    expect(ui.$('.badge.ok')!.textContent).toContain('Up to date')
+    await push({ checked: '2026-12-17T10:00:00Z', problem: 'Couldn’t check for updates. offline' })
+    expect(ui.$('.badge')).toBeNull()
+    expect(ui.$('[role=alert]')!.textContent).toBe('Couldn’t check for updates. offline')
+    expect(ui.byText('Check for Updates')!.disabled).toBe(false)
+  })
+
+  it('stops listening when the page closes', async () => {
+    await open(['settings', 'app'], { admin: false })
+    expect(listener).toBeDefined()
+    await ui.unmount()
+    expect(listener).toBeUndefined()
+    ui = mount()
+  })
 })
 
 it('names browsers and systems', () => {

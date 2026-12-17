@@ -30,7 +30,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { Props } from './App'
-import { action, bytes, request, type Desktop } from '../../contracts/src/client'
+import { action, bytes, request, type Desktop, type DesktopUpdate } from '../../contracts/src/client'
 import { DEV_VERSION, type UpdateStatus } from '../../contracts/src/version'
 import { Confirm } from '../../ui/src/Shell'
 import {
@@ -47,6 +47,7 @@ import {
 import { MountSettings } from './mounts/MountSettings'
 import { AgentsSettings } from './agents/AgentsSettings'
 import { MountSync } from './mounts/MountSync'
+import { AdminSites } from './sites/AdminSites'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null; admin?: boolean }[]
   events: { created: string; action: string; actor: string }[]
@@ -71,6 +72,11 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: HardDrive,
   },
   git: { title: 'Git', lede: 'How people connect to repositories on this server.', Icon: GitBranch },
+  sites: {
+    title: 'Sites',
+    lede: 'Markdown and HTML pages people publish to your tailnet.',
+    Icon: Globe,
+  },
   backups: {
     title: 'Backups',
     lede: 'Protect your data with regular off-server backups.',
@@ -87,13 +93,18 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: Shield,
   },
   sync: { title: 'Sync', lede: 'Keep selected folders on this computer up to date.', Icon: Monitor },
+  app: {
+    title: 'Desktop app',
+    lede: 'The version of DevDrive on this computer, and its updates.',
+    Icon: Laptop,
+  },
   agents: {
     title: 'AI agents',
     lede: 'Let coding agents such as Claude Code and Codex work with your drive.',
     Icon: Bot,
   },
 }
-const adminTabs = ['instance', 'users', 'storage', 'git', 'backups', 'logs']
+const adminTabs = ['instance', 'users', 'storage', 'git', 'sites', 'backups', 'logs']
 /** Readable names for audit actions. Unknown actions show their code. */
 export const actionLabels: Record<string, string> = {
   invite: 'Created an invitation',
@@ -116,6 +127,16 @@ export const actionLabels: Record<string, string> = {
   copy: 'Duplicated an item',
   restoreVersion: 'Restored an earlier version',
   disconnectAgent: 'Disconnected an AI agent',
+  siteCreate: 'Created a site',
+  siteSettings: 'Changed a site’s settings',
+  sitePublish: 'Published a site',
+  siteUnpublish: 'Unpublished a site',
+  siteRollback: 'Made an earlier site version live',
+  siteDelete: 'Deleted a site',
+  siteAdminUnpublish: 'Unpublished someone’s site',
+  siteAdminDelete: 'Deleted someone’s site',
+  sitesOn: 'Turned Sites on',
+  sitesOff: 'Turned Sites off',
 }
 /** Largest banner image whose data URL fits the server's 2,000,000-character limit. */
 const BANNER_LIMIT = 1_400_000
@@ -210,6 +231,121 @@ export function VersionCard({ status }: { status: UpdateStatus | 'failed' | unde
     </section>
   )
 }
+/**
+ * The desktop app's own version. Checking, downloading and restarting happen here on request, so
+ * nobody has to wait for the background check's dialog.
+ */
+export function AppUpdateCard({
+  update,
+  run,
+}: {
+  update: DesktopUpdate
+  run: (fn: () => Promise<unknown>) => Promise<void>
+}) {
+  const send = (op: 'check' | 'install' | 'restart') => () => void run(() => window.desktop!.update!(op))
+  const checking = update.state === 'checking'
+  const current = update.state === 'idle' && !!update.checked && !update.problem
+  const found =
+    update.state === 'available' || update.state === 'downloading' || update.state === 'ready'
+  return (
+    <section className="card">
+      <div className="card-head" style={current || found || update.problem ? undefined : { margin: 0 }}>
+        <Laptop />
+        <div>
+          <h3>DevDrive {update.current}</h3>
+          <p>
+            {update.checked ? 'Last checked ' + when(update.checked) : 'Installed on this computer.'}
+          </p>
+        </div>
+        {/* Always offered; it waits while a check or download runs or an update waits to install. */}
+        <button
+          disabled={checking || update.state === 'downloading' || update.state === 'ready'}
+          title={
+            update.state === 'downloading'
+              ? 'Wait for the download to finish'
+              : update.state === 'ready'
+                ? 'Restart to install the downloaded update first'
+                : undefined
+          }
+          onClick={send('check')}
+        >
+          <RefreshCw /> {checking ? 'Checking…' : 'Check for Updates'}
+        </button>
+      </div>
+      <div className="stack">
+        {current && (
+          <div>
+            <span className="badge ok" role="status">
+              <CircleCheck /> Up to date
+            </span>
+          </div>
+        )}
+        {update.state === 'available' && (
+          <div className="callout" role="status">
+            <CircleArrowUp />
+            <div>
+              <strong>DevDrive {update.latest} is available.</strong>
+              <span>DevDrive downloads and checks the update, then restarts when you’re ready.</span>
+              <div className="row">
+                <button className="primary" onClick={send('install')}>
+                  <CircleArrowUp /> Update
+                </button>
+                <ReleaseNotes update={update} />
+              </div>
+            </div>
+          </div>
+        )}
+        {update.state === 'downloading' && (
+          <div className="callout" role="status">
+            <RefreshCw />
+            <div>
+              <strong>
+                Downloading DevDrive {update.latest}… {Math.round((update.progress ?? 0) * 100)}%
+              </strong>
+              <progress
+                className="update-progress"
+                aria-label="Update download"
+                value={update.progress ?? 0}
+                max={1}
+              />
+            </div>
+          </div>
+        )}
+        {update.state === 'ready' && (
+          <div className="callout ok" role="status">
+            <CircleCheck />
+            <div>
+              <strong>DevDrive {update.latest} is ready to install.</strong>
+              <span>Restart now to finish, or it installs the next time you quit DevDrive.</span>
+              <div className="row">
+                <button className="primary" onClick={send('restart')}>
+                  <RefreshCw /> Restart to Update
+                </button>
+                <ReleaseNotes update={update} />
+              </div>
+            </div>
+          </div>
+        )}
+        {update.problem && (
+          <div className="callout warn" role="alert">
+            <TriangleAlert />
+            <div>
+              <span>{update.problem}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+function ReleaseNotes({ update }: { update: DesktopUpdate }) {
+  if (!update.notes) return null
+  return (
+    <a href={update.notes} target="_blank" rel="noreferrer">
+      <ExternalLink /> What’s new in {update.latest}
+    </a>
+  )
+}
 function Group({
   title,
   empty,
@@ -234,11 +370,13 @@ function Group({
 }
 export function Settings({ parts, s, go, refresh, run }: Props) {
   const admin = parts[0] === 'admin'
+  const desktop = typeof window === 'undefined' ? undefined : window.desktop
   const tabs = admin
     ? adminTabs
     : [
         'security',
-        ...(typeof window !== 'undefined' && window.desktop ? ['sync'] : []),
+        // Desktop builds that can't report their updates leave the app page out.
+        ...(desktop ? ['sync', ...(desktop.update && desktop.onUpdate ? ['app'] : [])] : []),
         // Servers older than AI agent support don't report the setting and have no Agents page.
         ...(s.instance.agents === undefined ? [] : ['agents']),
       ]
@@ -261,6 +399,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
     [notice, noticeSet] = useState<{ id: number; text: string }>(),
     [sync, update] = useState<Awaited<ReturnType<Desktop['sync']>>>(),
     [updates, updatesSet] = useState<UpdateStatus | 'failed'>(),
+    [appUpdate, appUpdateSet] = useState<DesktopUpdate>(),
     origin = useInstanceOrigin()
   const note = (text: string) => noticeSet({ id: Date.now(), text })
   const load = async () => {
@@ -269,11 +408,16 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
     // The Agents page loads its own data.
     else if (tab === 'agents') return
     else if (tab === 'sync') update(await window.desktop!.sync())
+    else if (tab === 'app') appUpdateSet(await window.desktop!.update!())
     else keys(await action('security'))
   }
   useEffect(() => {
     void run(load)
   }, [])
+  // Download progress and changes the tray or a dialog started arrive as events.
+  useEffect(() => {
+    if (tab === 'app') return window.desktop!.onUpdate!(appUpdateSet)
+  }, [tab])
   // Checked on its own, outside run(), so a failed check never blocks or errors the admin page.
   const versionTab = admin && allowed && tab === 'instance'
   useEffect(() => {
@@ -302,7 +446,16 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
   }
   const page = pages[tab] || { title: tab, lede: '', Icon: Shield }
   const ready =
-    !allowed || (admin ? !!data : tab === 'agents' ? true : tab === 'sync' ? !!sync : !!security)
+    !allowed ||
+    (admin
+      ? !!data
+      : tab === 'agents'
+        ? true
+        : tab === 'sync'
+          ? !!sync
+          : tab === 'app'
+            ? !!appUpdate
+            : !!security)
   const defaultQuota = s.instance.quota ? bytes(s.instance.quota) : 'unlimited'
   const handles = new Map(data?.users.map((u) => [u.id, u.handle]))
   // Session rows can only be matched to this browser by user agent; mark one only when it's unambiguous.
@@ -567,6 +720,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                   See <code>docs/self-hosting/backup-restore.md</code> for restore steps.
                 </p>
               </section>
+            ) : tab === 'sites' ? (
+              <AdminSites s={s} run={run} refresh={refresh} />
             ) : tab === 'git' ? (
               <section className="card">
                 <div className="card-head">
@@ -913,6 +1068,11 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
         )}
         {!admin && tab === 'agents' && (
           <AgentsSettings run={run} ask={ask} note={note} admin={!!s.me.admin} go={go} />
+        )}
+        {appUpdate && (
+          <div className="stack lg">
+            <AppUpdateCard update={appUpdate} run={run} />
+          </div>
         )}
         {sync && (
           <div className="stack lg">

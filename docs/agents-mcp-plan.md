@@ -264,7 +264,7 @@ Each step lands with its tests. I'd run `pnpm check`, `pnpm lint`, `pnpm test` a
 - Routes: `oauth2/register` (20 a minute, 404 while agents are off), `/.well-known/oauth-protected-resource[/mcp]`, `/.well-known/oauth-authorization-server[/api/auth]`, `GET /api/v1/consent?client_id=`.
 - Consent screen: `packages/features/src/Consent.tsx`. The desktop text is unchanged.
 - Settings → Security lists and revokes `desktop` tokens only.
-- Migration `0008_agents`: `Instance.agents` (on by default), settable through the admin `config` op.
+- Migration `0009_agents` (numbered after `0008_sites` from master): `Instance.agents` (on by default), settable through the admin `config` op.
 - Worker cleanup deletes agent clients that never got a token after a day.
 - Tests: end-to-end OAuth in memory against the real better-auth (desktop unchanged, registration, CIMD with a fake transport, narrowed consent, `/mcp` audience, PKCE, refresh), plus unit and route tests.
 
@@ -322,7 +322,7 @@ Deviations from the plan:
   - `event()` and the change rows the storage layer writes directly record the agent in the new `Change.via`.
   - Cross-storage transfers store it in `Transfer.via`, so the worker attributes their changes too.
   - Activity (in the app and in `get_activity`) shows "ed via Claude Code renamed this". The name comes from the agent's OAuth client. An agent removed since then shows as "an agent". `ActivityEntry.via` is a new optional field.
-- Migration: `0008_agents` (not yet released) also adds `Change.via` and `Transfer.via`, both nullable `TEXT`, so it's safe on live data.
+- Migration: `0009_agents` (not yet released) also adds `Change.via` and `Transfer.via`, both nullable `TEXT`, so it's safe on live data.
 - Tests: every write and share tool through the real MCP handler (`packages/agents/src/write.test.ts`), covering:
   - My Drive and mounted folders, `expected_head`, live-file refusal, permissions and the write limit.
   - Markdown and CSV round trips, and attribution through a background transfer.

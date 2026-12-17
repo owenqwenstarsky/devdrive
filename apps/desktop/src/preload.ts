@@ -7,6 +7,13 @@ const desktop: Desktop = {
   logout: () => ipcRenderer.invoke('drive', 'logout'),
   sync: (folders, paused) => ipcRenderer.invoke('drive', 'sync', folders, paused),
   agents: (action, tool) => ipcRenderer.invoke('drive', 'agents', action, tool),
+  update: (op) => ipcRenderer.invoke('drive', 'update', op),
+  onUpdate(listener) {
+    // Only the update itself crosses the bridge, never the IPC event.
+    const forward = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update)
+    ipcRenderer.on('update', forward)
+    return () => void ipcRenderer.removeListener('update', forward)
+  },
 }
 contextBridge.exposeInMainWorld('desktop', desktop)
 // Native editor offline cache (drafts and pending live edits), validated in the main process.
