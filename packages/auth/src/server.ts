@@ -85,14 +85,24 @@ export async function enroll(input: unknown) {
     const admin = !(await tx.instance.count())
     if (admin) {
       const key = process.env.BOOTSTRAP_SECRET
-      check(key && key.length >= 24 && timingSafeEqual(Buffer.from(hash(code)), Buffer.from(hash(key))))
+      check(
+        key && key.length >= 24,
+        'Setup isn’t enabled. Set BOOTSTRAP_SECRET (24 or more characters) in the server configuration.',
+      )
+      check(
+        timingSafeEqual(Buffer.from(hash(code)), Buffer.from(hash(key))),
+        'Setup code is incorrect. Use the BOOTSTRAP_SECRET value from the server configuration.',
+      )
       await tx.instance.create({ data: { id: 1 } })
       await tx.oauthClient.create({ data: desktopClient() })
     } else {
       const deleted = await tx.invitation.deleteMany({
         where: { id: hash(code), email, expires: { gt: new Date() } },
       })
-      check(deleted.count === 1, 'Invalid or expired invitation')
+      check(
+        deleted.count === 1,
+        'This invitation is invalid or expired, or it was created for a different email address.',
+      )
     }
     const now = new Date(),
       id = randomUUID()

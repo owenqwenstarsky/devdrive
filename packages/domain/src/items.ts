@@ -291,7 +291,12 @@ async function mutate(me: User, body: unknown) {
       case 'share':
       case 'unshare': {
         const recipient = await tx.user.findUnique({ where: { email: value.toLowerCase() } })
-        check(recipient && recipient.id !== user, 'Choose another registered account', 400)
+        check(
+          recipient,
+          'No account uses that email. Ask an administrator to invite them to DevDrive first.',
+          400,
+        )
+        check(recipient.id !== user, 'You already have full access as the owner.', 400)
         const pair = { item, user: recipient.id },
           // Edit implies comment; a separate comment grant adds commenting to view access.
           rights = { edit: b.edit, comment: b.edit || !!b.comment }

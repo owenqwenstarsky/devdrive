@@ -70,6 +70,65 @@ export function Dialog({
     </dialog>
   )
 }
+/** Asks before an action that is hard to undo. The confirm button closes the dialog first. */
+export function Confirm({
+  title,
+  children,
+  confirm,
+  danger,
+  close,
+  onConfirm,
+}: {
+  title: string
+  children: ReactNode
+  confirm: string
+  danger?: boolean
+  close: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <Dialog title={title} close={close}>
+      <section className="stack">
+        {children}
+        <div className="dialog-actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={danger ? 'primary danger' : 'primary'}
+            onClick={() => {
+              close()
+              onConfirm()
+            }}
+          >
+            {confirm}
+          </button>
+        </div>
+      </section>
+    </Dialog>
+  )
+}
+/** Settings and administration pages offered by the ⌘K palette. */
+function settingsPages(admin: boolean) {
+  const pages = [
+    { name: 'Security & devices', url: '/settings/security', Icon: Shield, hint: 'Settings' },
+    ...(typeof window !== 'undefined' && window.desktop
+      ? [{ name: 'Sync', url: '/settings/sync', Icon: Monitor, hint: 'Settings' }]
+      : []),
+  ]
+  if (admin)
+    for (const [page, name] of [
+      ['instance', 'Instance'],
+      ['users', 'Users and invitations'],
+      ['storage', 'Storage and quotas'],
+      ['git', 'Git access'],
+      ['backups', 'Backups'],
+      ['logs', 'Logs and activity'],
+    ])
+      pages.push({ name, url: '/admin/' + page, Icon: Settings, hint: 'Administration' })
+  return pages
+}
 export type Go = (path: string) => void
 export function Shell({
   s,
@@ -108,7 +167,7 @@ export function Shell({
       ? []
       : [
           ...views.map((name, i) => ({ name, url: '/' + routes[i], Icon: pageIcons[i], hint: 'Page' })),
-          { name: 'Security', url: '/settings/security', Icon: Shield, hint: 'Settings' },
+          ...settingsPages(s.me.admin),
           ...s.items
             .filter((x) => !x.trashed)
             .map((x) => ({
@@ -123,10 +182,11 @@ export function Shell({
   const entries =
     modal === 'Search'
       ? results
-      : modal !== 'Recent activity'
+      : modal !== 'Recently updated'
         ? []
         : s.items
             .filter((x) => !x.trashed)
+            .sort((a, b) => b.updated.localeCompare(a.updated))
             .slice(0, 10)
             .map((x) => ({
               name: x.name,
@@ -159,9 +219,9 @@ export function Shell({
           </button>
           <button
             className="flat"
-            aria-label="Recent activity"
-            title="Recent activity"
-            onClick={() => set('Recent activity')}
+            aria-label="Recently updated"
+            title="Recently updated"
+            onClick={() => set('Recently updated')}
           >
             <Bell />
           </button>
@@ -263,7 +323,7 @@ export function Shell({
               )}
               {!entries.length && (
                 <p role="status">
-                  {modal === 'Search' ? 'No matching files or pages' : 'No recent activity'}
+                  {modal === 'Search' ? 'No matching files or pages' : 'Nothing has been updated yet'}
                 </p>
               )}
               {entries.map(({ name, url, Icon, hint }, i) => (
