@@ -14,7 +14,7 @@ import { z } from 'zod'
 import type { Tx } from '../../database/src/client'
 import type { CommentInfo, CommentTarget } from '../../contracts/src/client'
 import { ID_PATTERN } from '../../editors/src/model/ids'
-import { capable, event, memberAccess } from './access'
+import { accessList, capable, event } from './access'
 import { Fault, type Capabilities } from './policy'
 import { forbidden, invalid, staleHead } from './errors'
 import { roomSignals } from './live'
@@ -74,7 +74,7 @@ export function anchorFor(target: CommentTarget | undefined, anchor: string) {
 /* ───────────────────────── Pure rules ───────────────────────── */
 
 export type Preference = 'all' | 'mentions' | 'none'
-export type NotificationKind = 'mention' | 'reply' | 'assign'
+export type NotificationKind = 'mention' | 'reply' | 'assign' | 'share'
 export const preferences: Preference[] = ['all', 'mentions', 'none']
 
 /** Whether a notification of `kind` reaches someone with preference `pref`. */
@@ -82,7 +82,7 @@ export function wants(pref: Preference | undefined, kind: NotificationKind) {
   const p = pref ?? 'mentions'
   if (p === 'none') return false
   if (p === 'all') return true
-  return kind === 'mention' || kind === 'assign'
+  return kind === 'mention' || kind === 'assign' || kind === 'share'
 }
 
 /** Keep mentioned user IDs that can view the file, excluding the author. Order kept, duplicates removed. */
@@ -197,7 +197,8 @@ const specs = {
 
 async function load(tx: Tx, me: User, item: string) {
   const { item: x, caps, path } = await capable(tx, me.id, item)
-  return { x, caps, path, members: new Set(memberAccess(path).map((m) => m.id)) }
+  const access = await accessList(tx, path)
+  return { x, caps, path, access, members: new Set(access.map((m) => m.id)) }
 }
 
 function needComment(caps: Capabilities) {
@@ -366,11 +367,11 @@ export async function reviewCommand(
     }
     case 'assign': {
       const b = specs.assign.parse(body)
-      const { x, caps, path } = await load(tx, me, b.id)
+      const { x, caps, access } = await load(tx, me, b.id)
       needComment(caps)
       const root = await rootOf(tx, x.id, b.comment)
       const assignee = b.value || null
-      if (assignee && !memberAccess(path).some((m) => m.id === assignee && m.comment))
+      if (assignee && !access.some((m) => m.id === assignee && m.comment))
         throw invalid(['Assign this to someone who can comment on the file'], 'Cannot assign')
       const updated = await tx.comment.update({ where: { id: root.id }, data: { assignee } })
       if (assignee && assignee !== me.id && assignee !== root.assignee)
@@ -398,6 +399,25 @@ export async function reviewCommand(
           )
         const file = visible.get(n.item)
         if (!file) continue
+        if (n.kind === 'share') {
+          // Someone pointed this person to an item they can already open (mounted folders).
+          const from = n.actor
+            ? await tx.user.findUnique({ where: { id: n.actor }, select: { handle: true } })
+            : null
+          out.push({
+            id: n.id,
+            kind: n.kind,
+            item: n.item,
+            itemName: file.name,
+            comment: '',
+            reply: null,
+            author: from?.handle ?? 'Someone',
+            text: (n.note ?? '').slice(0, 280),
+            created: n.created.toISOString(),
+          })
+          if (out.length >= 100) break
+          continue
+        }
         const c = await tx.comment.findUnique({ where: { id: n.comment } })
         if (!c || c.item !== n.item || c.deleted) continue
         out.push({

@@ -4,13 +4,16 @@ import { write, db, type Tx } from '../../database/src/client'
 import { capable, event, members, need, path, quota, visible } from './access'
 import { check, Fault, name, page, permits, type Capabilities } from './policy'
 import { hash, secret } from '../../auth/src/server'
+import { command as mountedCommand, linksOf, mountsFor, targetsMount } from './mounts'
+import { activity } from './activity'
+import { transferCommand, transferOps } from './crossing'
 import { isEditorKind, type EditorKind } from '../../editors/src/model/flags'
 import type { CommentInfo, DraftInfo, RevisionInfo } from '../../contracts/src/client'
 import { conflict, forbidden, quotaExceeded, staleHead, unavailable } from './errors'
 import { checkBody, editorFlags, formatInfo, headFormat, upgradeForRestore } from './formats'
 import {
   acceptDraft,
-  clearAfterSave,
+  clearSavedDraft,
   copiedRevision,
   decideSave,
   isTombstone,
@@ -53,14 +56,15 @@ const spec = z.object({
   label: z.string().max(120).optional(),
   /** Expected current head for restoreVersion. */
   head: int32.optional(),
+  /** Message sent with a notify request. */
+  note: z.string().max(500).optional(),
 })
 export async function list(me: User, p: URLSearchParams) {
   return db.$transaction(
     async (tx) => {
-      const rows = await visible(tx, me.id),
-        q = p.get('q')?.toLowerCase()
-      const instance = await tx.instance.findFirstOrThrow(),
-        usage = await quota(tx, me.id, 0n)
+      const q = p.get('q')?.toLowerCase(),
+        location = p.get('location') || ''
+      // Full-text matches cover My Drive and mounted files alike; access is applied below.
       const matches = q
         ? new Set(
             (
@@ -70,6 +74,13 @@ export async function list(me: User, p: URLSearchParams) {
             ).map((t) => t.item),
           )
         : new Set<string>()
+      const all = await visible(tx, me.id, q || '', [...matches])
+      // Location narrows results to My Drive ("drive") or one mounted folder.
+      const rows = location
+        ? all.filter((x) => (location === 'drive' ? !x.mount : x.mount === location))
+        : all
+      const instance = await tx.instance.findFirstOrThrow(),
+        usage = await quota(tx, me.id, 0n)
       const cursor = (await tx.change.findFirst({ orderBy: { id: 'desc' } }))?.id ?? 0n
       const { id, handle, admin, email } = me
       return {
@@ -83,6 +94,7 @@ export async function list(me: User, p: URLSearchParams) {
           250,
         ),
         me: { id, handle, admin, email },
+        mounts: await mountsFor(tx, me),
         instance,
         usage,
         cursor,
@@ -100,6 +112,9 @@ export async function command(me: User, body: unknown) {
   const named = typeof raw.op === 'string' ? raw.op : ''
   if (reviewOps.has(named)) return write((tx) => reviewCommand(tx, me, named, raw))
   if (liveOps.has(named)) return write((tx) => liveCommand(tx, me, named, raw))
+  if (named === 'activity')
+    return db.$transaction((tx) => activity(tx, me, z.string().min(1).max(100).parse(raw.id)))
+  if (transferOps.has(named)) return transferCommand(me, named, raw)
   const result = await mutate(me, body)
   // Permission-affecting changes: live rooms recheck subscribers now, after the transaction commits.
   // Grants and moves on folders affect every descendant, so recheck all open rooms (few per host).
@@ -112,6 +127,8 @@ async function mutate(me: User, body: unknown) {
     { op, id, value, anchor } = b,
     user = me.id,
     parent = b.parent || null
+  // Mounted targets use mount roles and the host filesystem adapter.
+  if (await targetsMount(b)) return mountedCommand(me, { ...b, parent })
   return write(async (tx) => {
     if (op === 'invite') {
       check(me.admin)
@@ -228,6 +245,7 @@ async function mutate(me: User, body: unknown) {
     const where = { id },
       item = id
     if (op === 'detail') return detail(tx, me, x, caps, rows, b.base)
+    if (op === 'links') return linksOf(tx, x.id)
     if (op === 'asset')
       return {
         id: x.id,
@@ -243,12 +261,19 @@ async function mutate(me: User, body: unknown) {
         check(x.kind === 'file' && x.head)
         const code = secret()
         await tx.shareLink.create({
-          data: { id: hash(code), item, version: x.head, expires: new Date(Date.now() + 86400000) },
+          data: {
+            id: hash(code),
+            item,
+            version: x.head,
+            expires: new Date(Date.now() + 86400000),
+            creator: user,
+          },
         })
         return { code }
       }
       case 'unlink':
-        return tx.shareLink.deleteMany({ where: { item } })
+        // A link id revokes one link; without one, every link to the item is revoked.
+        return tx.shareLink.deleteMany({ where: { item, ...(value ? { id: value } : {}) } })
       case 'star':
         return b.edit
           ? tx.favorite.upsert({
@@ -507,30 +532,6 @@ async function authorize(
     baseNumber: base,
     nextBody: body,
   })
-}
-
-/** Clear only what the save acknowledged; edits typed while it was in flight stay. */
-async function clearSavedDraft(
-  tx: Tx,
-  item: string,
-  user: string,
-  b: { session: string; sequence?: number; value: string; device?: string },
-  revision: number,
-  format = 1,
-) {
-  const key = { item_user_session: { item, user, session: b.session } }
-  const stored = await tx.draft.findUnique({ where: key, select: { sequence: true } })
-  const c = clearAfterSave(stored, b.sequence)
-  if (c.action === 'legacy')
-    await tx.draft.deleteMany({ where: { item, user, session: b.session, body: b.value } })
-  if (c.action === 'tombstone') {
-    const data = { base: revision, body: TOMBSTONE, sequence: c.sequence, format }
-    await tx.draft.upsert({
-      where: key,
-      create: { item, user, session: b.session, ...data, device: b.device ?? '' },
-      update: data,
-    })
-  }
 }
 
 const iso = (d: Date | null | undefined) => d?.toISOString() ?? null

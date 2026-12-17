@@ -12,7 +12,12 @@ vi.mock('../../../packages/domain/src/git', () => ({
   transport: vi.fn(async (_remote: string, token: string) => {
     if (token === 'bad') throw new Fault('Invalid Git credential', 401)
     if (token === 'boom') throw Error('database down')
-    return 'item-1'
+    if (_remote.startsWith('_mount/'))
+      return {
+        id: 'm1',
+        mount: { root: 'media', path: 'code/app', bare: false, device: '1', inode: '2' },
+      }
+    return { id: 'item-1' }
   }),
 }))
 const { transport } = await import('../../../packages/domain/src/git')
@@ -129,6 +134,29 @@ describe('proxying', () => {
       body: 'plain',
     })
     expect(await res.text()).toBe('got plain')
+  })
+
+  test('repositories in mounted folders travel as their location in a header', async () => {
+    const id = '0b6f4c3e-9a51-4c5e-9d0e-3f1a2b3c4d5e'
+    const res = await call('GET', '_mount/' + id + '.git/info/refs?service=git-upload-pack')
+    expect(transport).toHaveBeenCalledWith('_mount/' + id + '.git', 'tok', 'token', false)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe('http://git:4100/_mount/git-upload-pack/info')
+    const header = (init.headers as Record<string, string>)['x-devdrive-repo']
+    expect(JSON.parse(Buffer.from(header, 'base64').toString())).toEqual({
+      root: 'media',
+      path: 'code/app',
+      bare: false,
+      device: '1',
+      inode: '2',
+    })
+    expect(init.headers).toMatchObject({ authorization: 's'.repeat(24) })
+    expect(res.status).toBe(200)
+  })
+
+  test('ordinary repositories send no location header', async () => {
+    await call('GET', 'team/app.git/info/refs?service=git-upload-pack')
+    expect(fetch.mock.calls[0][1].headers).not.toHaveProperty('x-devdrive-repo')
   })
 
   test('other content encodings are refused', async () => {

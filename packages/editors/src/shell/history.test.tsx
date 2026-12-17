@@ -33,6 +33,7 @@ const detail = (over: Partial<Detail> = {}) =>
 
 const snap = (over: Partial<SessionSnapshot> = {}) =>
   ({
+    item: { mount: null },
     detail: detail(),
     dirty: false,
     base: 3,

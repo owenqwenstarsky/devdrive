@@ -26,9 +26,16 @@ import {
   RotateCcw,
   HardDrive,
   LoaderCircle,
+  Lock,
+  CloudOff,
+  RefreshCw,
+  ChevronDown,
+  FolderPlus,
   LayoutTemplate,
+  CopyPlus,
   Info,
 } from 'lucide-react'
+import type { DragEvent, ReactNode } from 'react'
 import {
   action,
   upload,
@@ -36,16 +43,36 @@ import {
   media,
   detail,
   request,
+  type Conflict,
   type State,
   type Item,
+  type TransferInfo,
 } from '../../../contracts/src/client'
 import type { Props } from '../App'
-import { filter, trail, link, views, routes, select } from './model'
+import {
+  filter,
+  trail,
+  link,
+  views,
+  routes,
+  select,
+  collisions,
+  targets,
+  crossing,
+  type Target,
+} from './model'
+import { Transfers } from './Transfers'
 import { Dialog } from '../../../ui/src/Shell'
-import { day, Notice } from '../../../ui/src/Parts'
+import { day, Notice, when } from '../../../ui/src/Parts'
 import { readStored, writeStored } from '../../../ui/src/platform'
 import { extractText } from '../../../editors/src/model/extractText'
 import { TemplatePicker, createFromTemplate, createWithBody } from '../../../editors/src/shell/Templates'
+const DRAG = 'application/x-devdrive-items'
+const conflictChoices: [Conflict, string, string][] = [
+  ['keep', 'Keep both', 'Add a number to the new name'],
+  ['replace', 'Replace', 'Move the existing item to trash first'],
+  ['skip', 'Skip', 'Leave the existing item unchanged'],
+]
 const icons = {
   folder: Folder,
   file: File,
@@ -103,19 +130,38 @@ function Tile({ x }: { x: Item }) {
     </div>
   )
 }
-export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tree: boolean }) {
+export function Drive({
+  s,
+  go,
+  refresh,
+  run,
+  parts,
+  share,
+  tree,
+  listing,
+  more,
+  explore,
+}: Props & { tree: boolean }) {
   const [view = 'files', id] = parts,
     [layout, layoutSet] = useState(() => readStored('layout') || 'grid'),
     [sort, sortSet] = useState('Modified'),
     [kind, kindSet] = useState(''),
+    [place, placeSet] = useState(''),
     [q, query] = useState(''),
     [selected, set] = useState<string[]>([]),
     [modal, show] = useState(''),
     [progress, report] = useState(''),
+    [ask, asking] = useState<{
+      name: string
+      resolve: (r: { choice: Conflict; all: boolean }) => void
+    }>(),
+    [expanded, expand] = useState<string[]>([]),
+    [loadingMore, setLoadingMore] = useState(false),
     [creating, setCreating] = useState(false),
     [newKind, newKindSet] = useState('folder'),
     [dropping, dropSet] = useState(false),
-    [notice, noticeSet] = useState<{ id: number; text: string; undo?: () => void }>()
+    [notice, noticeSet] = useState<{ id: number; text: string; undo?: () => void }>(),
+    [transfers, bump] = useState(0)
   const note = (text: string, undo?: () => void) => noticeSet({ id: Date.now(), text, undo })
   const files = useRef<HTMLInputElement>(null),
     grid = useRef<HTMLDivElement>(null)
@@ -126,7 +172,9 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
     const abort = new AbortController()
     const timer = setTimeout(async () => {
       try {
-        const data = await request<State>('search?q=' + encodeURIComponent(q))
+        const data = await request<State>(
+          'search?q=' + encodeURIComponent(q) + (place ? '&location=' + encodeURIComponent(place) : ''),
+        )
         if (!abort.signal.aborted) match(data.items)
       } catch {}
     }, 250)
@@ -134,7 +182,7 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
       abort.abort()
       clearTimeout(timer)
     }
-  }, [q])
+  }, [q, place])
   const rows = filter(s.items, view, id, s.me.id, q, kind, sort)
   if (q)
     for (const t of hits)
@@ -144,17 +192,77 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
         !rows.some((r) => r.id === t.id)
       )
         rows.push(t)
+  // Trash and search list My Drive and mounted entries together; the location filter narrows them.
+  if ((view === 'trash' || q) && place)
+    rows.splice(
+      0,
+      rows.length,
+      ...rows.filter((x) => (place === 'drive' ? !x.mount : x.mount === place)),
+    )
+  const expiry = (x: Item) =>
+    x.trashed
+      ? (x.expires ??
+        (x.mount ? null : new Date(Date.parse(x.trashed) + s.instance.retention * 86400000)))
+      : null
   const current = rows.filter((x) => selected.includes(x.id)),
     folder = s.items.find((x) => x.id === id)
+  const mountOf = (x?: Item) =>
+    x?.mount
+      ? listing?.mount.id === x.mount
+        ? listing.mount
+        : s.mounts?.find((m) => m.id === x.mount)
+      : undefined
+  const mount = mountOf(folder)
+  const offline = !!mount && !mount.available
+  const isRoot = (x: Item) => !!x.mount && !x.parent
   const folders = s.items.filter((x) => !x.trashed && x.kind === 'folder' && x.owner === s.me.id)
   const destination = view === 'files' ? id || null : null
+  /** Asks how to resolve a name conflict; resolves to Skip when the dialog is dismissed. */
+  const resolve = (name: string) =>
+    new Promise<{ choice: Conflict; all: boolean }>((done) =>
+      asking({
+        name,
+        resolve: (r) => {
+          asking(undefined)
+          done(r)
+        },
+      }),
+    )
   async function send(input: FileList | null) {
     const list = Array.from(input ?? [])
     if (!list.length) return
-    let done = 0
+    if (mount && !canCreate)
+      throw Error(
+        offline
+          ? 'This mounted folder is unavailable.'
+          : mount.writable
+            ? 'You can view this folder but not add to it.'
+            : 'This mounted folder is read-only.',
+      )
+    const clashes = new Set(
+      mount && destination
+        ? collisions(
+            s.items,
+            destination,
+            list.map((f) => f.name),
+          ).map((n) => n.normalize('NFC').toLowerCase())
+        : [],
+    )
+    let always: Conflict | '' = ''
+    const sent: string[] = []
     try {
-      for (const f of list) {
-        const count = list.length > 1 ? ' (' + (done + 1) + ' of ' + list.length + ')' : ''
+      for (const [i, f] of list.entries()) {
+        let conflict: Conflict | '' = ''
+        if (clashes.has(f.name.normalize('NFC').toLowerCase())) {
+          conflict = always
+          if (!conflict) {
+            const r = await resolve(f.name)
+            conflict = r.choice
+            if (r.all) always = r.choice
+          }
+          if (conflict === 'skip') continue
+        }
+        const count = list.length > 1 ? ' (' + (i + 1) + ' of ' + list.length + ')' : ''
         report(f.name + count)
         await upload(
           f,
@@ -162,15 +270,17 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
           (n) => report(f.name + count + ' · ' + Math.floor(n * 100) + '%'),
           undefined,
           s.me.id,
+          conflict,
         )
-        done++
+        sent.push(f.name)
         await refresh()
       }
-      note(
-        (list.length === 1 ? '“' + list[0].name + '”' : list.length + ' files') +
-          ' uploaded to ' +
-          (destination ? folder?.name || 'this folder' : 'All files'),
-      )
+      if (sent.length)
+        note(
+          (sent.length === 1 ? '“' + sent[0] + '”' : sent.length + ' files') +
+            ' uploaded to ' +
+            (destination ? folder?.name || 'this folder' : 'All files'),
+        )
     } finally {
       report('')
       if (files.current) files.current.value = ''
@@ -213,16 +323,114 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
     show('New')
   }
   const selectedOne = current[0]
+  /** Destinations for the open Move, Copy to or Restore to dialog. */
+  const choices: Target[] =
+    modal === 'Restore to'
+      ? targets(s.items, s.mounts || [], s.me.id, current, false).filter(
+          (t) => !!t.mount && t.mount === current[0]?.mount,
+        )
+      : modal === 'Move' || modal === 'Copy to'
+        ? targets(s.items, s.mounts || [], s.me.id, current, modal === 'Copy to')
+        : []
+  const copyable =
+    current.length > 0 &&
+    current.every((x) => ['file', 'folder'].includes(x.kind) && !x.trashed) &&
+    targets(s.items, s.mounts || [], s.me.id, current, true).length > 0
   const open = (x: Item) => {
     if (x.trashed) {
       set([x.id])
       show('Actions')
     } else go(link(x))
   }
+  /** Starts a verified background copy or move between storage locations. */
+  async function cross(op: 'copyTo' | 'moveTo', ids: string[], parent: string | null, value: Conflict) {
+    await action<TransferInfo>(op, { ids, parent, value })
+    bump((n) => n + 1)
+    set([])
+  }
+  /**
+   * Dropping items on a folder: within one writable mount it moves them; between My Drive and a
+   * mount, or between mounts, it copies them in the background, so originals are never removed
+   * by a drag. Read-only sources can only be copied.
+   */
+  function dropOn(target: Item, ids: string[]) {
+    const moving = s.items.filter(
+      (t) => ids.includes(t.id) && t.id !== target.id && t.parent !== target.id,
+    )
+    void run(async () => {
+      if (!moving.length) return
+      const into = mountOf(target)
+      if (target.mount ? target.level < 2 || !into?.writable || !into.available : target.level < 2)
+        throw Error('You can’t add items to this folder.')
+      if (crossing(moving, { mount: target.mount ?? null })) {
+        await cross(
+          'copyTo',
+          moving.map((t) => t.id),
+          target.id,
+          'keep',
+        )
+        return
+      }
+      if (!target.mount) throw Error('Use Move to… to move items within My Drive.')
+      for (const t of moving)
+        await action('move', { id: t.id, parent: target.id, edit: true, value: 'keep' })
+      set([])
+      await refresh()
+    })
+  }
+  const dropTarget = (target: Item) => ({
+    onDragOver: (e: DragEvent) => {
+      if (target.kind === 'folder' && e.dataTransfer.types.includes(DRAG)) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    },
+    onDrop: (e: DragEvent) => {
+      const raw = e.dataTransfer.getData(DRAG)
+      if (!raw || target.kind !== 'folder') return
+      e.preventDefault()
+      e.stopPropagation()
+      dropOn(target, JSON.parse(raw))
+    },
+  })
   const path = trail(s.items, id)
-  const label = views[routes.indexOf(view)] || 'Files'
+  const label = folder?.mount ? 'Mounted folders' : views[routes.indexOf(view)] || 'Files'
+  const home = folder?.mount ? '/mounts' : '/' + view
   const filtered = !!(q || kind)
-  const canCreate = view !== 'trash' && (!folder || folder.level > 1)
+  const canCreate = view !== 'trash' && view !== 'mounts' && (!folder || folder.level > 1) && !offline
+  /** One expandable node of the mounted folder tree. Children load on first expansion. */
+  function branch(x: Item, depth: number): ReactNode {
+    const open = expanded.includes(x.id)
+    const children = s.items.filter((t) => t.parent === x.id && t.kind === 'folder' && !t.trashed)
+    const m = isRoot(x) ? mountOf(x) : undefined
+    return (
+      <>
+        <div className="row tree-node" style={{ paddingLeft: depth * 14 }}>
+          <button
+            className="flat toggle"
+            aria-label={(open ? 'Collapse ' : 'Expand ') + x.name}
+            aria-expanded={open}
+            onClick={() => {
+              expand(open ? expanded.filter((e) => e !== x.id) : [...expanded, x.id])
+              if (!open && explore) void run(() => explore(x.id))
+            }}
+          >
+            {open ? <ChevronDown /> : <ChevronRight />}
+          </button>
+          <button
+            className={x.id === id ? 'chosen grow' : 'grow'}
+            onClick={() => go(link(x))}
+            {...dropTarget(x)}
+          >
+            {m && !m.writable ? <Lock /> : <Folder />}
+            <span>{x.name}</span>
+            {m && !m.available && <CloudOff className="end" aria-label="Offline" />}
+          </button>
+        </div>
+        {open && children.map((c) => <div key={c.id}>{branch(c, depth + 1)}</div>)}
+      </>
+    )
+  }
   // Repositories live in the creator's own drive; the server rejects them in others' folders.
   const repoAllowed = !folder || folder.owner === s.me.id
   const empty = (
@@ -236,6 +444,12 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
         'Items you move to trash stay here for ' +
           s.instance.retention +
           ' days, then are deleted permanently.',
+      ],
+      mounts: [
+        'No mounted folders',
+        s.me.admin
+          ? 'Add a mount to share a directory from this server.'
+          : 'Folders an administrator shares with you will appear here.',
       ],
     } as Record<string, string[]>
   )[view] || [
@@ -255,6 +469,7 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
       onDrop={(e) => {
         e.preventDefault()
         dropSet(false)
+        if (e.dataTransfer.types.includes(DRAG)) return
         if (!e.dataTransfer.files.length) return
         if (!canCreate) {
           note(
@@ -296,6 +511,20 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 {x.name}
               </button>
             ))}
+          {(!!s.mounts?.length || s.me.admin) && (
+            <details className="mount-tree" open>
+              <summary className="aside-label">Mounted folders</summary>
+              {s.mounts?.map((m) => {
+                const root = s.items.find((t) => t.id === m.item)
+                return root ? <div key={m.id}>{branch(root, 0)}</div> : null
+              })}
+              {s.me.admin && (
+                <button className="add-mount" onClick={() => go('/admin/storage/add')}>
+                  <FolderPlus /> Add mount
+                </button>
+              )}
+            </details>
+          )}
           <hr />
           <h3 className="row">
             <HardDrive size={15} /> Storage
@@ -309,11 +538,12 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
         </aside>
       )}
       <main>
+        <Transfers version={transfers} refresh={refresh} run={run} />
         <div className="row drive-heading">
           <div className="row crumbs">
             {path.length > 0 && (
               <>
-                <button className="flat" onClick={() => go('/' + view)}>
+                <button className="flat" onClick={() => go(home)}>
                   {label}
                 </button>
                 {path.slice(0, -1).map((x) => (
@@ -326,7 +556,22 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
               </>
             )}
             <h1 title={path.at(-1)?.name}>{path.at(-1)?.name || label}</h1>
+            {mount && !mount.writable && (
+              <span className="badge" title="Files in this mounted folder can’t be changed">
+                <Lock /> Read-only
+              </span>
+            )}
+            {offline && (
+              <span className="badge warn">
+                <CloudOff /> Offline
+              </span>
+            )}
           </div>
+          {view === 'mounts' && s.me.admin && (
+            <button onClick={() => go('/admin/storage/add')}>
+              <FolderPlus /> Add mount
+            </button>
+          )}
           {canCreate && (
             <>
               <input
@@ -354,6 +599,17 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
               </option>
             ))}
           </select>
+          {(view === 'trash' || !!q) && !!s.mounts?.length && (
+            <select aria-label="Location" value={place} onChange={(e) => placeSet(e.target.value)}>
+              <option value="">All locations</option>
+              <option value="drive">My Drive</option>
+              {s.mounts.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          )}
           <div className="row file-search">
             <Search size={16} />
             <input
@@ -413,28 +669,45 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
           <div className="callout trash-note">
             <Info />
             <div>
-              Items in trash are deleted permanently after {s.instance.retention} days. Open an item’s
-              actions to restore it.
+              Items in trash are deleted permanently after {s.instance.retention} days
+              {rows.some((x) => x.mount) && ', or after their mounted folder’s retention period'}. Open
+              an item’s actions to restore it.
             </div>
           </div>
         )}
-        {!rows.length && (
-          <div className="empty">
-            {filtered ? <Search /> : <FolderOpen />}
-            <h2>{filtered ? 'No matching items' : empty[0]}</h2>
-            {filtered ? (
-              <button
-                onClick={() => {
-                  query('')
-                  kindSet('')
-                }}
-              >
-                Clear filters
-              </button>
-            ) : (
-              <p>{empty[1]}</p>
-            )}
+        {offline && view === 'files' ? (
+          <div className="empty" role="status">
+            <CloudOff />
+            <h2>This folder is unavailable</h2>
+            <p>
+              DevDrive can’t reach the storage for “{mount.name}”. Your files stay on the server and will
+              reappear when it reconnects.
+              {mount.seen && ' Last connected ' + when(mount.seen) + '.'}
+            </p>
+            {mount.error && <p className="muted">{mount.error}</p>}
+            <button onClick={() => run(refresh)}>
+              <RefreshCw /> Try again
+            </button>
           </div>
+        ) : (
+          !rows.length && (
+            <div className="empty">
+              {filtered ? <Search /> : <FolderOpen />}
+              <h2>{filtered ? 'No matching items' : empty[0]}</h2>
+              {filtered ? (
+                <button
+                  onClick={() => {
+                    query('')
+                    kindSet('')
+                  }}
+                >
+                  Clear filters
+                </button>
+              ) : (
+                <p>{empty[1]}</p>
+              )}
+            </div>
+          )
         )}
         <div
           className={layout}
@@ -444,7 +717,7 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
           }}
         >
           {rows.map((x, i) => {
-            const Icon = icons[x.kind as keyof typeof icons]
+            const Icon = x.repo ? GitBranch : icons[x.kind as keyof typeof icons]
             return (
               <article
                 aria-label={x.name}
@@ -452,6 +725,17 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 tabIndex={0}
                 key={x.id}
                 className={selected.includes(x.id) ? 'chosen' : ''}
+                draggable={
+                  !x.trashed && ['file', 'folder'].includes(x.kind) && !!(x.mount || x.level === 3)
+                }
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(
+                    DRAG,
+                    JSON.stringify(selected.includes(x.id) ? selected : [x.id]),
+                  )
+                  e.dataTransfer.effectAllowed = 'copyMove'
+                }}
+                {...dropTarget(x)}
                 onKeyDown={(e) => {
                   if (e.target !== e.currentTarget) return
                   if (e.key === 'Escape' && selected.length) {
@@ -504,12 +788,27 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                     {x.name}
                   </button>
                   {x.star && <Star className="favorite" fill="currentColor" aria-label="Starred" />}
+                  {isRoot(x) && !mountOf(x)?.writable && (
+                    <Lock className="state" aria-label="Read-only" />
+                  )}
+                  {isRoot(x) && mountOf(x)?.available === false && (
+                    <CloudOff className="state" aria-label="Offline" />
+                  )}
                   <small>
-                    <span>{kinds[x.kind as keyof typeof kinds]}</span>
+                    <span>
+                      {isRoot(x)
+                        ? 'Mounted folder'
+                        : x.repo
+                          ? 'Git repository'
+                          : kinds[x.kind as keyof typeof kinds]}
+                    </span>
                     <time dateTime={x.updated} title={new Date(x.updated).toLocaleString()}>
                       {day(x.updated)}
                     </time>
                     {x.size > 0 && <span>{bytes(x.size)}</span>}
+                    {view === 'trash' && expiry(x) && (
+                      <span title="Deleted permanently after this date">Deletes {day(expiry(x)!)}</span>
+                    )}
                   </small>
                   <button
                     className="flat more"
@@ -527,7 +826,57 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
             )
           })}
         </div>
+        {listing?.next && !filtered && !offline && (
+          <button
+            className="load-more"
+            disabled={loadingMore}
+            onClick={() => {
+              setLoadingMore(true)
+              void run(async () => more?.()).finally(() => setLoadingMore(false))
+            }}
+          >
+            {loadingMore ? <LoaderCircle className="spin" /> : <ChevronDown />}
+            Load more · {rows.filter((x) => x.parent === id).length} of {listing.total}
+          </button>
+        )}
       </main>
+      {ask && (
+        <Dialog title="Name conflict" close={() => ask.resolve({ choice: 'skip', all: true })}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const f = new FormData(e.currentTarget)
+              ask.resolve({ choice: f.get('choice') as Conflict, all: f.has('all') })
+            }}
+          >
+            <p>
+              An item named “{ask.name}” already exists in this folder. Files in mounted folders are
+              changed on the server directly.
+            </p>
+            <fieldset className="choices">
+              <legend>Choose what to do</legend>
+              {conflictChoices.map(([value, title, hint]) => (
+                <label key={value} className="check">
+                  <input type="radio" name="choice" value={value} defaultChecked={value === 'keep'} />
+                  <span>
+                    {title}
+                    <small>{hint}</small>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <label className="check">
+              <input type="checkbox" name="all" /> Apply to all conflicts
+            </label>
+            <div className="dialog-actions">
+              <button type="button" onClick={() => ask.resolve({ choice: 'skip', all: true })}>
+                Cancel remaining
+              </button>
+              <button className="primary">Continue</button>
+            </div>
+          </form>
+        </Dialog>
+      )}
       {modal && (
         <Dialog title={modal} close={() => show('')}>
           {['Rename', 'Edit tags', 'Duplicate'].includes(modal) && selectedOne ? (
@@ -621,7 +970,11 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 <legend>Type</legend>
                 <div className="kinds">
                   {Object.entries(kinds)
-                    .filter(([k]) => k !== 'file' && (k !== 'repo' || repoAllowed))
+                    .filter(
+                      ([k]) =>
+                        // Mounted folders hold folders, documents, spreadsheets and presentations.
+                        k !== 'file' && (k !== 'repo' || (!mount && repoAllowed)),
+                    )
                     .map(([k, v]) => {
                       const Icon = icons[k as keyof typeof icons]
                       return (
@@ -676,40 +1029,100 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                 <button className="primary">Create</button>
               </div>
             </form>
-          ) : modal === 'Move' ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                const parent = String(new FormData(e.currentTarget).get('parent') || '') || null
-                if (current.every((x) => x.parent === parent)) show('')
-                else perform('move', { parent, edit: true })
-              }}
-            >
-              <p className="muted">
-                Moving {current.length === 1 ? 'this item' : current.length + ' items'} can change who
-                has access through shared folders.
+          ) : modal === 'Delete forever' ? (
+            <section className="stack">
+              <p>
+                Permanently delete{' '}
+                {current.length === 1 ? '“' + selectedOne?.name + '”' : current.length + ' items'} from
+                the server? This can’t be undone in DevDrive. Only a separate host backup can recover{' '}
+                {current.length === 1 ? 'it' : 'them'}.
               </p>
-              <label>
-                Destination
-                <select name="parent" defaultValue={selectedOne?.parent ?? ''}>
-                  <option value="">All files</option>
-                  {folders
-                    // A folder can't move into itself or anything inside it.
-                    .filter((f) => !trail(folders, f.id).some((t) => current.includes(t)))
-                    .map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {trail(folders, f.id)
-                          .map((t) => t.name)
-                          .join(' / ')}
-                      </option>
-                    ))}
-                </select>
-              </label>
               <div className="dialog-actions">
                 <button type="button" onClick={() => show('')}>
                   Cancel
                 </button>
-                <button className="primary">Move here</button>
+                <button className="primary danger" onClick={() => perform('purge')}>
+                  Delete forever
+                </button>
+              </div>
+            </section>
+          ) : modal === 'Move' || modal === 'Restore to' || modal === 'Copy to' ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const f = new FormData(e.currentTarget)
+                const parent = String(f.get('parent') || '') || null
+                const value = (f.get('conflict') || 'keep') as Conflict
+                const target = choices.find((t) => t.id === parent)
+                const ids = current.map((x) => x.id)
+                if (modal === 'Restore to') perform('restore', { parent })
+                else if (modal === 'Copy to' || (target && crossing(current, target)))
+                  void run(async () => {
+                    await cross(modal === 'Copy to' ? 'copyTo' : 'moveTo', ids, parent, value)
+                    show('')
+                  })
+                // Moving items to the folder they are already in changes nothing.
+                else if (current.every((x) => x.parent === parent)) show('')
+                else perform('move', { parent, edit: true, value })
+              }}
+            >
+              <p className="muted">
+                {modal === 'Copy to'
+                  ? 'Copies run in the background. Each file is checked against the original.'
+                  : modal === 'Restore to'
+                    ? 'Choose a folder in the same mounted folder.'
+                    : current.some((x) => x.mount)
+                      ? 'This changes the original files on the server. Moving to another storage location copies and checks each file, then moves the originals to trash.'
+                      : 'Moving ' +
+                        (current.length === 1 ? 'this item' : current.length + ' items') +
+                        ' can change who has access through shared folders. Moving to a mounted folder copies and checks each file, then moves the originals to trash.'}
+              </p>
+              <label>
+                Destination
+                <select
+                  name="parent"
+                  defaultValue={modal === 'Move' ? (selectedOne?.parent ?? '') : undefined}
+                >
+                  {[...new Set(choices.map((t) => t.group))].map((group) => (
+                    <optgroup key={group} label={group}>
+                      {choices
+                        .filter((t) => t.group === group)
+                        .map((t) => (
+                          <option key={t.id ?? ''} value={t.id ?? ''}>
+                            {t.label}
+                          </option>
+                        ))}
+                    </optgroup>
+                  ))}
+                </select>
+                {choices.some((t) => t.mount) && (
+                  <small>Mounted folders list only the folders you’ve opened.</small>
+                )}
+              </label>
+              {modal !== 'Restore to' &&
+                (current.some((x) => x.mount) || choices.some((t) => t.mount)) && (
+                  <label>
+                    If an item with the same name exists
+                    <select name="conflict" defaultValue="keep">
+                      {conflictChoices.map(([value, title]) => (
+                        <option key={value} value={value}>
+                          {title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              <div className="dialog-actions">
+                <button type="button" onClick={() => show('')}>
+                  Cancel
+                </button>
+                <button className="primary" disabled={!choices.length}>
+                  {modal === 'Restore to'
+                    ? 'Restore here'
+                    : modal === 'Copy to'
+                      ? 'Copy here'
+                      : 'Move here'}
+                </button>
               </div>
             </form>
           ) : (
@@ -717,10 +1130,24 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
               <section className="menu">
                 <p>{current.length === 1 ? selectedOne.name : current.length + ' items selected'}</p>
                 {view === 'trash' ? (
-                  <button onClick={() => perform('restore')}>
-                    <RotateCcw />
-                    Restore
-                  </button>
+                  <>
+                    <button onClick={() => perform('restore')}>
+                      <RotateCcw />
+                      Restore
+                    </button>
+                    {current.length === 1 && selectedOne.mount && selectedOne.level > 1 && (
+                      <button onClick={() => show('Restore to')}>
+                        <FolderInput />
+                        Restore to…
+                      </button>
+                    )}
+                    {current.every((x) => x.mount && x.level === 3) && (
+                      <button className="danger" onClick={() => show('Delete forever')}>
+                        <Trash2 />
+                        Delete forever
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <>
                     <button onClick={() => perform('star', { edit: !selectedOne.star })}>
@@ -729,13 +1156,19 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                     </button>
                     {current.length === 1 && (
                       <>
+                        {selectedOne.repo === 'work' && (
+                          <button onClick={() => go('/repositories/' + selectedOne.id)}>
+                            <GitBranch />
+                            Open repository
+                          </button>
+                        )}
                         {selectedOne.kind === 'file' && (
                           <a href={media(selectedOne, '&save')}>
                             <Download />
                             Download
                           </a>
                         )}
-                        {selectedOne.level === 3 && (
+                        {(selectedOne.mount ? true : selectedOne.level === 3) && (
                           <button
                             onClick={() => {
                               show('')
@@ -746,7 +1179,7 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                             Share
                           </button>
                         )}
-                        {selectedOne.level > 1 && (
+                        {selectedOne.level > 1 && !isRoot(selectedOne) && (
                           <>
                             <button onClick={() => show('Rename')}>
                               <Pencil />
@@ -758,7 +1191,9 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                             </button>
                           </>
                         )}
-                        {selectedOne.head > 0 && selectedOne.level === 3 && (
+                        {(selectedOne.mount
+                          ? selectedOne.kind === 'file' && selectedOne.level > 1
+                          : selectedOne.head > 0 && selectedOne.level === 3) && (
                           <button onClick={() => show('Duplicate')}>
                             <Copy />
                             Duplicate
@@ -766,7 +1201,19 @@ export function Drive({ s, go, refresh, run, parts, share, tree }: Props & { tre
                         )}
                       </>
                     )}
-                    {current.every((x) => x.level === 3) && (
+                    {current.length === 1 && isRoot(selectedOne) && s.me.admin && (
+                      <button onClick={() => go('/admin/storage')}>
+                        <HardDrive />
+                        Manage mount
+                      </button>
+                    )}
+                    {copyable && (
+                      <button onClick={() => show('Copy to')}>
+                        <CopyPlus />
+                        Copy to…
+                      </button>
+                    )}
+                    {current.every((x) => (x.mount ? x.level > 1 && !isRoot(x) : x.level === 3)) && (
                       <>
                         <button onClick={() => show('Move')}>
                           <FolderInput />

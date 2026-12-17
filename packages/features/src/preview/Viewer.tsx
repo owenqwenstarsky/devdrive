@@ -10,7 +10,10 @@ import {
   Presentation,
   Sheet,
   RotateCcw,
+  Lock,
   LoaderCircle,
+  Pencil,
+  Trash2,
 } from 'lucide-react'
 import { Code } from '../../../ui/src/Code'
 import { day, when } from '../../../ui/src/Parts'
@@ -18,6 +21,7 @@ import { useEffect, useState } from 'react'
 import type { Open } from '../App'
 import { action, bytes, media, detail, upload, type Detail } from '../../../contracts/src/client'
 import { link } from '../drive/model'
+import { Comments, History } from './Discussion'
 import { backTarget } from '../../../editors/src/Editors'
 const icons = {
   folder: Folder,
@@ -41,9 +45,10 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
       : /^(mp3|wav)$/.test(ext)
         ? 'audio'
         : ext
+  const reload = async () => set(await detail(x.id))
   useEffect(() => {
     void run(async () => {
-      set(await detail(x.id))
+      await reload()
       if (type === 'zip') show(((await (await fetch(url + '&archive')).json()) as string[]).join('\n'))
       else if (!['image', 'video', 'audio', 'pdf'].includes(type)) {
         const r = await fetch(url, { headers: { Range: 'bytes=0-262143' } })
@@ -52,7 +57,7 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
       }
     })
   }, [url])
-  const siblings = s.items.filter((t) => t.parent === x.parent && !t.trashed)
+  const siblings = s.items.filter((t) => t.parent === x.parent && !t.trashed && !!t.mount === !!x.mount)
   return (
     <main className="viewer">
       <div className="viewer-head">
@@ -63,13 +68,19 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
           <h1 title={x.name}>{x.name}</h1>
           <small>
             {ext.toUpperCase()} · {bytes(x.size)} · Updated {day(x.updated)}
+            {x.mount && ' · Mounted folder'}
           </small>
         </div>
         <div className="actions">
           <a className="button" href={url + '&save'}>
             <Download /> Download
           </a>
-          {x.level === 3 && (
+          {x.mount && x.level < 2 && (
+            <span className="badge">
+              <Lock /> Read-only
+            </span>
+          )}
+          {(x.mount || x.level === 3) && (
             <button onClick={() => share(x)}>
               <Share2 /> Share
             </button>
@@ -111,38 +122,97 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
           )}
           <h3>Version history</h3>
           <div className="revisions">
-            {d?.revisions.map((v) => (
-              <div className="revision" key={v.number}>
-                <div className="main">
-                  <strong>
-                    v{v.number}
-                    {v.number === x.head && <span className="badge accent">Current</span>}
-                  </strong>
-                  <small>{when(v.created)}</small>
+            {d?.revisions.map((v) =>
+              // Mounted files: versions the host replaced before DevDrive could keep them.
+              v.host && v.available === false && !v.author ? (
+                <div className="revision gap" key={'gap' + v.number}>
+                  <small className="muted">
+                    {v.count && v.count > 1 ? v.count + ' versions changed' : 'Changed'} on the host (not
+                    kept)
+                  </small>
                 </div>
-                <a
-                  className="icon-link"
-                  href={media({ ...x, head: v.number }, '&save')}
-                  aria-label={'Download version ' + v.number}
-                  title="Download this version"
-                >
-                  <Download />
-                </a>
-                {x.level >= 2 && v.number !== x.head && (
-                  <button
-                    className="small"
-                    onClick={() =>
-                      run(async () => {
-                        await action('restoreVersion', { id: x.id, base: v.number, head: x.head })
-                        await refresh()
-                      })
-                    }
-                  >
-                    <RotateCcw /> Restore
-                  </button>
-                )}
-              </div>
-            ))}
+              ) : (
+                <div className="revision" key={v.number}>
+                  <div className="main">
+                    <strong>
+                      v{v.number}
+                      {v.number === d.head && <span className="badge accent">Current</span>}
+                      {v.label && <span className="muted"> “{v.label}”</span>}
+                    </strong>
+                    <small>
+                      {[
+                        v.author ?? (x.mount ? 'On the host' : ''),
+                        when(v.created),
+                        v.available === false
+                          ? v.host
+                            ? 'Replaced on the host (not kept)'
+                            : 'Unavailable'
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </small>
+                  </div>
+                  {v.available !== false && (
+                    <a
+                      className="icon-link"
+                      href={media({ ...x, head: v.number }, '&save')}
+                      aria-label={'Download version ' + v.number}
+                      title="Download this version"
+                    >
+                      <Download />
+                    </a>
+                  )}
+                  {x.mount && x.level >= 2 && v.available !== false && (
+                    <button
+                      className="icon-link flat"
+                      aria-label={'Name version ' + v.number}
+                      title="Name this version"
+                      onClick={() => {
+                        const value = prompt('Name this version', v.label ?? '')
+                        if (value !== null)
+                          void run(async () => {
+                            await action('label', { id: x.id, base: v.number, value })
+                            await reload()
+                          })
+                      }}
+                    >
+                      <Pencil />
+                    </button>
+                  )}
+                  {x.level >= 2 && v.number !== d.head && v.available !== false && (
+                    <button
+                      className="small"
+                      onClick={() =>
+                        run(async () => {
+                          await action('restoreVersion', { id: x.id, base: v.number, head: d.head })
+                          await refresh()
+                          await reload()
+                        })
+                      }
+                    >
+                      <RotateCcw /> Restore
+                    </button>
+                  )}
+                  {d.deleteVersions && v.number !== d.head && (
+                    <button
+                      className="icon-link flat"
+                      aria-label={'Delete version ' + v.number}
+                      title="Delete this version"
+                      onClick={() => {
+                        if (confirm('Delete version ' + v.number + ' permanently?'))
+                          void run(async () => {
+                            await action('deleteVersion', { id: x.id, base: v.number })
+                            await reload()
+                          })
+                      }}
+                    >
+                      <Trash2 />
+                    </button>
+                  )}
+                </div>
+              ),
+            )}
           </div>
           {x.level >= 2 &&
             (progress !== undefined ? (
@@ -150,7 +220,10 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
                 <LoaderCircle className="spin" /> Uploading new version · {Math.floor(progress * 100)}%
               </p>
             ) : (
-              <label className="file-button">
+              <label
+                className="file-button"
+                title={x.mount ? 'The current file is kept in version history' : undefined}
+              >
                 <Upload /> Upload new version
                 <input
                   type="file"
@@ -163,6 +236,7 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
                         try {
                           await upload(f, x.parent, report, x, s.me.id)
                           await refresh()
+                          await reload()
                         } finally {
                           report(undefined)
                           input.value = ''
@@ -172,6 +246,13 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
                 />
               </label>
             ))}
+          {x.mount && x.level >= 2 && (
+            <small className="muted">
+              Uploading a new version keeps the current file in version history.
+            </small>
+          )}
+          <Comments x={x} d={d} s={s} reload={reload} run={run} />
+          <History id={x.id} key={x.id + ':' + x.head + ':' + (d?.comments.length ?? 0)} />
         </aside>
       </div>
       {siblings.length > 1 && (

@@ -11,14 +11,109 @@ export type Item = {
   trashed: string | null
   star: boolean
   tags: string[]
+  /** Mount id for items stored in a mounted host folder; null for My Drive. */
+  mount?: string | null
+  /** When a mounted trash entry is permanently deleted; My Drive trash uses instance retention. */
+  expires?: string | null
   /** Comment capability (view + comment and suggest). Implied by level >= 2. */
   comment?: boolean
   /** Live (simultaneous) editing is on for this native file. */
   live?: boolean
+  /** A Git repository found in a mounted folder: a work tree (.git directory) or a bare repository. */
+  repo?: 'work' | 'bare' | null
 }
+/** A mounted folder the current user can open. Level: Viewer 1, Editor 2, Administrator 3. */
+export type MountSummary = {
+  id: string
+  item: string
+  name: string
+  writable: boolean
+  available: boolean
+  seen: string
+  level: number
+  error: string | null
+  /** Desktop apps may sync this mount. */
+  sync: boolean
+}
+/** Indexed size of a mounted folder and its child folders, for choosing what to sync. */
+export type FolderSizes = {
+  id: string
+  size: number
+  files: number
+  folders: { id: string; name: string; size: number; files: number; repo?: 'work' | 'bare' | null }[]
+  /** False when the mount hasn't finished a full scan or the count stopped at its limit. */
+  complete: boolean
+}
+/** One page of a mounted folder, read from the host filesystem. */
+export type Listing = {
+  items: Item[]
+  next: string | null
+  total: number
+  folder: string
+  mount: MountSummary
+}
+export type Conflict = 'keep' | 'replace' | 'skip'
+export type MountMember = { user: string; edit: boolean; email?: string; name?: string; handle?: string }
+export type MountRow = {
+  id: string
+  name: string
+  root: string
+  path: string
+  item: string
+  writable: boolean
+  hidden: boolean
+  watch: boolean
+  retention: number
+  disabled: boolean
+  available: boolean
+  error: string | null
+  seen: string
+  checked: string
+  scanned: string | null
+  trashBytes: number
+  members: MountMember[]
+  scan: {
+    started: string
+    finished: string | null
+    directories: number
+    entries: number
+    error: string | null
+  } | null
+  capacity: { total: number; free: number } | null
+  indexed: number
+  trashCount: number
+  failed: number
+  trashWarning: boolean
+  links: boolean
+  versions: boolean
+  versionCount: number
+  versionDays: number
+  versionShare: number
+  versionBytes: number
+  sync: boolean
+}
+export type MountAdmin = {
+  roots: string[]
+  mounts: MountRow[]
+  filesystems: { total: number; free: number; mounts: string[] }[]
+}
+export type Root = { name: string; available: boolean; writable: boolean; total?: number; free?: number }
+export type Directory = {
+  root: string
+  path: string
+  name: string
+  writable: boolean
+  total?: number
+  free?: number
+  mount: string | null
+  blocked: string | null
+  directories: { name: string; path: string; mount: string | null; blocked: string | null }[]
+}
+export type Account = { id: string; name: string; email: string; handle: string; admin: boolean }
 export type State = {
   me: { handle: string; email: string; id: string; admin: boolean }
   items: Item[]
+  mounts?: MountSummary[]
   instance: { name: string; banner: string; quota: number; retention: number }
   usage: { max: number; used: number }
   cursor: number
@@ -94,6 +189,15 @@ export type RevisionInfo = {
   author?: string
   label?: string | null
   format?: number | null
+  /**
+   * Mounted files: false when this version's content is not available, because it was not kept
+   * (see `host`) or its kept file is missing. Absent means available.
+   */
+  available?: boolean
+  /** Mounted files: the content changed on the host and DevDrive did not keep this version. */
+  host?: boolean
+  /** Mounted files: how many consecutive versions this not-kept entry stands for. */
+  count?: number
 }
 /** Native format negotiation for this item's kind. */
 export type FormatInfo = {
@@ -122,6 +226,44 @@ export type Detail = {
   live?: boolean
   /** People with access, for mentions and assignment. */
   members?: Member[]
+  /** Mounted files: whether the caller may create public links (mount setting and role). */
+  links?: boolean
+  /** Mounted native files that can't be opened for editing (too large or unreadable), and why. */
+  unreadable?: string
+  /** Mounted files: whether the caller may delete individual versions (administrators). */
+  deleteVersions?: boolean
+}
+/** One entry in an item's activity history. `actor` is null for changes made on the host. */
+export type ActivityEntry = {
+  id: string
+  action: string
+  actor: string | null
+  host: boolean
+  created: string
+}
+/** An active public link. The secret code is only shown once, when the link is created. */
+export type LinkInfo = {
+  id: string
+  version: number
+  created: string
+  expires: string
+  creator: string | null
+}
+/** A cross-storage copy or move running in the background. */
+export type TransferInfo = {
+  id: string
+  kind: 'copy' | 'move'
+  state: 'planning' | 'copying' | 'finishing' | 'done' | 'failed' | 'canceling' | 'canceled'
+  files: number
+  folders: number
+  bytes: number
+  doneFiles: number
+  doneBytes: number
+  skipped: number
+  error: string | null
+  destination: string | null
+  created: string
+  updated: string
 }
 /** Draft write acknowledgement. `sequence` is the durable sequence for this session. */
 export type DraftAck = { session: string; sequence: number; updated: string }
@@ -169,6 +311,8 @@ export type ErrorCode =
   | 'protected'
   | 'conflict'
   | 'generation'
+  /** A mounted file changed on the host since it was opened. */
+  | 'host_changed'
 export type Desktop = {
   connect: (url: string) => Promise<string>
   instance: () => Promise<string>
@@ -239,6 +383,11 @@ export function failure(status: number) {
 }
 export const action = <T = Item>(op: string, data: object = {}) => request<T>('items', { ...data, op })
 export const detail = (id: string, base?: number) => action<Detail>('detail', { id, base })
+export const browse = (id: string, after = '', limit?: number) =>
+  request<Listing>(
+    'browse/' + id + '?' + new URLSearchParams({ after, ...(limit ? { limit: String(limit) } : {}) }),
+  )
+export const mountAction = <T>(op: string, data: object = {}) => request<T>('mounts', { ...data, op })
 export async function snapshot() {
   const s = await request<State>('items')
   const seen = new Set<string>()
@@ -284,6 +433,7 @@ export async function upload(
   progress: (n: number) => void,
   x?: Item,
   scope = '',
+  conflict: Conflict | '' = '',
 ) {
   const key = JSON.stringify([scope, parent, x?.id, x?.head, file.name, file.size, file.lastModified])
   let id = resumable.get(key)
@@ -307,7 +457,7 @@ export async function upload(
       offset = (await request<{ offset: number }>(path + '?offset=' + offset, chunk, 'PATCH')).offset
       progress(offset / file.size)
     }
-    await request(path, {})
+    await request(path + (conflict ? '?conflict=' + conflict : ''), {})
     resumable.remove(key)
   } catch (e) {
     if (e instanceof RequestError && [404, 409].includes(e.status)) {

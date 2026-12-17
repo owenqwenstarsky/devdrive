@@ -1,7 +1,7 @@
 // Version history panel: versions with labels, authors and sizes; immutable previews; comparison with
 // the working copy using the per-kind diff; naming; restore through the preview (which creates a new
 // version after a fresh-head check and keeps current work).
-import { Eye, GitCompare, Pencil, RotateCcw } from 'lucide-react'
+import { Eye, GitCompare, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { bytes } from '../../../contracts/src/client'
 import { when } from '../../../ui/src/Parts'
@@ -48,6 +48,17 @@ export function HistoryPanel({
       <ol className="ed-history-list" aria-label="Versions">
         {revisions.map((r) => {
           const previewing = snap.preview?.revision === r.number
+          // Mounted files: versions the host replaced before DevDrive could keep them.
+          if (r.host && r.available === false && !r.author)
+            return (
+              <li key={'gap' + r.number} className="ed-history-gap">
+                <small>
+                  {r.count && r.count > 1 ? r.count + ' versions changed' : 'Changed'} on the host (not
+                  kept)
+                </small>
+              </li>
+            )
+          const missing = r.available === false
           return (
             <li key={r.number} className={previewing ? 'active' : ''}>
               <div className="ed-history-row">
@@ -58,12 +69,17 @@ export function HistoryPanel({
                   </strong>
                   {r.label && <span className="ed-history-label">“{r.label}”</span>}
                   <small>
-                    {[r.author, when(r.created), r.size ? bytes(r.size) : '']
+                    {[
+                      r.author ?? (snap.item.mount ? 'On the host' : ''),
+                      when(r.created),
+                      r.size ? bytes(r.size) : '',
+                      missing ? (r.host ? 'Replaced on the host (not kept)' : 'Unavailable') : '',
+                    ]
                       .filter(Boolean)
                       .join(' · ')}
                   </small>
                 </div>
-                <div className="ed-history-actions">
+                <div className="ed-history-actions" hidden={missing}>
                   <button
                     type="button"
                     className="flat icon"
@@ -105,6 +121,20 @@ export function HistoryPanel({
                       onClick={() => setNaming(naming === r.number ? null : r.number)}
                     >
                       <Pencil size={16} />
+                    </button>
+                  )}
+                  {d.deleteVersions && r.number !== d.head && (
+                    <button
+                      type="button"
+                      className="flat icon"
+                      aria-label={'Delete version ' + r.number}
+                      title="Delete this version"
+                      onClick={() => {
+                        if (confirm('Delete version ' + r.number + ' permanently?'))
+                          void controller.deleteVersion(r.number)
+                      }}
+                    >
+                      <Trash2 size={16} />
                     </button>
                   )}
                 </div>

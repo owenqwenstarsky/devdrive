@@ -3,7 +3,7 @@ import { hash } from '../../../packages/auth/src/server'
 import ssh2 from 'ssh2'
 import { readFileSync } from 'node:fs'
 import { transport } from '../../../packages/domain/src/git'
-import { repository, pack } from './repository'
+import { repository, pack, mountedRepository, packMounted } from './repository'
 export function ssh(path: string) {
   const { Server, utils } = ssh2
   new Server({ hostKeys: [readFileSync(path)] }, (client) => {
@@ -35,9 +35,13 @@ export function ssh(path: string) {
             if (!identity || !m) return reject()
             try {
               const push = m[1] === 'receive',
-                dir = await repository(await transport(m[2], identity, 'ssh', push))
+                target = await transport(m[2], identity, 'ssh', push)
+              // Repositories in mounted folders are served read-only; transport() refuses pushes.
+              const dir = target.mount
+                ? await mountedRepository(target.mount)
+                : await repository(target.id)
               const stream = accept(),
-                child = pack(dir, push, [])
+                child = target.mount ? packMounted(dir, []) : pack(dir, push, [])
               stream.pipe(child.stdin)
               child.stdin.on('error', () => {})
               child.stdout.pipe(stream, { end: false })

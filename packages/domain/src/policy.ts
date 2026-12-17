@@ -141,3 +141,77 @@ export function page<T extends { id: string }>(rows: T[], after: string, limit =
     next: i + limit < rows.length ? rows[i + limit - 1].id : null,
   }
 }
+/** Mounted items carry a reserved owner so no account receives implicit owner rights. */
+export const mountOwner = (id: string) => 'mount:' + id
+export const isMountOwner = (owner: string) => owner.startsWith('mount:')
+export type MountPolicy = { writable: boolean; disabled: boolean }
+/**
+ * Effective mounted-folder level: Viewer 1, Editor 2, Administrator 3. Every administrator
+ * has access. A read-only mount blocks filesystem writes for everyone, and a disabled mount
+ * is hidden from everyone until an administrator enables it again.
+ */
+export function mountLevel(
+  m: MountPolicy | null | undefined,
+  grant: { edit: boolean } | null | undefined,
+  admin: boolean,
+) {
+  if (!m || m.disabled) return 0
+  const level = admin ? 3 : grant ? (grant.edit ? 2 : 1) : 0
+  return m.writable ? level : Math.min(level, 1)
+}
+/** Applies trash visibility to a mounted path: only the trashed top-level entry is reachable. */
+export function mountedAccess(path: { trashed: unknown }[], level: number, trash = false) {
+  if (!path.length) return 0
+  if (path.slice(1).some((x) => x.trashed)) return 0
+  if (path[0].trashed && !trash) return 0
+  return level
+}
+/**
+ * Capabilities on a mounted item. Every member can view and comment (comments live in DevDrive,
+ * never on the host). Editing needs Editor on a writable mount. Mount membership is managed by
+ * administrators, so nobody can grant access to a mounted item and nobody owns it.
+ */
+export function mountedCapabilities(level: number): Capabilities {
+  return {
+    level,
+    view: level >= 1,
+    comment: level >= 1,
+    // Suggestions are stored inside the document, so they need write access to the host file.
+    suggest: level >= 2,
+    edit: level >= 2,
+    accept: level >= 2,
+    share: false,
+    owner: false,
+    copy: level >= 1,
+    download: level >= 1,
+    present: level >= 1,
+  }
+}
+/** Host file extensions of DevDrive Docs, Sheets and Slides stored in mounted folders. */
+export const NATIVE_EXTENSIONS = { doc: '.devdoc', sheet: '.devsheet', slides: '.devslides' } as const
+export type NativeKind = keyof typeof NATIVE_EXTENSIONS
+/** Editor kind of a mounted host file, decided by its extension; null for every other file. */
+export function nativeKind(name: string): NativeKind | null {
+  const lower = name.toLowerCase()
+  for (const [kind, ext] of Object.entries(NATIVE_EXTENSIONS))
+    if (lower.endsWith(ext) && lower.length > ext.length) return kind as NativeKind
+  return null
+}
+export const isNativeKind = (kind: string): kind is NativeKind => kind in NATIVE_EXTENSIONS
+export const nativeExtension = (kind: string) =>
+  (NATIVE_EXTENSIONS as Record<string, string>)[kind] ?? null
+/** Kind of a mounted entry: folder, a native editor kind by extension, or a plain file. */
+export const mountedKind = (name: string, dir: boolean) =>
+  dir ? 'folder' : (nativeKind(name) ?? 'file')
+/**
+ * Name for a native file in a mounted folder. The extension always matches the kind, so a rename
+ * can't turn a document into a plain file by accident; a missing extension is added.
+ */
+export function nativeName(wanted: string, kind: string) {
+  const ext = nativeExtension(kind)
+  if (!ext) return wanted
+  return nativeKind(wanted) === kind ? wanted : wanted + ext
+}
+/** File names whose content is extracted for full-text search: text, code and ZIP listings. */
+export const indexable = (name: string) =>
+  /\.(ts|tsx|rs|json|txt|md|js|css|html|py|go|csv|yaml|toml|zip)$/i.test(name)

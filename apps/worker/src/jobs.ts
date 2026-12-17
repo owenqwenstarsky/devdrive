@@ -7,12 +7,14 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { db, write, type Tx } from '../../../packages/database/src/client'
 import { file } from '../../../packages/storage/src/local'
 import { rpc, complete } from '../../../packages/domain/src/git'
+import { expire, isMountJob, run as runMount, supervise, watchers } from './mounts'
+import { runTransfer } from '../../../packages/storage/src/crossing'
 const day = 86400000
 async function enqueue(tx: Tx, type: string, key: string) {
   await tx.job.upsert({ where: { type_key: { type, key } }, create: { type, key }, update: {} })
 }
-// Periodic housekeeping: expired uploads, share links and invitations, items past the trash retention
-// period, and old draft tombstones.
+// Periodic housekeeping: expired uploads, share links and invitations, mounted trash and versions,
+// items past the trash retention period, and old draft tombstones.
 export async function cleanup() {
   await write(async (tx) => {
     const instance = await tx.instance.findFirst()
@@ -22,14 +24,19 @@ export async function cleanup() {
       take: 100,
     })
     for (const u of expired) {
-      await enqueue(tx, 'unlink', u.id + '.part')
-      if (!u.result) await enqueue(tx, 'unlink', u.id)
+      if (u.owner.startsWith('mount:')) await enqueue(tx, 'mount-unlink', u.owner.slice(6) + ':' + u.id)
+      else {
+        await enqueue(tx, 'unlink', u.id + '.part')
+        if (!u.result) await enqueue(tx, 'unlink', u.id)
+      }
       await tx.upload.delete({ where: { id: u.id } })
     }
+    await expire(tx)
     await tx.shareLink.deleteMany({ where: { expires: { lt: new Date() } } })
     await tx.invitation.deleteMany({ where: { expires: { lt: new Date() } } })
+    // Mounted trash follows per-mount retention and lives on the host, handled by expire().
     const roots = await tx.item.findMany({
-      where: { trashed: { lt: new Date(Date.now() - instance.retention * day) } },
+      where: { mount: null, trashed: { lt: new Date(Date.now() - instance.retention * day) } },
       take: 50,
     })
     for (const x of roots) {
@@ -69,7 +76,11 @@ export async function tick() {
   if (!job) return false
   const where = { id: job.id, lease: job.lease }
   try {
-    if (job.type === 'index') await indexRevision(job.key)
+    let again = false
+    if (isMountJob(job.type)) again = await runMount(job.type, job.key)
+    // Transfers run in bounded slices and re-queue themselves until finished.
+    else if (job.type === 'transfer') again = await runTransfer(job.key)
+    else if (job.type === 'index') await indexRevision(job.key)
     else if (job.type === 'unlink') {
       if (!(await db.revision.count({ where: { key: job.key } })))
         await unlink(file(job.key)).catch((e) => {
@@ -82,6 +93,7 @@ export async function tick() {
       await complete(q.id, attempt.id, result.commit || 'failed')
     }
     await db.job.deleteMany({ where })
+    if (again) await write((tx) => enqueue(tx, job.type, job.key))
   } catch {
     await db.job.updateMany({
       where,
@@ -94,10 +106,12 @@ export async function tick() {
   }
   return true
 }
-// The worker loop: cleanup at most once a minute, jobs until SIGTERM, then disconnect.
+// The worker loop: cleanup at most once a minute, mount supervision every 30 seconds, jobs until
+// SIGTERM, then close watchers and disconnect.
 export async function run() {
   let stop = false,
-    last = 0
+    last = 0,
+    watched = 0
   process.on('SIGTERM', () => (stop = true))
   while (!stop) {
     try {
@@ -105,11 +119,16 @@ export async function run() {
         await cleanup()
         last = Date.now()
       }
+      if (Date.now() - watched > 30000) {
+        await supervise()
+        watched = Date.now()
+      }
       if (!(await tick())) await sleep(2000)
     } catch {
       console.error('Worker cycle failed')
       await sleep(5000)
     }
   }
+  watchers.close()
   await db.$disconnect()
 }

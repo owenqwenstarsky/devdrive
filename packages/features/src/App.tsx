@@ -1,20 +1,24 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { FileQuestion, Link2, LoaderCircle, RotateCcw, UserPlus } from 'lucide-react'
+import { FileQuestion, LoaderCircle, RotateCcw, UserPlus } from 'lucide-react'
 import {
   action,
+  browse,
   request,
   RequestError,
   snapshot,
+  type Listing,
   type State,
   type Item,
+  type Member,
 } from '../../contracts/src/client'
 import { Brand, Shell, Dialog } from '../../ui/src/Shell'
-import { Avatar, CopyField, Empty } from '../../ui/src/Parts'
-import { instanceOrigin, readStored, writeStored } from '../../ui/src/platform'
+import { Avatar, Empty } from '../../ui/src/Parts'
+import { readStored, writeStored } from '../../ui/src/platform'
 import { Drive } from './drive/Drive'
 import { driveViews, isEditorItem } from './drive/model'
 import { Viewer } from './preview/Viewer'
+import { MountedAccess, PublicLinks } from './drive/ShareParts'
 import { Repository } from './git/Repository'
 import { Editors } from '../../editors/src/Editors'
 import { Settings } from './Settings'
@@ -25,6 +29,12 @@ export type Props = {
   run: (fn: () => Promise<unknown>) => Promise<void>
   parts: string[]
   share: (x: Item) => void
+  /** Current mounted folder page, when a mounted folder is open. */
+  listing?: Omit<Listing, 'items'>
+  /** Loads the next page of the open mounted folder. */
+  more?: () => Promise<void>
+  /** Loads a mounted folder's entries into the inventory without opening it. */
+  explore?: (id: string) => Promise<void>
   /** The Drive location (folder or view) the current item was opened from, for Back. */
   back?: string
 }
@@ -243,9 +253,20 @@ export default function App() {
     [tree, toggle] = useState(() => readStored('tree') === 'open'),
     [error, fail] = useState(''),
     [shared, share] = useState<Item>(),
-    [members, membersSet] = useState<Grant[]>([])
-  const [publicURL, setPublic] = useState('')
-  const seq = useRef(0)
+    [members, membersSet] = useState<Grant[]>([]),
+    [access, setAccess] = useState<{ members: Member[]; links: boolean }>({
+      members: [],
+      links: false,
+    })
+  // Mounted folder entries are fetched per folder rather than in the inventory snapshot.
+  const [extra, setExtra] = useState<Map<string, Item>>(new Map()),
+    [listing, setListing] = useState<Omit<Listing, 'items'>>(),
+    [pending, setPending] = useState('')
+  const seq = useRef(0),
+    extraRef = useRef(extra),
+    stateRef = useRef(s)
+  extraRef.current = extra
+  stateRef.current = s
   const lastDrive = useRef<string | undefined>(undefined)
   const parts = url.split('/').filter(Boolean),
     [view = 'files', id] = parts
@@ -257,6 +278,35 @@ export default function App() {
     share(undefined)
     window.scrollTo(0, 0)
   }
+  /** True when an id should be read through the mounted folder listing. */
+  function mountedTarget(target: string | undefined, items = stateRef.current?.items || []) {
+    if (!target) return false
+    const known = extraRef.current.get(target) || items.find((t) => t.id === target)
+    return known ? !!known.mount : true
+  }
+  async function merge(data: Listing, replace: boolean) {
+    setExtra((cur) => {
+      const next = new Map(cur)
+      if (replace) for (const [k, v] of next) if (v.parent === data.folder) next.delete(k)
+      for (const x of data.items) next.set(x.id, x)
+      return next
+    })
+  }
+  async function load(target: string, more = false) {
+    const loaded = [...extraRef.current.values()].filter((x) => x.parent === target).length
+    try {
+      const data = await browse(
+        target,
+        more ? listing?.next || '' : '',
+        more ? undefined : Math.max(500, loaded),
+      )
+      await merge(data, !more)
+      setListing({ folder: data.folder, next: data.next, total: data.total, mount: data.mount })
+    } catch (e) {
+      // Unknown or inaccessible ids fall through to the unavailable state.
+      if (!(e instanceof RequestError && [400, 403, 404].includes(e.status))) throw e
+    }
+  }
   async function refresh() {
     const n = ++seq.current
     if (window.desktop && !(await window.desktop.instance())) {
@@ -267,8 +317,11 @@ export default function App() {
       const data = await snapshot()
       if (n === seq.current) {
         set(data)
+        stateRef.current = data
         path(location.pathname)
         show(location.pathname === '/consent' ? 'consent' : '')
+        const target = location.pathname.split('/').filter(Boolean)[1]
+        if (location.pathname !== '/consent' && mountedTarget(target, data.items)) await load(target)
       }
     } catch (e) {
       if (e instanceof RequestError && e.status === 401) {
@@ -301,9 +354,36 @@ export default function App() {
     window.addEventListener('popstate', pop)
     return () => window.removeEventListener('popstate', pop)
   }, [])
+  useEffect(() => {
+    if (!s || !id || !mountedTarget(id)) return
+    let live = true
+    setPending(id)
+    void run(() => load(id)).finally(() => live && setPending(''))
+    return () => {
+      live = false
+    }
+  }, [url, !!s])
+  // External changes appear while browsing: poll the change cursor, and re-read an open
+  // mounted folder from disk, which also covers hosts where filesystem watching is unavailable.
+  useEffect(() => {
+    if (!s || mode) return
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return
+      void (async () => {
+        const { cursor } = await request<{ cursor: number }>('changes?cursor')
+        if (cursor !== stateRef.current?.cursor) await refresh()
+        else if (id && mountedTarget(id)) await load(id)
+      })().catch(() => {})
+    }, 15000)
+    return () => clearInterval(timer)
+  }, [url, !!s, mode])
   async function grants(x: Item) {
-    setPublic('')
-    membersSet((await action<{ grants: Grant[] }>('detail', { id: x.id })).grants)
+    const d = await action<{ grants: Grant[]; members?: Member[]; links?: boolean }>('detail', {
+      id: x.id,
+    })
+    membersSet(d.grants)
+    // Mounted files allow public links only where an administrator turned them on.
+    setAccess({ members: d.members ?? [], links: x.mount ? !!d.links : x.kind === 'file' })
     share(x)
   }
   if (mode) return <Login key={mode} mode={mode} refresh={refresh} />
@@ -330,8 +410,28 @@ export default function App() {
         )}
       </main>
     )
-  const props: Props = { s, go, refresh, run, parts, share: (x) => run(() => grants(x)) }
-  const x = s.items.find((t) => t.id === id && !t.trashed)
+  const items = [...s.items.filter((t) => !extra.has(t.id)), ...extra.values()]
+  const merged: State = { ...s, items }
+  const open = items.find((t) => t.id === id),
+    folder = open?.kind === 'folder' ? open.id : open?.parent
+  const props: Props = {
+    s: merged,
+    go,
+    refresh,
+    run,
+    parts,
+    share: (x) => run(() => grants(x)),
+    listing: listing?.folder === folder ? listing : undefined,
+    more: () => (id ? load(id, true) : Promise.resolve()),
+    explore: async (folder) => {
+      try {
+        await merge(await browse(folder), true)
+      } catch (e) {
+        if (!(e instanceof RequestError && e.status === 404)) throw e
+      }
+    },
+  }
+  const x = open && !open.trashed ? open : undefined
   const editing = !!x && isEditorItem(x)
   async function grant(item: Item, email: string, role: Role) {
     await action('share', { id: item.id, value: email, edit: role === 'edit', comment: role !== 'view' })
@@ -344,7 +444,7 @@ export default function App() {
       go={go}
       s={s}
       tree={() => {
-        if (!['files', 'shared', 'recent', 'starred', 'trash'].includes(view)) go('/files')
+        if (!['files', 'shared', 'recent', 'starred', 'mounts', 'trash'].includes(view)) go('/files')
         writeStored('tree', tree ? 'closed' : 'open')
         toggle(!tree)
       }}
@@ -366,6 +466,12 @@ export default function App() {
     >
       {['admin', 'settings'].includes(view) ? (
         <Settings {...props} key={url} />
+      ) : id && !x && pending === id ? (
+        <main className="center">
+          <p className="row" role="status">
+            <LoaderCircle className="spin" size={16} /> Loading folder…
+          </p>
+        </main>
       ) : id && !x ? (
         <main>
           <Empty icon={FileQuestion} title="This item isn’t available">
@@ -373,8 +479,8 @@ export default function App() {
             <button onClick={() => go('/files')}>Back to all files</button>
           </Empty>
         </main>
-      ) : x && x.kind !== 'folder' ? (
-        x.kind === 'repo' ? (
+      ) : x && (x.kind !== 'folder' || (x.repo && view === 'repositories')) ? (
+        x.kind === 'repo' || x.repo ? (
           <Repository {...props} x={x} key={x.id} />
         ) : x.kind === 'file' ? (
           <Viewer {...props} back={lastDrive.current} x={x} key={x.id + x.head} />
@@ -391,117 +497,102 @@ export default function App() {
       )}
       {shared && (
         <Dialog title={'Share “' + shared.name + '”'} close={() => share(undefined)} wide>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              const f = new FormData(e.currentTarget)
-              const form = e.currentTarget
-              void run(async () => {
-                await grant(shared, String(f.get('email')), (f.get('role') as Role) || 'view')
-                form.reset()
-              })
-            }}
-          >
-            <label>
-              Invite by account email
-              <input type="email" name="email" required placeholder="name@example.com" />
-            </label>
-            <div className="row wrap">
-              <label className="role">
-                Access
-                <select name="role" defaultValue="view" aria-label="Access for new person">
-                  {(['view', 'comment', 'edit'] as Role[]).map((r) => (
-                    <option key={r} value={r}>
-                      {roleLabels[r]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button className="primary end">
-                <UserPlus /> Grant access
-              </button>
-            </div>
-            <small>
-              Commenters can view, comment and suggest changes. Editors can also change content.
-            </small>
-          </form>
-          <section className="dialog-section">
-            <h3>People with access</h3>
-            {shared.owner === s.me.id && (
-              <div className="member">
-                <Avatar name={s.me.handle} />
-                <div className="main">
-                  <span>{s.me.handle} (you)</span>
-                  <small>Owner</small>
-                </div>
-              </div>
-            )}
-            {members.length ? (
-              members.map((m) => (
-                <div className="member" key={m.email}>
-                  <Avatar name={m.email} />
-                  <div className="main">
-                    <span>{m.email}</span>
-                    <small>{roleLabels[roleOf(m)]}</small>
-                  </div>
-                  <select
-                    className="small"
-                    aria-label={'Access for ' + m.email}
-                    value={roleOf(m)}
-                    onChange={(e) => void run(() => grant(shared, m.email, e.target.value as Role))}
-                  >
-                    {(['view', 'comment', 'edit'] as Role[]).map((r) => (
-                      <option key={r} value={r}>
-                        {roleLabels[r]}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className="small"
-                    onClick={() =>
-                      run(async () => {
-                        await action('unshare', { id: shared.id, value: m.email })
-                        await grants(shared)
-                      })
-                    }
-                  >
-                    Remove
+          {shared.mount ? (
+            <MountedAccess x={shared} me={s.me.id} members={access.members} run={run} />
+          ) : (
+            <>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const f = new FormData(e.currentTarget)
+                  const form = e.currentTarget
+                  void run(async () => {
+                    await grant(shared, String(f.get('email')), (f.get('role') as Role) || 'view')
+                    form.reset()
+                  })
+                }}
+              >
+                <label>
+                  Invite by account email
+                  <input type="email" name="email" required placeholder="name@example.com" />
+                </label>
+                <div className="row wrap">
+                  <label className="role">
+                    Access
+                    <select name="role" defaultValue="view" aria-label="Access for new person">
+                      {(['view', 'comment', 'edit'] as Role[]).map((r) => (
+                        <option key={r} value={r}>
+                          {roleLabels[r]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button className="primary end">
+                    <UserPlus /> Grant access
                   </button>
                 </div>
-              ))
-            ) : (
-              <p className="muted">No one else has access yet. Folders share everything inside them.</p>
-            )}
-          </section>
-          {shared.kind === 'file' && (
-            <section className="dialog-section">
-              <h3>Download link</h3>
-              <p>Anyone with the link can download this version for 24 hours.</p>
-              {publicURL && <CopyField value={publicURL} label="download link" />}
-              <div className="row wrap">
-                <button
-                  onClick={() =>
-                    run(async () => {
-                      const { code } = await action<{ code: string }>('link', { id: shared.id })
-                      setPublic((await instanceOrigin()) + '/api/v1/public/' + code)
-                    })
-                  }
-                >
-                  <Link2 /> {publicURL ? 'Create another link' : 'Create link'}
-                </button>
-                <button
-                  className="flat danger end"
-                  onClick={() =>
-                    run(async () => {
-                      await action('unlink', { id: shared.id })
-                      setPublic('')
-                    })
-                  }
-                >
-                  Revoke all links
-                </button>
-              </div>
-            </section>
+                <small>
+                  Commenters can view, comment and suggest changes. Editors can also change content.
+                </small>
+              </form>
+              <section className="dialog-section">
+                <h3>People with access</h3>
+                {shared.owner === s.me.id && (
+                  <div className="member">
+                    <Avatar name={s.me.handle} />
+                    <div className="main">
+                      <span>{s.me.handle} (you)</span>
+                      <small>Owner</small>
+                    </div>
+                  </div>
+                )}
+                {members.length ? (
+                  members.map((m) => (
+                    <div className="member" key={m.email}>
+                      <Avatar name={m.email} />
+                      <div className="main">
+                        <span>{m.email}</span>
+                        <small>{roleLabels[roleOf(m)]}</small>
+                      </div>
+                      <select
+                        className="small"
+                        aria-label={'Access for ' + m.email}
+                        value={roleOf(m)}
+                        onChange={(e) => void run(() => grant(shared, m.email, e.target.value as Role))}
+                      >
+                        {(['view', 'comment', 'edit'] as Role[]).map((r) => (
+                          <option key={r} value={r}>
+                            {roleLabels[r]}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="small"
+                        onClick={() =>
+                          run(async () => {
+                            await action('unshare', { id: shared.id, value: m.email })
+                            await grants(shared)
+                          })
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <p className="muted">
+                    No one else has access yet. Folders share everything inside them.
+                  </p>
+                )}
+              </section>
+            </>
+          )}
+          {shared.kind === 'file' && access.links && <PublicLinks x={shared} run={run} />}
+          {shared.mount && shared.kind === 'file' && !access.links && (
+            <p className="muted dialog-section">
+              Public links are off for this mounted folder, or only administrators and Editors can create
+              them.
+            </p>
           )}
         </Dialog>
       )}

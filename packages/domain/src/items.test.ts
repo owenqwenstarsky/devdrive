@@ -22,6 +22,8 @@ const fake = vi.hoisted(() => {
   function match(name: string, row: Row, where: Row = {}): boolean {
     for (const [k, v] of Object.entries(where)) {
       if (v === undefined) continue
+      // Columns a fixture leaves out are NULL, as in PostgreSQL (e.g. Item.mount).
+      if (!(k in row)) row = { ...row, [k]: null }
       if (k === 'target' && name === 'revision') {
         if (!match('item', t('item').find((i) => i.id === row.item) ?? {}, v)) return false
       } else if (k.includes('_') && cond(v)) {

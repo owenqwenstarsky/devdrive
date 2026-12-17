@@ -1,8 +1,8 @@
 {
   "name": "devdrive",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "packageManager": "pnpm@10.34.5",
   "type": "module",
   "scripts": {

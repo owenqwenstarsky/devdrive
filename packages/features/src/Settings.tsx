@@ -43,6 +43,8 @@ import {
   useInstanceOrigin,
   when,
 } from '../../ui/src/Parts'
+import { MountSettings } from './mounts/MountSettings'
+import { MountSync } from './mounts/MountSync'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null; admin?: boolean }[]
   events: { created: string; action: string; actor: string }[]
@@ -61,7 +63,11 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: Server,
   },
   users: { title: 'Users', lede: 'Accounts, storage quotas and invitations.', Icon: Users },
-  storage: { title: 'Storage', lede: 'Default quotas and trash retention.', Icon: HardDrive },
+  storage: {
+    title: 'Storage',
+    lede: 'Default quotas, trash retention and mounted folders.',
+    Icon: HardDrive,
+  },
   git: { title: 'Git', lede: 'How people connect to repositories on this server.', Icon: GitBranch },
   backups: {
     title: 'Backups',
@@ -564,135 +570,143 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                 </p>
               </section>
             ) : (
-              <form
-                className="card"
-                onChange={() => save(false)}
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  const f = new FormData(e.currentTarget)
-                  saving(async () => {
-                    await action('config', {
-                      name: String(f.get('name') ?? s.instance.name).trim() || s.instance.name,
-                      banner: tab === 'instance' ? banner : s.instance.banner,
-                      quota: Number(f.get('quota') ?? s.instance.quota),
-                      retention: Number(f.get('retention') ?? s.instance.retention),
+              <>
+                <form
+                  className="card"
+                  onChange={() => save(false)}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const f = new FormData(e.currentTarget)
+                    saving(async () => {
+                      await action('config', {
+                        name: String(f.get('name') ?? s.instance.name).trim() || s.instance.name,
+                        banner: tab === 'instance' ? banner : s.instance.banner,
+                        quota: Number(f.get('quota') ?? s.instance.quota),
+                        retention: Number(f.get('retention') ?? s.instance.retention),
+                      })
+                      await refresh()
                     })
-                    await refresh()
-                  })
-                }}
-              >
-                {tab === 'storage' ? (
-                  <>
-                    <div className="stat">
-                      <Database />
-                      <div>
-                        <strong>{bytes(data.storage._sum.size || 0)}</strong>
-                        <small>Used by file and editor revisions across all accounts</small>
+                  }}
+                >
+                  {tab === 'storage' ? (
+                    <>
+                      <div className="stat">
+                        <Database />
+                        <div>
+                          <strong>{bytes(data.storage._sum.size || 0)}</strong>
+                          <small>
+                            Used by My Drive file and editor revisions across all accounts. Mounted
+                            folders are reported separately below.
+                          </small>
+                        </div>
                       </div>
-                    </div>
-                    <label>
-                      Default quota per account
-                      <SizeInput
-                        name="quota"
-                        required
-                        defaultValue={s.instance.quota}
-                        label="Default quota per account"
-                        onChange={() => save(false)}
-                      />
-                      <small>
-                        Applies to accounts without their own quota (set those under Users). Enter 0 for
-                        unlimited.
-                      </small>
-                    </label>
-                    <label>
-                      Trash retention (days)
-                      <input
-                        type="number"
-                        min={1}
-                        max={3650}
-                        required
-                        name="retention"
-                        defaultValue={s.instance.retention}
-                      />
-                      <small>
-                        Items in trash are deleted permanently after this many days (1 to 3650).
-                      </small>
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    <label>
-                      Name
-                      <input name="name" required maxLength={60} defaultValue={s.instance.name} />
-                      <small>Shown in the header and on the sign-in page.</small>
-                    </label>
-                    <dl className="kv" style={{ gridTemplateColumns: 'auto 1fr' }}>
-                      <dt>Public URL</dt>
-                      <dd>{origin}</dd>
-                      <dt>Registration</dt>
-                      <dd>Invite only</dd>
-                    </dl>
-                    <div className="stack">
                       <label>
-                        Header banner
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          onChange={(e) => {
-                            const input = e.target
-                            const file = input.files?.[0]
-                            if (!file) return
-                            void run(async () => {
-                              if (!/^image\/(png|jpeg|webp)$/.test(file.type))
-                                throw Error('Choose a PNG, JPEG or WebP image.')
-                              if (file.size > BANNER_LIMIT)
-                                throw Error(
-                                  'That image is ' +
-                                    bytes(file.size) +
-                                    '. Choose one under ' +
-                                    bytes(BANNER_LIMIT) +
-                                    '.',
-                                )
-                              bannerSet(await readImage(file))
-                            }).finally(() => (input.value = ''))
-                          }}
+                        Default quota per account
+                        <SizeInput
+                          name="quota"
+                          required
+                          defaultValue={s.instance.quota}
+                          label="Default quota per account"
+                          onChange={() => save(false)}
                         />
                         <small>
-                          PNG, JPEG or WebP under {bytes(BANNER_LIMIT)}. Replaces the default mountain
-                          artwork. Save to apply.
+                          Applies to accounts without their own quota (set those under Users). Enter 0
+                          for unlimited.
                         </small>
                       </label>
-                      {banner ? (
-                        <div className="row wrap">
-                          <img
-                            src={banner}
-                            alt="Banner preview"
-                            style={{
-                              height: 56,
-                              maxWidth: 280,
-                              objectFit: 'cover',
-                              borderRadius: 8,
+                      <label>
+                        Trash retention (days)
+                        <input
+                          type="number"
+                          min={1}
+                          max={3650}
+                          required
+                          name="retention"
+                          defaultValue={s.instance.retention}
+                        />
+                        <small>
+                          Items in trash are deleted permanently after this many days (1 to 3650).
+                        </small>
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      <label>
+                        Name
+                        <input name="name" required maxLength={60} defaultValue={s.instance.name} />
+                        <small>Shown in the header and on the sign-in page.</small>
+                      </label>
+                      <dl className="kv" style={{ gridTemplateColumns: 'auto 1fr' }}>
+                        <dt>Public URL</dt>
+                        <dd>{origin}</dd>
+                        <dt>Registration</dt>
+                        <dd>Invite only</dd>
+                      </dl>
+                      <div className="stack">
+                        <label>
+                          Header banner
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            onChange={(e) => {
+                              const input = e.target
+                              const file = input.files?.[0]
+                              if (!file) return
+                              void run(async () => {
+                                if (!/^image\/(png|jpeg|webp)$/.test(file.type))
+                                  throw Error('Choose a PNG, JPEG or WebP image.')
+                                if (file.size > BANNER_LIMIT)
+                                  throw Error(
+                                    'That image is ' +
+                                      bytes(file.size) +
+                                      '. Choose one under ' +
+                                      bytes(BANNER_LIMIT) +
+                                      '.',
+                                  )
+                                bannerSet(await readImage(file))
+                              }).finally(() => (input.value = ''))
                             }}
                           />
-                          <button
-                            type="button"
-                            className="small"
-                            onClick={() => {
-                              bannerSet('')
-                              save(false)
-                            }}
-                          >
-                            <ImageOff /> Use default artwork
-                          </button>
-                        </div>
-                      ) : (
-                        <small className="muted">Using the default artwork.</small>
-                      )}
-                    </div>
-                  </>
+                          <small>
+                            PNG, JPEG or WebP under {bytes(BANNER_LIMIT)}. Replaces the default mountain
+                            artwork. Save to apply.
+                          </small>
+                        </label>
+                        {banner ? (
+                          <div className="row wrap">
+                            <img
+                              src={banner}
+                              alt="Banner preview"
+                              style={{
+                                height: 56,
+                                maxWidth: 280,
+                                objectFit: 'cover',
+                                borderRadius: 8,
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="small"
+                              onClick={() => {
+                                bannerSet('')
+                                save(false)
+                              }}
+                            >
+                              <ImageOff /> Use default artwork
+                            </button>
+                          </div>
+                        ) : (
+                          <small className="muted">Using the default artwork.</small>
+                        )}
+                      </div>
+                    </>
+                  )}
+                  {saveButton}
+                </form>
+                {tab === 'storage' && (
+                  <MountSettings s={s} go={go} run={run} refresh={refresh} adding={parts[2] === 'add'} />
                 )}
-                {saveButton}
-              </form>
+              </>
             )}
             {tab === 'instance' && <VersionCard status={updates} />}
           </div>
@@ -917,10 +931,11 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                   </p>
                 </div>
               </div>
-              {s.items.some((x) => x.kind === 'folder' && !x.parent && !x.trashed) ? (
+              {!!s.mounts?.length && <h4>My Drive</h4>}
+              {s.items.some((x) => x.kind === 'folder' && !x.parent && !x.trashed && !x.mount) ? (
                 <div className="checklist">
                   {s.items
-                    .filter((x) => x.kind === 'folder' && !x.parent && !x.trashed)
+                    .filter((x) => x.kind === 'folder' && !x.parent && !x.trashed && !x.mount)
                     .map((x) => (
                       <label key={x.id} className="check">
                         <input
@@ -939,6 +954,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                   You don’t have any top-level folders yet. Create one in All files to sync it.
                 </p>
               )}
+              <MountSync s={s} selected={sync.folders} />
               <button className="primary credential-type">Apply changes</button>
             </form>
             <div>

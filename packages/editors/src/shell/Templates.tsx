@@ -31,7 +31,8 @@ export async function createWithBody(
   if (!input.body) return x
   const saved = (await call('save', {
     id: x.id,
-    base: 0,
+    // A new file in a mounted folder already exists on the host as version 1.
+    base: x.head ?? 0,
     value: input.body,
     session: newId('s'),
     sequence: 1,

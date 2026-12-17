@@ -50,22 +50,32 @@ vi.mock('../../../packages/auth/src/server', () => ({ hash: (s: string) => 'hash
 vi.mock('../../../packages/domain/src/git', () => ({
   transport: vi.fn(async (remote: string, _key: string, _kind: string, push: boolean) => {
     if (remote.startsWith('denied/')) throw Error('Invalid Git credential')
-    return push ? 'item-push' : 'item-pull'
+    if (remote.startsWith('_mount/'))
+      return {
+        id: 'm1',
+        mount: { root: 'media', path: 'code/app', bare: false, device: '1', inode: '2' },
+      }
+    return { id: push ? 'item-push' : 'item-pull' }
   }),
 }))
-vi.mock('./repository', () => ({
-  repository: vi.fn(async (id: string) => '/data/git/' + id),
-  pack: vi.fn(() => {
-    const child = Object.assign(new EventEmitter(), {
+vi.mock('./repository', () => {
+  const child = () => {
+    const c = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(),
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       kill: vi.fn(),
     })
-    h.children.push(child)
-    return child
-  }),
-}))
+    h.children.push(c)
+    return c
+  }
+  return {
+    repository: vi.fn(async (id: string) => '/data/git/' + id),
+    pack: vi.fn(child),
+    mountedRepository: vi.fn(async (r: { path: string }) => '/mounts/media/' + r.path + '/.git'),
+    packMounted: vi.fn(child),
+  }
+})
 
 const { db } = await import('../../../packages/database/src/client')
 const { transport } = await import('../../../packages/domain/src/git')
@@ -231,6 +241,39 @@ describe('commands', () => {
     expect(() => child.stdin.emit('error', Error('EPIPE'))).not.toThrow()
     child.emit('close', null)
     expect(stream.exit).toHaveBeenCalledWith(1)
+  })
+
+  test('repositories in mounted folders are cloned with hardened upload-pack', async () => {
+    const { authenticate, exec } = connect()
+    await authenticate()
+    const id = '0b6f4c3e-9a51-4c5e-9d0e-3f1a2b3c4d5e'
+    const { accept, stream } = await exec("git-upload-pack '_mount/" + id + ".git'")
+    expect(transport).toHaveBeenCalledWith('_mount/' + id + '.git', IDENTITY, 'ssh', false)
+    expect(repository.mountedRepository).toHaveBeenCalledWith({
+      root: 'media',
+      path: 'code/app',
+      bare: false,
+      device: '1',
+      inode: '2',
+    })
+    expect(repository.repository).not.toHaveBeenCalled()
+    expect(repository.pack).not.toHaveBeenCalled()
+    expect(repository.packMounted).toHaveBeenCalledWith('/mounts/media/code/app/.git', [])
+    expect(accept).toHaveBeenCalled()
+    h.children[0].emit('close', 0)
+    expect(stream.exit).toHaveBeenCalledWith(0)
+  })
+
+  test('a mounted repository that no longer resolves is refused without starting git', async () => {
+    vi.mocked(repository.mountedRepository).mockRejectedValueOnce(Error('changed on the host'))
+    const { authenticate, exec } = connect()
+    await authenticate()
+    const { reject, accept } = await exec(
+      "git-upload-pack '_mount/0b6f4c3e-9a51-4c5e-9d0e-3f1a2b3c4d5e.git'",
+    )
+    expect(reject).toHaveBeenCalled()
+    expect(accept).not.toHaveBeenCalled()
+    expect(repository.packMounted).not.toHaveBeenCalled()
   })
 
   test('other commands and malformed repository paths are refused', async () => {

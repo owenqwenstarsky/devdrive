@@ -87,6 +87,8 @@ export type SessionTransport = {
   move: (r: { id: string; parent: string | null; edit: true }) => Promise<Item>
   live: (r: { id: string; edit: boolean }) => Promise<unknown>
   checkpoint: (r: { id: string; label?: string }) => Promise<SavedItem>
+  /** Mounted files: delete one kept version (administrators). */
+  deleteVersion?: (r: { id: string; base: number }) => Promise<unknown>
 }
 
 export const httpTransport: SessionTransport = {
@@ -102,6 +104,7 @@ export const httpTransport: SessionTransport = {
   move: (r) => action('move', r),
   live: (r) => action('live', r),
   checkpoint: (r) => action<SavedItem>('checkpoint', r),
+  deleteVersion: (r) => action('deleteVersion', r),
 }
 
 /* ───────────────────────── Snapshot ───────────────────────── */
@@ -120,7 +123,16 @@ export type Preview = {
   message?: string
 }
 
-export type Conflict = { kind: 'stale-head'; head?: number; message: string }
+/**
+ * Why saving stopped. `host-changed` is a mounted file changed on the host since it was opened;
+ * `missing` means it was replaced or removed there, so only a copy can keep the work.
+ */
+export type Conflict = {
+  kind: 'stale-head' | 'host-changed'
+  head?: number
+  message: string
+  missing?: boolean
+}
 
 export type SessionSnapshot = {
   phase: Phase
@@ -375,9 +387,11 @@ export class SessionController {
     this.cleanup.push(journal.onStatus((s) => this.update({ journal: s })))
     const caps = capabilities(item, d)
     const writer = d.format?.write ?? LATEST_FORMAT
-    const opened = isEditorKind(item.kind)
-      ? openBody(d.body, item.kind, { file: item.id, revision: d.head })
-      : { status: 'invalid' as const, issues: ['Not an editor file'] }
+    const opened = d.unreadable
+      ? { status: 'invalid' as const, issues: [d.unreadable] }
+      : isEditorKind(item.kind)
+        ? openBody(d.body, item.kind, { file: item.id, revision: d.head })
+        : { status: 'invalid' as const, issues: ['Not an editor file'] }
     const base = {
       detail: d,
       caps,
@@ -604,7 +618,7 @@ export class SessionController {
       return
     }
     if (choice === 'copy') {
-      const copy = await this.makeCopy(this.snap.item.name + ' (recovered)', opened.file)
+      const copy = await this.makeCopy(this.stem + ' (recovered)', opened.file)
       if (copy) {
         await this.discardCandidate(c)
         finish()
@@ -805,17 +819,18 @@ export class SessionController {
     } catch (e) {
       this.savingVersion = false
       const f = classify(e)
-      if (f.kind === 'stale-head')
+      if (f.kind === 'stale-head' || f.kind === 'host-changed')
         this.update({
           conflict: {
-            kind: 'stale-head',
+            kind: f.kind,
             head: f.details?.head as number | undefined,
-            message: f.message,
+            message: f.kind === 'host-changed' ? (e as Error).message : f.message,
+            missing: !!f.details?.missing,
           },
         })
       else if (f.kind === 'forbidden') void this.recheckAccess()
       this.update({})
-      this.notify('Couldn’t save version: ' + f.message)
+      if (f.kind !== 'host-changed') this.notify('Couldn’t save version: ' + f.message)
       return null
     }
   }
@@ -826,10 +841,7 @@ export class SessionController {
   }
 
   /** Save `model` (default: the working copy) as a new file next to this one. */
-  async makeCopy(
-    name = 'Copy of ' + this.snap.item.name,
-    model = this.snap.model,
-  ): Promise<Item | null> {
+  async makeCopy(name = 'Copy of ' + this.stem, model = this.snap.model): Promise<Item | null> {
     if (!model) return null
     const value = serialize(model)
     try {
@@ -842,7 +854,8 @@ export class SessionController {
       }
       const saved = await this.transport.save({
         id: created.id,
-        base: 0,
+        // A new file in a mounted folder already exists on the host as version 1.
+        base: created.head ?? 0,
         value,
         session: this.sessionId,
         sequence: 1,
@@ -857,9 +870,90 @@ export class SessionController {
     }
   }
 
+  /**
+   * Mounted files: the host changed the file since it was opened. Replace latest saves this work on
+   * top of the host's version, which the server keeps as a version first.
+   */
+  async replaceLatest(): Promise<SavedItem | null> {
+    const c = this.snap.conflict
+    if (c?.kind !== 'host-changed' || c.missing || c.head === undefined) return null
+    this.update({ base: c.head, conflict: null })
+    return this.saveVersion()
+  }
+
+  /**
+   * Mounted files: open the host's latest version. This session's unsaved work is kept as a separate
+   * recoverable draft first, so nothing is lost.
+   */
+  async reloadLatest() {
+    const s = this.snap
+    if (s.model && this.queue && (this.queue.dirty || s.dirty)) {
+      const keepSession = this.sessionId + '-before-reload-' + this.clock.now()
+      const value = serialize(s.model)
+      await this.journal?.write({
+        ...this.key(keepSession),
+        kind: this.kind,
+        base: s.base,
+        body: value,
+        sequence: this.queue.sequence,
+        acked: 0,
+        format: LATEST_FORMAT,
+        device: this.device,
+        updated: this.clock.now(),
+        name: s.item.name,
+      })
+      await this.transport
+        .draft({
+          id: s.item.id,
+          base: s.base,
+          value,
+          session: keepSession,
+          sequence: 1,
+          writer: s.writer,
+          device: this.device,
+        })
+        .catch(() => {})
+    }
+    try {
+      await this.discardChanges()
+      this.notify('Opened the latest version. Your changes were kept as a draft you can recover.')
+    } catch (e) {
+      this.notify('Couldn’t reload: ' + classify(e).message)
+    }
+  }
+
+  /**
+   * Mounted files: the folder listing reports a newer version than the one being edited, so the host
+   * changed it. Shown at once rather than only when saving.
+   */
+  noticeHostChange(head: number) {
+    const s = this.snap
+    if (!s.item.mount || s.phase.kind !== 'ready' || head <= s.base || s.conflict) return
+    if (this.savingVersion || (this.lastVersion && this.lastVersion.number >= head)) return
+    // Nothing unsaved: just show the host's version.
+    if (!s.dirty && !this.queue?.dirty) {
+      void this.discardChanges()
+        .then(() => this.notify('Updated to the latest version from the host.'))
+        .catch(() => {})
+      return
+    }
+    this.update({
+      conflict: {
+        kind: 'host-changed',
+        head,
+        message: 'This file changed on the host since you opened it.',
+      },
+    })
+  }
+
+  /** Name without a mounted native extension, for naming copies. */
+  private get stem() {
+    return this.snap.item.name.replace(/\.dev(doc|sheet|slides)$/i, '')
+  }
+
   /** Copy-on-conflict: keep this work as a separate file and open it. */
   async saveConflictCopy() {
-    const copy = await this.makeCopy(this.snap.item.name + ' (my changes)')
+    const copy = await this.makeCopy(this.stem + ' (my changes)')
     if (!copy) return null
     // The copy now holds the work; this file's draft is no longer needed.
     this.queue?.acknowledge()
@@ -1007,6 +1101,19 @@ export class SessionController {
     } catch (e) {
       this.notify('Couldn’t restore: ' + classify(e).message)
       return false
+    }
+  }
+
+  /** Delete one kept version (administrators, mounted files). */
+  async deleteVersion(revision: number) {
+    try {
+      const remove = this.transport.deleteVersion ?? httpTransport.deleteVersion!
+      await remove({ id: this.snap.item.id, base: revision })
+      if (this.snap.preview?.revision === revision) this.update({ preview: null })
+      await this.reloadDetail()
+      this.notify('Deleted version ' + revision + '.')
+    } catch (e) {
+      this.notify('Couldn’t delete version: ' + classify(e).message)
     }
   }
 

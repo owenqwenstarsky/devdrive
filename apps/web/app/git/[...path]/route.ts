@@ -18,18 +18,27 @@ async function handle(r: Request) {
     check(basic.startsWith('Basic '), 'Authentication required', 401)
     const token = Buffer.from(basic.slice(6), 'base64').toString().split(':')[1]
     check(token, 'Token required', 401)
-    const id = await transport(m[1], token, 'token', service === 'git-receive-pack')
+    const target = await transport(m[1], token, 'token', service === 'git-receive-pack')
     const encoding = r.headers.get('content-encoding')
     check(!encoding || encoding === 'identity' || encoding === 'gzip', 'Unsupported encoding', 415)
     const body =
       encoding === 'gzip' && r.body ? r.body.pipeThrough(new DecompressionStream('gzip')) : r.body
-    const upstream = await fetch([gitUrl(), id, service, info ? 'info' : 'rpc'].join('/'), {
-      method: r.method,
-      body,
-      duplex: 'half',
-      cache: 'no-store',
-      headers: { authorization: gitSecret() },
-    } as RequestInit)
+    // A repository in a mounted folder travels as its location; the Git service verifies it.
+    const upstream = await fetch(
+      [gitUrl(), target.mount ? '_mount' : target.id, service, info ? 'info' : 'rpc'].join('/'),
+      {
+        method: r.method,
+        body,
+        duplex: 'half',
+        cache: 'no-store',
+        headers: {
+          authorization: gitSecret(),
+          ...(target.mount
+            ? { 'x-devdrive-repo': Buffer.from(JSON.stringify(target.mount)).toString('base64') }
+            : {}),
+        },
+      } as RequestInit,
+    )
     return new Response(upstream.body, {
       status: upstream.status,
       headers: {

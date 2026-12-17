@@ -63,7 +63,7 @@ it('shows a text file with its details and version history', async () => {
   const folder = item({ id: 'f', name: 'Team', kind: 'folder' })
   const x = item({ id: 'a', name: 'notes.txt', parent: 'f', head: 2, size: 2048, tags: ['draft', 'q1'] })
   await open(x, [folder, x])
-  expect(api.calls[0]).toMatchObject({
+  expect(api.calls.find((c) => c.body?.op === 'detail')).toMatchObject({
     url: '/api/v1/items',
     method: 'POST',
     body: { op: 'detail', id: 'a' },
@@ -134,8 +134,11 @@ it.each([
   await open(item({ id: 'a', name }))
   const el = ui.$('.preview ' + tag)!
   expect(el.getAttribute('src')).toBe('/api/v1/download/a?v=1')
-  // Media is streamed by the element itself; only the details were requested.
-  expect(api.calls.map((c) => c.url)).toEqual(['/api/v1/items'])
+  // Media is streamed by the element itself; only the details and the Activity panel were requested.
+  expect(api.calls.map((c) => c.url + ' ' + c.body?.op).sort()).toEqual([
+    '/api/v1/items activity',
+    '/api/v1/items detail',
+  ])
 })
 
 it('reports a failed load through run', async () => {

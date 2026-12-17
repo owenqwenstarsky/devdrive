@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   user: { id: 'u1' } as { id: string } | Error,
   instances: 0,
   link: null as null | { item: string; version: number },
-  file: null as null | { id: string; owner: string; kind: string },
+  file: null as null | { id: string; owner: string; kind: string; mount?: string },
   latest: null as null | { id: number },
 }))
 vi.mock('../../../packages/auth/src/server', async () => {
@@ -44,12 +44,25 @@ vi.mock('../../../packages/domain/src/items', () => ({
 vi.mock('../../../packages/domain/src/git', () => ({
   gitAction: vi.fn(async (_user: string, body: unknown) => ({ git: body })),
 }))
+// Downloads and uploads go through the storage dispatcher, which picks My Drive or a mount.
+vi.mock('../../../packages/storage/src/backend', () => ({
+  begin: vi.fn(async (_user: string, body: unknown) => ({ upload: body })),
+  download: vi.fn(async (_user: string, _id: string, r: Request) => new Response('file ' + r.url)),
+  transfer: vi.fn(async () => ({ offset: 10 })),
+}))
+vi.mock('../../../packages/domain/src/mounts', () => ({
+  browse: vi.fn(async (_user: unknown, id: string, params: URLSearchParams) => ({
+    browse: id,
+    query: params.toString(),
+  })),
+  manage: vi.fn(async (_user: unknown, body: unknown) => ({ manage: body })),
+  publicFile: vi.fn(
+    async (_file: unknown, link: { version: number }) => new Response('mounted v' + link.version),
+  ),
+}))
 vi.mock('../../../packages/storage/src/local', async () => {
   const { Fault } = await import('../../../packages/domain/src/policy')
   return {
-    begin: vi.fn(async (_user: string, body: unknown) => ({ upload: body })),
-    download: vi.fn(async (_user: string, _id: string, r: Request) => new Response('file ' + r.url)),
-    transfer: vi.fn(async () => ({ offset: 10 })),
     limited: vi.fn(async (r: Request, max: number) => {
       const data = Buffer.from(await r.arrayBuffer())
       if (data.length > max) throw new Fault('Too large', 413, 'too_large')
@@ -62,7 +75,11 @@ const auth = await import('../../../packages/auth/src/server')
 const { db } = await import('../../../packages/database/src/client')
 const items = await import('../../../packages/domain/src/items')
 const git = await import('../../../packages/domain/src/git')
-const storage = await import('../../../packages/storage/src/local')
+const storage = {
+  ...(await import('../../../packages/storage/src/local')),
+  ...(await import('../../../packages/storage/src/backend')),
+}
+const mounts = await import('../../../packages/domain/src/mounts')
 const route = await import('../app/api/v1/[...path]/route')
 
 const ORIGIN = { origin: 'https://drive.example' }
@@ -146,6 +163,29 @@ describe('public links', () => {
     h.file = null
     expect((await call('GET', 'public/tok')).status).toBe(404)
     expect(storage.download).not.toHaveBeenCalled()
+  })
+})
+
+describe('mounted folders', () => {
+  test('a public link to a mounted file is served by the mount, which re-checks its policy', async () => {
+    h.link = { item: 'f1', version: 3 }
+    h.file = { id: 'f1', owner: 'owner-1', kind: 'file', mount: 'm1' }
+    const res = await call('GET', 'public/secret-token')
+    expect(await res.text()).toBe('mounted v3')
+    expect(vi.mocked(mounts.publicFile).mock.calls[0].slice(0, 2)).toEqual([h.file, h.link])
+    expect(storage.download).not.toHaveBeenCalled()
+  })
+
+  test('browse pages a mounted folder and mounts runs management commands', async () => {
+    expect(await (await call('GET', 'browse/folder-1?cursor=c')).json()).toEqual({
+      browse: 'folder-1',
+      query: 'cursor=c',
+    })
+    expect(vi.mocked(mounts.browse).mock.calls[0][0]).toEqual({ id: 'u1' })
+    expect(await (await call('POST', 'mounts', { op: 'list' })).json()).toEqual({
+      manage: { op: 'list' },
+    })
+    expect(mounts.manage).toHaveBeenCalledWith({ id: 'u1' }, { op: 'list' })
   })
 })
 

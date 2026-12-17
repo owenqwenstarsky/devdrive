@@ -35,7 +35,8 @@ beforeEach(() => {
   ui = mount()
   restoreDialog = polyfillDialog()
   failures.length = 0
-  answers = { admin: admin(), security: security() }
+  // The storage page also lists mounted folders.
+  answers = { admin: admin(), security: security(), list: { roots: [], mounts: [], filesystems: [] } }
   api = fakeApi((call: Call) => {
     const out = answers[call.body?.op]
     return typeof out === 'function' ? out(call) : (out ?? { ok: true })

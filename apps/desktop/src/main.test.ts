@@ -4,6 +4,7 @@
 // cache), window and navigation security, downloads through the authenticated proxy, the tray and the
 // periodic sync. Files live in an in-memory map; nothing touches the disk or the network.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { MIN_SERVER } from '../../../packages/contracts/src/version'
 
 type Handler = (...args: any[]) => any
 type Contents = ReturnType<typeof makeContents>
@@ -848,7 +849,8 @@ describe('updates', () => {
     await boot()
   }
   beforeEach(() => {
-    server = { version: '0.1.57', commit: 'abc', minDesktop: '0.1.0' }
+    // The oldest server this app supports, so these tests stay about updating the app.
+    server = { version: MIN_SERVER, commit: 'abc', minDesktop: '0.1.0' }
     latest = manifest()
     timers = []
   })

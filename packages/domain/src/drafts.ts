@@ -2,6 +2,7 @@
 // retried request can never replace newer work. A saved or discarded draft leaves a tombstone (empty
 // body) that keeps the session's high-water sequence, so a delayed write from before the save is still
 // recognized as stale instead of resurrecting old content.
+import type { Tx } from '../../database/src/client'
 import { conflict, staleDraft, staleHead } from './errors'
 
 /** Session used by clients that predate per-session drafts. */
@@ -102,4 +103,28 @@ export function copiedRevision(rev: {
 }) {
   const { size, key, digest, body, format } = rev
   return { size, key, digest, body, format }
+}
+
+/** Clear only what the save acknowledged; edits typed while it was in flight stay. */
+export async function clearSavedDraft(
+  tx: Tx,
+  item: string,
+  user: string,
+  b: { session: string; sequence?: number; value: string; device?: string },
+  revision: number,
+  format = 1,
+) {
+  const key = { item_user_session: { item, user, session: b.session } }
+  const stored = await tx.draft.findUnique({ where: key, select: { sequence: true } })
+  const c = clearAfterSave(stored, b.sequence)
+  if (c.action === 'legacy')
+    await tx.draft.deleteMany({ where: { item, user, session: b.session, body: b.value } })
+  if (c.action === 'tombstone') {
+    const data = { base: revision, body: TOMBSTONE, sequence: c.sequence, format }
+    await tx.draft.upsert({
+      where: key,
+      create: { item, user, session: b.session, ...data, device: b.device ?? '' },
+      update: data,
+    })
+  }
 }

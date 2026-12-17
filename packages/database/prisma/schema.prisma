@@ -216,6 +216,7 @@ model Item {
   head      Int            @default(0)
   trashed   DateTime?
   updated   DateTime       @updatedAt
+  mount     String?
   revisions Revision[]
   grants    Grant[]
   /// Opt-in simultaneous editing for native editor files.
@@ -224,6 +225,7 @@ model Item {
   updates   EditorUpdate[]
 
   @@index([owner, parent])
+  @@index([mount, parent])
 }
 
 model Grant {
@@ -259,10 +261,16 @@ model Revision {
   format  Int?
   /// Client idempotency key so retried saves don't create duplicate versions.
   request String?
+  /// Mounted folders: the mount holding this item. Mounted rows keep content on the host, not here.
+  mount   String?
+  /// Mounted folders: where the kept snapshot lives, relative to the mount directory
+  /// (.devdrive/versions/<item>/<number>). Null when the content was not kept (or is current).
+  path    String?
   target  Item     @relation(fields: [item], references: [id], onDelete: Cascade)
 
   @@id([item, number])
   @@unique([item, request])
+  @@index([mount, created])
 }
 
 model Draft {
@@ -414,10 +422,15 @@ model Notification {
   id      String    @id @default(uuid())
   user    String
   item    String
+  /// Comment the notification is about; empty for share notifications.
   comment String
   kind    String
   created DateTime  @default(now())
   read    DateTime?
+  /// Person who triggered a share notification.
+  actor   String?
+  /// Optional message sent with a share notification.
+  note    String?
 
   @@index([user, read])
 }
@@ -433,7 +446,10 @@ model Change {
   actor   String
   action  String
   item    String?
+  mount   String?
   created DateTime @default(now())
+
+  @@index([item, id])
 }
 
 model Job {
@@ -453,6 +469,9 @@ model ShareLink {
   item    String
   version Int
   expires DateTime
+  created DateTime @default(now())
+  /// Account that created the link. Mounted links stop working when it loses Editor access.
+  creator String?
 
   @@index([item])
 }
@@ -461,4 +480,186 @@ model Preview {
   item    String @id
   head    Int
   content String
+}
+
+// Mounted folders expose host directories. The host filesystem stays authoritative for content.
+// Item rows with a mount reference index metadata only; no content is copied into blob storage.
+model Mount {
+  id           String       @id @default(uuid())
+  root         String
+  path         String
+  name         String
+  item         String       @unique
+  writable     Boolean      @default(false)
+  hidden       Boolean      @default(false)
+  watch        Boolean      @default(true)
+  retention    Int          @default(30)
+  disabled     Boolean      @default(false)
+  device       String
+  inode        String
+  available    Boolean      @default(true)
+  error        String?
+  seen         DateTime     @default(now())
+  checked      DateTime     @default(now())
+  retries      Int          @default(0)
+  scanned      DateTime?
+  trashBytes   BigInt       @default(0)
+  /// Allows expiring public download links for files in this mount.
+  links        Boolean      @default(false)
+  /// Keep replaced content as versions in .devdrive/versions (otherwise it goes to trash).
+  versions     Boolean      @default(true)
+  /// Unnamed versions kept per file, newest first.
+  versionCount Int          @default(30)
+  /// Days unnamed versions are kept.
+  versionDays  Int          @default(30)
+  /// Cap on all versions in this mount, as a percentage of the filesystem. 0 means no cap.
+  versionShare Int          @default(10)
+  /// Bytes used by kept versions, measured by the worker and updated as versions change.
+  versionBytes BigInt       @default(0)
+  /// Desktop apps may sync this mount. Off refuses the digests sync needs; browsing is unaffected.
+  sync         Boolean      @default(true)
+  creator      String
+  created      DateTime     @default(now())
+  grants       MountGrant[]
+
+  @@unique([root, path])
+}
+
+model MountGrant {
+  mount  String
+  user   String
+  edit   Boolean @default(false)
+  target Mount   @relation(fields: [mount], references: [id], onDelete: Cascade)
+
+  @@id([mount, user])
+  @@index([user])
+}
+
+model MountedEntry {
+  item    String    @id
+  mount   String
+  dir     Boolean
+  device  String
+  inode   String
+  mtime   DateTime
+  size    BigInt    @default(0)
+  mode    Int       @default(0)
+  scanned DateTime?
+  missing DateTime?
+  /// Git repository found in this folder: "work" (has a .git directory) or "bare".
+  repo    String?
+  /// SHA-256 of the file content, cached for desktop sync; valid while `hashed` equals Item.head.
+  digest  String?
+  hashed  Int?
+
+  @@index([mount, device, inode])
+  @@index([mount, repo])
+  @@index([mount, dir, scanned])
+  @@index([mount, missing])
+}
+
+model MountTrashEntry {
+  id      String   @id
+  mount   String
+  item    String   @unique
+  parent  String?
+  path    String
+  name    String
+  kind    String
+  size    BigInt   @default(0)
+  actor   String
+  deleted DateTime @default(now())
+  expires DateTime
+
+  @@index([mount, expires])
+}
+
+model MountScan {
+  id          String    @id @default(uuid())
+  mount       String
+  started     DateTime  @default(now())
+  finished    DateTime?
+  directories Int       @default(0)
+  entries     Int       @default(0)
+  error       String?
+
+  @@index([mount, finished])
+}
+
+model MountOperation {
+  id      String   @id @default(uuid())
+  mount   String
+  kind    String
+  item    String?
+  source  String?
+  target  String?
+  /// Save and restore-version: where the replaced content is kept, relative to the mount.
+  version String?
+  actor   String
+  state   String   @default("pending")
+  error   String?
+  created DateTime @default(now())
+  updated DateTime @updatedAt
+
+  @@index([mount, state])
+  @@index([item, state])
+}
+
+/// Durable cross-storage copy or move (My Drive <-> mounted folders, or between mounts). The worker
+/// plans the source tree into entries, copies and verifies them in bounded slices, then, for a
+/// move, sends the originals to trash. Failed or canceled transfers remove their partial output.
+model Transfer {
+  id          String          @id @default(uuid())
+  actor       String
+  /// copy or move
+  kind        String
+  sources     String[]
+  /// Destination folder item; null is the actor's My Drive root.
+  destination String?
+  /// keep, replace or skip for top-level name conflicts.
+  conflict    String          @default("keep")
+  /// planning, copying, finishing, done, failed, canceling or canceled
+  state       String          @default("planning")
+  files       Int             @default(0)
+  folders     Int             @default(0)
+  bytes       BigInt          @default(0)
+  doneFiles   Int             @default(0)
+  doneBytes   BigInt          @default(0)
+  skipped     Int             @default(0)
+  error       String?
+  created     DateTime        @default(now())
+  updated     DateTime        @updatedAt
+  entries     TransferEntry[]
+
+  @@index([actor, created])
+}
+
+model TransferEntry {
+  transfer String
+  seq      Int
+  /// Sequence of the parent entry; null for a selected top-level source.
+  parent   Int?
+  kind     String
+  name     String
+  /// Source item (managed entries and top-level sources).
+  item     String?
+  /// Source mount and path relative to the mount directory (mounted entries).
+  mount    String?
+  path     String?
+  device   String?
+  inode    String?
+  size     BigInt   @default(0)
+  /// Folder children have been listed.
+  expanded Boolean  @default(false)
+  /// pending, done or skipped
+  state    String   @default("pending")
+  /// Destination item created for this entry.
+  result   String?
+  /// Staging file of a copy in progress: "<mount id>:<uuid>", or ":<uuid>" in blob storage. Cleared
+  /// when the copy is recorded, so a retry or rollback can remove what an interrupted copy left.
+  staging  String?
+  target   Transfer @relation(fields: [transfer], references: [id], onDelete: Cascade)
+
+  @@id([transfer, seq])
+  @@index([transfer, state, seq])
 }

@@ -162,10 +162,19 @@ it('offers administration and sync pages to the people who have them', async () 
   expect(go).toHaveBeenLastCalledWith('/admin/backups')
 })
 
-it('lists the ten most recently updated items', async () => {
+it('lists notifications, then the ten most recently updated items', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, init: RequestInit) => {
+      const { op } = JSON.parse(init.body as string)
+      return new Response(JSON.stringify(op === 'preference' ? { value: 'mentions' } : []))
+    }),
+  )
   await open()
-  await ui.click(ui.$('[aria-label="Recently updated"]'))
-  expect(ui.$('dialog [role=status]')!.textContent).toBe('Nothing has been updated yet')
+  await ui.click(ui.$('[aria-label=Notifications]'))
+  expect(ui.$('dialog [aria-label=Activity]')!.textContent).toContain('You’re all caught up.')
+  // Nothing has been updated, so the recent list is left out.
+  expect(ui.$('dialog [aria-label="Recently updated"]')).toBeNull()
   await ui.click(ui.$('dialog [aria-label=Close]'))
 
   const items = Array.from({ length: 12 }, (_, i) =>
@@ -177,8 +186,8 @@ it('lists the ten most recently updated items', async () => {
   )
   items.push(item({ id: 'gone', name: 'Gone', updated: '2027-01-01', trashed: '2027-01-02' }))
   await open(items)
-  await ui.click(ui.$('[aria-label="Recently updated"]'))
-  const rows = ui.$$('dialog .menu button')
+  await ui.click(ui.$('[aria-label=Notifications]'))
+  const rows = ui.$$('dialog [aria-label="Recently updated"] button')
   expect(rows).toHaveLength(10)
   expect(rows[0].querySelector('span')!.textContent).toBe('Item 11')
   expect(rows[0].querySelector('small')!.textContent).toBe(
@@ -188,6 +197,7 @@ it('lists the ten most recently updated items', async () => {
   await press({ key: 'ArrowDown' }, rows[0])
   await ui.click(rows[1])
   expect(go).toHaveBeenLastCalledWith('/preview/i10')
+  vi.unstubAllGlobals()
 })
 
 it('offers account settings, administration, sync and sign out', async () => {

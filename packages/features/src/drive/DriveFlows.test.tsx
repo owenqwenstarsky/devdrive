@@ -29,7 +29,17 @@ beforeEach(() => {
   restoreDialog = polyfillDialog()
   failures.length = 0
   answer = (call) => item({ id: 'n1', name: call.body?.name ?? 'x', kind: call.body?.kind ?? 'folder' })
-  api = fakeApi((call) => answer(call))
+  // Drive polls for cross-storage transfers. None run here, so the polls are left out of the calls
+  // these tests count.
+  const raw = fakeApi((call) => (call.body?.op === 'transfers' ? [] : answer(call)))
+  const counted = (c: Call) => c.body?.op !== 'transfers'
+  api = {
+    ...raw,
+    get calls() {
+      return raw.calls.filter(counted)
+    },
+    posts: () => raw.calls.filter((c) => c.method === 'POST' && counted(c)).map((c) => c.body),
+  }
 })
 afterEach(async () => {
   await ui.unmount()
@@ -223,7 +233,9 @@ it('lets readers of a shared folder look but not add files', async () => {
   await act(async () => ui.$('.drive')!.dispatchEvent(over))
   expect(ui.$('.drive')!.className).toBe('split drive')
   const drop = new Event('drop', { bubbles: true, cancelable: true })
-  Object.defineProperty(drop, 'dataTransfer', { value: { files: [new File(['x'], 'a.txt')] } })
+  Object.defineProperty(drop, 'dataTransfer', {
+    value: { types: ['Files'], files: [new File(['x'], 'a.txt')] },
+  })
   await act(async () => ui.$('.drive')!.dispatchEvent(drop))
   expect(ui.$('.notice')!.textContent).toContain('You can view this folder but not add files to it.')
   expect(api.calls).toEqual([])
@@ -333,12 +345,14 @@ it('uploads dropped files to All files and highlights the drop target', async ()
   expect(drive.className).toBe('split drive')
 
   const empty = new Event('drop', { bubbles: true, cancelable: true })
-  Object.defineProperty(empty, 'dataTransfer', { value: { files: [] } })
+  Object.defineProperty(empty, 'dataTransfer', { value: { types: ['Files'], files: [] } })
   await act(async () => drive.dispatchEvent(empty))
   expect(api.calls).toEqual([])
 
   const drop = new Event('drop', { bubbles: true, cancelable: true })
-  Object.defineProperty(drop, 'dataTransfer', { value: { files: [new File(['x'], 'one.txt')] } })
+  Object.defineProperty(drop, 'dataTransfer', {
+    value: { types: ['Files'], files: [new File(['x'], 'one.txt')] },
+  })
   await act(async () => drive.dispatchEvent(drop))
   expect(sent).toEqual(['one.txt'])
   expect(api.calls.find((c) => c.url === '/api/v1/uploads')!.body).toMatchObject({ parent: null })
@@ -468,8 +482,8 @@ it('moves several items and names the destination', async () => {
   await ui.change(ui.$<HTMLSelectElement>('dialog select[name=parent]'), 'f')
   await ui.submit(ui.$<HTMLFormElement>('dialog form'))
   expect(api.posts()).toEqual([
-    { op: 'move', id: 'a', parent: 'f', edit: true },
-    { op: 'move', id: 'b', parent: 'f', edit: true },
+    { op: 'move', id: 'a', parent: 'f', edit: true, value: 'keep' },
+    { op: 'move', id: 'b', parent: 'f', edit: true, value: 'keep' },
   ])
   expect(ui.$('.notice')!.textContent).toContain('2 items moved to Team')
   expect(ui.$('.selection')).toBeNull()
@@ -484,7 +498,7 @@ it('moves an item back to All files', async () => {
   expect(ui.$<HTMLSelectElement>('dialog select[name=parent]')!.value).toBe('f')
   await ui.change(ui.$<HTMLSelectElement>('dialog select[name=parent]'), '')
   await ui.submit(ui.$<HTMLFormElement>('dialog form'))
-  expect(api.posts()).toEqual([{ op: 'move', id: 'a', parent: null, edit: true }])
+  expect(api.posts()).toEqual([{ op: 'move', id: 'a', parent: null, edit: true, value: 'keep' }])
   expect(ui.$('.notice')!.textContent).toContain('“a.txt” moved to All files')
   await actionsFor('a.txt')
   await ui.click(ui.byText('Move', 'dialog button'))

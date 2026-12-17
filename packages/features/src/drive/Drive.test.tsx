@@ -238,7 +238,8 @@ it('refuses files dropped on Trash instead of uploading them to All files', asyn
     value: { files: [new File(['hi'], 'a.txt')], types: ['Files'] },
   })
   await act(async () => find('.drive').dispatchEvent(drop))
-  expect(fetch).not.toHaveBeenCalled()
+  // Drive also checks for background transfers; nothing may be uploaded.
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes('uploads'))).toEqual([])
   expect(find('.notice').textContent).toContain('can’t be uploaded to Trash')
 })
 

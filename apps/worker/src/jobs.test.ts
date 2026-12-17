@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The background worker: housekeeping (expired uploads, links and invitations, trash retention,
-// draft tombstones), the leased job queue with retries and backoff, and the loop with its SIGTERM
-// shutdown. The database is an in-memory fake; time is fixed.
+// draft tombstones, mounted trash and versions), the leased job queue with retries and backoff, and
+// the loop with mount supervision and its SIGTERM shutdown. The database is an in-memory fake; time is fixed.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 const NOW = new Date('2026-06-01T12:00:00Z').getTime()
@@ -73,6 +73,14 @@ vi.mock('node:fs/promises', () => ({
   }),
 }))
 vi.mock('node:timers/promises', () => ({ setTimeout: vi.fn(async () => {}) }))
+vi.mock('./mounts', () => ({
+  expire: vi.fn(async () => {}),
+  isMountJob: (type: string) => type.startsWith('mount-'),
+  run: vi.fn(async () => false),
+  supervise: vi.fn(async () => {}),
+  watchers: { close: vi.fn() },
+}))
+vi.mock('../../../packages/storage/src/crossing', () => ({ runTransfer: vi.fn(async () => false) }))
 
 const { db, write } = await import('../../../packages/database/src/client')
 const { indexRevision } = await import('./indexing')
@@ -80,6 +88,8 @@ const { purgeItem } = await import('./purge')
 const git = await import('../../../packages/domain/src/git')
 const { unlink } = await import('node:fs/promises')
 const { setTimeout: sleep } = await import('node:timers/promises')
+const mounts = await import('./mounts')
+const { runTransfer } = await import('../../../packages/storage/src/crossing')
 const { cleanup, tick, run } = await import('./jobs')
 const calls = (name: string) => h.calls.filter(([n]) => n === name).map(([, args]) => args)
 
@@ -111,8 +121,10 @@ describe('cleanup', () => {
 
   test('expired uploads are removed with their stored parts', async () => {
     h.uploads = [
-      { id: 'u1', result: null },
-      { id: 'u2', result: 'item-2' },
+      { id: 'u1', owner: 'user-1', result: null },
+      { id: 'u2', owner: 'user-1', result: 'item-2' },
+      // Mounted uploads stage on the host, so the mount's worker removes them.
+      { id: 'u3', owner: 'mount:m1', result: null },
     ]
     await cleanup()
     expect(calls('upload.findMany')).toEqual([
@@ -122,13 +134,18 @@ describe('cleanup', () => {
       { type: 'unlink', key: 'u1.part' },
       { type: 'unlink', key: 'u1' },
       { type: 'unlink', key: 'u2.part' },
+      { type: 'mount-unlink', key: 'm1:u3' },
     ])
     expect(calls('job.upsert')[0]).toEqual({
       where: { type_key: { type: 'unlink', key: 'u1.part' } },
       create: { type: 'unlink', key: 'u1.part' },
       update: {},
     })
-    expect(calls('upload.delete')).toEqual([{ where: { id: 'u1' } }, { where: { id: 'u2' } }])
+    expect(calls('upload.delete')).toEqual([
+      { where: { id: 'u1' } },
+      { where: { id: 'u2' } },
+      { where: { id: 'u3' } },
+    ])
   })
 
   test('expired share links, invitations and week-old draft tombstones are deleted', async () => {
@@ -138,6 +155,8 @@ describe('cleanup', () => {
     const [drafts] = calls('draft.deleteMany') as any[]
     expect(drafts.where.updated).toEqual({ lt: new Date(NOW - 7 * DAY) })
     expect(typeof drafts.where.body).toBe('string')
+    // Mounted trash and versions follow each mount's own limits.
+    expect(mounts.expire).toHaveBeenCalledTimes(1)
   })
 
   test('items past the retention period are purged leaves first', async () => {
@@ -153,7 +172,7 @@ describe('cleanup', () => {
     h.pending.set('uploading', 1)
     await cleanup()
     expect(calls('item.findMany')).toEqual([
-      { where: { trashed: { lt: new Date(NOW - 30 * DAY) } }, take: 50 },
+      { where: { mount: null, trashed: { lt: new Date(NOW - 30 * DAY) } }, take: 50 },
     ])
     // A folder with children passes its deadline down instead of being purged.
     expect(calls('item.updateMany')).toEqual([
@@ -225,6 +244,26 @@ describe('tick', () => {
     expect(git.complete).toHaveBeenLastCalledWith(7, 'attempt-1', 'failed')
   })
 
+  test('mount jobs and transfers run in slices and re-queue until finished', async () => {
+    due('mount-scan', 'm1')
+    vi.mocked(mounts.run).mockResolvedValueOnce(true)
+    await tick()
+    expect(mounts.run).toHaveBeenCalledWith('mount-scan', 'm1')
+    expect(calls('job.upsert')).toEqual([
+      {
+        where: { type_key: { type: 'mount-scan', key: 'm1' } },
+        create: { type: 'mount-scan', key: 'm1' },
+        update: {},
+      },
+    ])
+    due('transfer', 't1')
+    await tick()
+    expect(runTransfer).toHaveBeenCalledWith('t1')
+    // A finished transfer is not queued again.
+    expect(calls('job.upsert')).toHaveLength(1)
+    expect(calls('db.job.deleteMany')).toHaveLength(2)
+  })
+
   test('unknown job types are dropped', async () => {
     due('legacy', 'x')
     expect(await tick()).toBe(true)
@@ -262,6 +301,8 @@ describe('run', () => {
     await run()
     expect(calls('upload.findMany')).toHaveLength(1)
     expect(sleep).toHaveBeenCalledWith(2000)
+    expect(mounts.supervise).toHaveBeenCalledTimes(1)
+    expect(mounts.watchers.close).toHaveBeenCalled()
     expect(db.$disconnect).toHaveBeenCalled()
   })
 
@@ -278,6 +319,8 @@ describe('run', () => {
     expect(sleep).toHaveBeenCalledTimes(1)
     // t=0 cleanup; t=30s no; t=60s no (not more than a minute); t=90s cleanup.
     expect(calls('upload.findMany')).toHaveLength(2)
+    // Mounts are checked when more than 30 seconds have passed: t=0 and t=60s.
+    expect(mounts.supervise).toHaveBeenCalledTimes(2)
   })
 
   test('a failed cycle is logged and retried after a pause', async () => {

@@ -8,6 +8,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 
 - [Installation and instance setup](docs/self-hosting/install.md)
 - [Backup and recovery](docs/self-hosting/backup-restore.md)
+- [Mounted folders](docs/self-hosting/mounted-folders.md)
 - [Upgrades](docs/self-hosting/upgrades.md): `scripts/update` installs the newest release, and the desktop app updates itself
 - [Troubleshooting](docs/self-hosting/troubleshooting.md)
 - [Desktop packaging](docs/desktop.md)
@@ -21,10 +22,10 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 | --- | --- |
 | apps/web | Next.js entry, API handlers and streaming Git gateway |
 | apps/git | Git RPC, SSH and bare repository storage |
-| apps/worker | Preview indexing, cleanup and merge recovery |
+| apps/worker | Preview indexing, cleanup, merge recovery and mounted-folder reconciliation |
 | apps/desktop | Packaged renderer, OAuth loopback, credential vault and filesystem |
 | packages/database | Prisma schema, SQL migrations and write serialization |
-| packages/auth, domain, storage | Authentication, permissions, transactions, files and revisions |
+| packages/auth, domain, storage | Authentication, permissions, transactions, files, revisions and mounted host folders |
 | packages/contracts, features, ui | Shared API, screens, components and artwork |
 | packages/editors, sync | Native document formats, calculation and sync planning |
 
@@ -32,4 +33,4 @@ For local code work use Node 24 and pnpm 10.34.5 at the root. Install with `pnpm
 
 GitHub Actions runs the same checks, the web build and the desktop bundle on every branch and pull request (`.github/workflows/ci.yml`). Coverage below 90% lines, statements and functions or 80% branches fails the build. Each green push to `master` publishes the macOS desktop app as the latest GitHub Release (`.github/workflows/release.yml`); bump the base version in the root `package.json` by hand.
 
-For a separately authorized development environment, inject the settings in .env.example into the process environment. Use accessible, separate BLOB_ROOT and REPO_ROOT directories and a disposable PostgreSQL instance. Run migrations before starting the web, worker and Git processes. Never put real credentials in a client-side variable.
+For a separately authorized development environment, inject the settings in .env.example into the process environment. Use accessible, separate BLOB_ROOT and REPO_ROOT directories and a disposable PostgreSQL instance. MOUNT_ROOTS is optional. Point it only at disposable directories. Run migrations before starting the web, worker and Git processes. Never put real credentials in a client-side variable.

@@ -294,6 +294,76 @@ describe('session controller', () => {
     expect(c.getSnapshot().conflict).toBeNull()
   })
 
+  test('a mounted file changed on the host offers a copy, reload or replace', async () => {
+    const x = item({ mount: 'm1', name: 'Budget.devsheet' })
+    const server = new FakeServer(x, JSON.stringify(fixtures.sheet.existing))
+    const { c } = await open(server)
+    c.apply({ ops: [cellOp(c.getSnapshot().model as SheetFile, 'A1', 'mine')], label: 'Edit' })
+    // The server reports the host change and the head it recorded for it.
+    server.head = 2
+    server.revisions.set(2, JSON.stringify(fixtures.sheet.existing))
+    server.fail.save = new RequestError('Changed on the host', 409, 'host_changed', {
+      head: 2,
+      missing: false,
+    })
+    expect(await c.saveVersion()).toBeNull()
+    expect(c.getSnapshot().conflict).toMatchObject({ kind: 'host-changed', head: 2, missing: false })
+    // Replace latest saves on top of the host's version.
+    delete server.fail.save
+    const saved = await c.replaceLatest()
+    expect(saved?.head).toBe(3)
+    expect(server.ops('save').at(-1)).toMatchObject({ base: 2 })
+    expect(c.getSnapshot().conflict).toBeNull()
+  })
+
+  test('Reload latest keeps the unsaved work as a recoverable draft', async () => {
+    const x = item({ mount: 'm1', name: 'Budget.devsheet' })
+    const server = new FakeServer(x, JSON.stringify(fixtures.sheet.existing))
+    const { c, journal } = await open(server)
+    c.apply({ ops: [cellOp(c.getSnapshot().model as SheetFile, 'A1', 'mine')], label: 'Edit' })
+    server.head = 2
+    server.revisions.set(2, JSON.stringify(fixtures.sheet.existing))
+    server.fail.save = new RequestError('Changed', 409, 'host_changed', { head: 2 })
+    await c.saveVersion()
+    delete server.fail.save
+    await c.reloadLatest()
+    expect(c.getSnapshot()).toMatchObject({ base: 2, dirty: false, conflict: null })
+    const kept = server.ops('draft').find((d) => String(d.session).includes('-before-reload-'))
+    expect(kept?.value).toContain('mine')
+    const kept2 = await journal.entries({ origin: 'https://drive.test', account: 'u1', item: x.id })
+    expect(kept2.entries.some((e) => e.session.includes('-before-reload-'))).toBe(true)
+  })
+
+  test('a copy of a mounted file drops the extension and saves on top of the new file', async () => {
+    const x = item({ mount: 'm1', name: 'Budget.devsheet' })
+    const server = new FakeServer(x, JSON.stringify(fixtures.sheet.existing))
+    server.create = async (r) => {
+      server.calls.push({ op: 'create', args: r })
+      const y = item({ id: '00000000-0000-4000-8000-000000000009', name: r.name + '.devsheet', head: 1 })
+      server.created.push(y)
+      return y
+    }
+    const { c } = await open(server)
+    c.apply({ ops: [cellOp(c.getSnapshot().model as SheetFile, 'A1', 'mine')], label: 'Edit' })
+    await c.saveConflictCopy()
+    expect(server.ops('create')[0]).toMatchObject({ name: 'Budget (my changes)' })
+    expect(server.ops('save').at(-1)).toMatchObject({ base: 1 })
+  })
+
+  test('a newer version in the listing reloads a clean editor and warns a dirty one', async () => {
+    const x = item({ mount: 'm1', name: 'Budget.devsheet' })
+    const server = new FakeServer(x, JSON.stringify(fixtures.sheet.existing))
+    const { c } = await open(server)
+    server.head = 2
+    server.revisions.set(2, JSON.stringify(fixtures.sheet.existing))
+    c.noticeHostChange(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(c.getSnapshot()).toMatchObject({ base: 2, conflict: null })
+    c.apply({ ops: [cellOp(c.getSnapshot().model as SheetFile, 'A1', 'mine')], label: 'Edit' })
+    c.noticeHostChange(3)
+    expect(c.getSnapshot().conflict).toMatchObject({ kind: 'host-changed', head: 3 })
+  })
+
   test('restore while dirty keeps current work as a recoverable draft and reloads', async () => {
     const server = new FakeServer(item(), JSON.stringify(fixtures.sheet.existing))
     const { c, journal } = await open(server)

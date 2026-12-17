@@ -4,7 +4,9 @@ import { Fault, check } from '../../../../../../packages/domain/src/policy'
 import { toResponse } from '../../../../../../packages/domain/src/errors'
 import { command, list } from '../../../../../../packages/domain/src/items'
 import { gitAction } from '../../../../../../packages/domain/src/git'
-import { begin, download, limited, transfer } from '../../../../../../packages/storage/src/local'
+import { limited } from '../../../../../../packages/storage/src/local'
+import { begin, download, transfer } from '../../../../../../packages/storage/src/backend'
+import { browse, manage, publicFile } from '../../../../../../packages/domain/src/mounts'
 import { serverVersion, updateChecker } from '../../../../../../packages/domain/src/updates'
 
 // Uses node:fs, Prisma and per-request auth: never cache or prerender.
@@ -43,6 +45,7 @@ async function handle(r: Request) {
       check(link, 'Link expired', 404)
       const file = await db.item.findUnique({ where: { id: link.item } })
       check(file?.kind === 'file', 'File unavailable', 404)
+      if (file.mount) return await publicFile(file, link, r)
       url.search = '?save&v=' + link.version
       return await download(file.owner, file.id, new Request(url, { headers: r.headers }))
     }
@@ -57,6 +60,7 @@ async function handle(r: Request) {
         return json(await updates())
       }
       if (route === 'download') return await download(user.id, id, r)
+      if (route === 'browse' && id) return json(await browse(user, id, url.searchParams))
       if (['items', 'search', 'changes'].includes(route)) return json(await list(user, url.searchParams))
     }
     if (route === 'uploads' && id)
@@ -64,6 +68,7 @@ async function handle(r: Request) {
     check(r.method === 'POST', 'Unknown route', 404)
     if (route === 'uploads') return json(await begin(user.id, await body()))
     if (route === 'git') return json(await gitAction(user.id, await body()))
+    if (route === 'mounts') return json(await manage(user, await body()))
     if (['items', 'shares'].includes(route)) return json(await command(user, await body()))
     throw new Fault('Unknown route', 404)
   } catch (e) {

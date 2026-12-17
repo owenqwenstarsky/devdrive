@@ -252,6 +252,16 @@ it('routes to settings, repositories, files, editors and missing items', async (
   expect(ui.$('#repo')).not.toBeNull()
 })
 
+it('opens a Git repository in a mounted folder as a repository or as its files', async () => {
+  items = [item({ id: 'w', name: 'app', kind: 'folder', mount: 'm', repo: 'work' })]
+  history.replaceState({}, '', '/repositories/w')
+  await ui.render(<App />)
+  expect(ui.$('#repo')!.textContent).toBe('app')
+  await act(async () => seen.shell.go('/files/w'))
+  expect(ui.$('#repo')).toBeNull()
+  expect(ui.$('#drive')).not.toBeNull()
+})
+
 it('toggles the folder tree, leaving non-drive pages for All files', async () => {
   history.replaceState({}, '', '/settings/security')
   await ui.render(<App />)
@@ -293,11 +303,15 @@ it('shares a file: owner row, removing people, and download links', async () => 
   const file = item({ id: 'p', name: 'a.txt', owner: 'me' })
   items = [file]
   let grants = [{ email: 'bob@example.com', edit: true }]
+  let links: object[] = []
+  const link = { id: 'l1', version: 1, created: '2026-12-01', expires: '2026-12-02', creator: 'me' }
   answer = (call) => {
     if (call.url !== '/api/v1/items' || !call.body) return signedIn()
     if (call.body.op === 'detail') return { grants }
     if (call.body.op === 'unshare') grants = []
-    if (call.body.op === 'link') return { code: 'abc' }
+    if (call.body.op === 'links') return links
+    if (call.body.op === 'unlink') links = []
+    if (call.body.op === 'link') return ((links = [link]), { code: 'abc' })
     return {}
   }
   await ui.render(<App />)
@@ -312,6 +326,7 @@ it('shares a file: owner row, removing people, and download links', async () => 
   await ui.click(ui.byText('Create link'))
   expect(ui.$('.copy-field code')!.textContent).toBe(location.origin + '/api/v1/public/abc')
   expect(ui.byText('Create another link')).toBeDefined()
+  expect(ui.$('[aria-label="Active links"]')!.textContent).toContain('Version 1 · by me')
   await ui.click(ui.byText('Revoke all links'))
   expect(api.posts()).toContainEqual({ op: 'unlink', id: 'p' })
   expect(ui.$('.copy-field')).toBeNull()

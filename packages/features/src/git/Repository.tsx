@@ -41,7 +41,8 @@ type Entry = {
   merged: string | null
 }
 type Info = {
-  repo: { remote: string; protected: boolean }
+  /** readOnly: a repository found in a mounted folder, which can be browsed and cloned only. */
+  repo: { remote: string; protected: boolean; readOnly?: boolean }
   current: string
   commits: string[]
   branches: string[]
@@ -118,6 +119,10 @@ export function Repository({ x, go, run, parts, share }: Open) {
     )
   const clone = origin + '/git/' + info.repo.remote
   const open = info.queue.filter((t) => !t.merged).length
+  // Read-only repositories have no merge queue, releases or settings; their links show the code.
+  const readOnly = !!info.repo.readOnly
+  const view = readOnly && ['queue', 'releases', 'settings'].includes(tab) ? '' : tab
+  const shownTabs = tabs.flatMap((v, i) => (readOnly && [1, 4, 5].includes(i) ? [] : [i]))
   const branchSelect = (
     <select aria-label="Branch" value={info.current || target} onChange={(e) => branch(e.target.value)}>
       {info.branches.map((t) => (
@@ -134,9 +139,15 @@ export function Repository({ x, go, run, parts, share }: Open) {
       <div className="row wrap repo-heading">
         <GitBranch />
         <h1>{x.name}</h1>
-        <span className="badge">
-          <Lock /> Private
-        </span>
+        {readOnly ? (
+          <span className="badge" title="Found in a mounted folder. Browse and clone only.">
+            <Lock /> Read-only
+          </span>
+        ) : (
+          <span className="badge">
+            <Lock /> Private
+          </span>
+        )}
         {info.repo.protected && <span className="badge accent">Protected</span>}
         <span className="end" />
         <button
@@ -159,9 +170,10 @@ export function Repository({ x, go, run, parts, share }: Open) {
         )}
       </div>
       <nav className="repo-tabs" aria-label="Repository">
-        {tabs.map((v, i) => {
+        {shownTabs.map((i) => {
+          const v = tabs[i]
           const Icon = tabIcons[i]
-          const active = (tab === 'tree' ? '' : tab) === paths[i]
+          const active = (view === 'tree' ? '' : view) === paths[i]
           return (
             <button
               key={v}
@@ -176,7 +188,7 @@ export function Repository({ x, go, run, parts, share }: Open) {
           )
         })}
       </nav>
-      {tab === 'queue' ? (
+      {view === 'queue' ? (
         <div className="split queue">
           <aside>
             <div className="queue-head">
@@ -409,7 +421,11 @@ export function Repository({ x, go, run, parts, share }: Open) {
           </div>
         ) : (
           <Empty icon={GitBranch} title="No branches yet" compact>
-            <p>Push a commit to create the first branch.</p>
+            <p>
+              {readOnly
+                ? 'This repository has no commits yet.'
+                : 'Push a commit to create the first branch.'}
+            </p>
           </Empty>
         )
       ) : tab === 'commits' ? (
@@ -438,7 +454,7 @@ export function Repository({ x, go, run, parts, share }: Open) {
             <Empty icon={History} title="No commits yet" compact />
           )}
         </>
-      ) : tab === 'settings' ? (
+      ) : view === 'settings' ? (
         <div className="stack" style={{ maxWidth: 760 }}>
           <section className="card">
             <div className="card-head">
@@ -484,7 +500,7 @@ export function Repository({ x, go, run, parts, share }: Open) {
             )}
           </section>
         </div>
-      ) : tab === 'releases' ? (
+      ) : view === 'releases' ? (
         <div className="stack" style={{ maxWidth: 760 }}>
           {info.releases.length ? (
             info.releases.map((t) => (
@@ -545,6 +561,10 @@ export function Repository({ x, go, run, parts, share }: Open) {
             </form>
           )}
         </div>
+      ) : !info.branches.length && readOnly ? (
+        <Empty icon={GitBranch} title="No commits yet">
+          <p>This repository in a mounted folder has no branches. Commit to it on the host.</p>
+        </Empty>
       ) : !info.branches.length ? (
         <section className="card" style={{ maxWidth: 760 }}>
           <div className="card-head">
@@ -631,7 +651,7 @@ export function Repository({ x, go, run, parts, share }: Open) {
             <aside>
               <h3>Clone</h3>
               <CopyField value={clone} label="clone URL" />
-              <h3>Releases</h3>
+              <h3>{readOnly ? 'Tags' : 'Releases'}</h3>
               {info.tags.length ? (
                 <div className="chips">
                   {info.tags.map((t) => (

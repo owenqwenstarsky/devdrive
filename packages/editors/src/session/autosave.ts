@@ -43,6 +43,7 @@ export type FailureKind =
   | 'conflict'
   | 'invalid'
   | 'generation'
+  | 'host-changed'
   | 'unknown'
 
 export type Failure = {
@@ -71,6 +72,7 @@ const messages: Record<FailureKind, string> = {
   conflict: 'This change conflicts with the saved file.',
   invalid: 'The server rejected this content.',
   generation: 'The file was restored elsewhere. Reload to continue.',
+  'host-changed': 'This file changed on the host.',
   unknown: 'Couldn’t save.',
 }
 
@@ -87,6 +89,7 @@ const byCode: Partial<Record<ErrorCode, FailureKind>> = {
   conflict: 'conflict',
   invalid: 'invalid',
   generation: 'generation',
+  host_changed: 'host-changed',
 }
 
 export class TimeoutError extends Error {
@@ -125,6 +128,7 @@ const blocking = new Set<FailureKind>([
   'stale-head',
   'writer-outdated',
   'generation',
+  'host-changed',
 ])
 
 export type DraftPayload = { base: number; value: string }
