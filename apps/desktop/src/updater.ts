@@ -21,6 +21,7 @@ import {
   parseVersion,
   type ServerVersion,
 } from '../../../packages/contracts/src/version'
+import type { DesktopUpdate } from '../../../packages/contracts/src/client'
 
 export const BUNDLE_ID = 'local.devdrive.desktop'
 export const MANIFEST_URL = `https://github.com/${RELEASE_REPO}/releases/latest/download/latest-mac.json`
@@ -165,6 +166,12 @@ export function createUpdater(deps: UpdaterDeps) {
   let state: UpdateState = { kind: 'idle' }
   let declined = ''
   let relaunch = false
+  /** Set between agreeing to an update and the download starting, so it never runs twice. */
+  let starting = false
+  /** When the release server last answered. */
+  let checked: string | undefined
+  /** Why the last check or update started from Settings failed; dialogs report the others. */
+  let problem: string | undefined
   const set = (next: UpdateState) => {
     state = next
     deps.ui.changed(state)
@@ -180,13 +187,8 @@ export function createUpdater(deps: UpdaterDeps) {
     return parseManifest(await r.json())
   }
 
-  /** Looks for a newer release. Background checks ask once per version; manual checks always ask. */
-  async function check(manual = false) {
-    if (state.kind === 'checking' || state.kind === 'downloading') return
-    if (state.kind === 'ready') {
-      if (manual) await finish(state.manifest, state.app)
-      return
-    }
+  /** Fetches the manifest and moves to idle or available. A failure restores the earlier state. */
+  async function lookup(): Promise<{ manifest?: Manifest; error?: string }> {
     const before = state
     set({ kind: 'checking' })
     let manifest: Manifest
@@ -194,24 +196,58 @@ export function createUpdater(deps: UpdaterDeps) {
       manifest = await latest()
     } catch (e) {
       set(before)
-      if (manual) deps.ui.failed('Couldn’t check for updates. ' + (e as Error).message)
-      return
+      return { error: 'Couldn’t check for updates. ' + (e as Error).message }
     }
+    checked = new Date().toISOString()
+    problem = undefined
     if (!isNewer(manifest.version, deps.version)) {
       set({ kind: 'idle' })
+      return {}
+    }
+    set({ kind: 'available', manifest })
+    return { manifest }
+  }
+
+  /** Looks for a newer release. Background checks ask once per version; manual checks always ask. */
+  async function check(manual = false) {
+    if (state.kind === 'checking' || state.kind === 'downloading') return
+    if (state.kind === 'ready') {
+      if (manual) await finish(state.manifest, state.app)
+      return
+    }
+    const { manifest, error } = await lookup()
+    if (error) {
+      if (manual) deps.ui.failed(error)
+      return
+    }
+    if (!manifest) {
       if (manual) deps.ui.upToDate(deps.version)
       return
     }
-    set({ kind: 'available', manifest })
     if (!manual && declined === manifest.version) return
     if ((await deps.ui.offer(manifest, deps.version)) === 'update') await update(manifest)
     else declined = manifest.version
   }
 
-  /** Downloads and prepares the update the person agreed to. */
-  async function update(manifest: Manifest) {
-    const blocker = await deps.blocker()
-    if (blocker) return deps.ui.blocked(manifest, blocker)
+  /**
+   * Downloads and prepares the update the person agreed to. Quiet updates (from Settings) report
+   * problems on the page and leave restarting to its button instead of asking.
+   */
+  async function update(manifest: Manifest, quiet = false) {
+    // An offer dialog left open while Settings already started the download, or the reverse.
+    if (starting || state.kind === 'downloading' || state.kind === 'ready') return
+    starting = true
+    let blocker: Blocker | null
+    try {
+      blocker = await deps.blocker()
+    } finally {
+      starting = false
+    }
+    if (blocker) {
+      if (!quiet) return deps.ui.blocked(manifest, blocker)
+      problem = blockerMessage[blocker]
+      return set(state)
+    }
     set({ kind: 'downloading', manifest, fraction: 0 })
     let app: string
     try {
@@ -219,18 +255,23 @@ export function createUpdater(deps: UpdaterDeps) {
         set({ kind: 'downloading', manifest, fraction: Math.min(1, fraction) }),
       )
     } catch (e) {
+      const message = 'The update couldn’t be downloaded. ' + (e as Error).message
+      if (quiet) problem = message
       set({ kind: 'available', manifest })
-      return deps.ui.failed('The update couldn’t be downloaded. ' + (e as Error).message)
+      return quiet ? undefined : deps.ui.failed(message)
     }
     set({ kind: 'ready', manifest, app })
-    await finish(manifest, app)
+    if (!quiet) await finish(manifest, app)
   }
 
   async function finish(manifest: Manifest, app: string) {
-    if ((await deps.ui.ready(manifest)) === 'restart') {
-      relaunch = true
-      deps.quit()
-    }
+    if ((await deps.ui.ready(manifest)) === 'restart') restart()
+  }
+
+  function restart() {
+    if (state.kind !== 'ready') return
+    relaunch = true
+    deps.quit()
   }
 
   return {
@@ -238,6 +279,37 @@ export function createUpdater(deps: UpdaterDeps) {
     get state() {
       return state
     },
+    /** What Settings shows: the running version, the newest release and how far along it is. */
+    snapshot(): DesktopUpdate {
+      const manifest = state.kind === 'idle' || state.kind === 'checking' ? undefined : state.manifest
+      return {
+        current: deps.version,
+        state: state.kind,
+        ...(manifest && { latest: manifest.version, notes: releasePage(manifest.version) }),
+        ...(state.kind === 'downloading' && { progress: state.fraction }),
+        ...(checked && { checked }),
+        ...(problem && { problem }),
+      }
+    },
+    /** Settings › Check for Updates: looks for a release without any dialog. */
+    async refresh() {
+      if (state.kind === 'checking' || state.kind === 'downloading' || state.kind === 'ready') return
+      problem = undefined
+      const { error } = await lookup()
+      if (error) {
+        problem = error
+        set(state)
+      }
+    },
+    /** Settings › Update: downloads the release found earlier; restarting is a separate step. */
+    async install() {
+      if (state.kind !== 'available') return
+      problem = undefined
+      set(state)
+      await update(state.manifest, true)
+    },
+    /** Settings › Restart to Update: quits so the prepared update installs, then reopens. */
+    restart,
     /** The tray action for the current state, the same thing a manual check would do. */
     act: () => (state.kind === 'available' ? update(state.manifest) : check(true)),
     /** Call when the app is about to exit: a prepared update is installed now. */

@@ -57,6 +57,7 @@ function makeContents() {
     setWindowOpenHandler: vi.fn((fn: Handler) => (handlers.open = fn)),
     loadURL: vi.fn(async () => {}),
     replaceMisspelling: vi.fn(),
+    send: vi.fn(),
   }
 }
 h.makeContents = makeContents
@@ -902,6 +903,46 @@ describe('updates', () => {
     contents.handlers['will-prevent-unload']({ preventDefault: vi.fn() })
     h.appEvents['will-quit']()
     expect(h.steps.install).toHaveBeenCalledWith(expect.any(String), false)
+  })
+
+  test('Settings checks, downloads and restarts without dialogs, and hears every change', async () => {
+    await release()
+    const update = (op?: string) => h.ipc.drive({ senderFrame: contents.mainFrame }, 'update', op)
+    expect(await update()).toEqual({ current: '0.1.57', state: 'idle' })
+    expect(await update('check')).toMatchObject({ state: 'available', latest: '0.1.60' })
+    await update('install')
+    await flush()
+    const sent = contents.send.mock.calls.map(([channel, u]) => [
+      channel,
+      (u as { state: string }).state,
+    ])
+    expect(sent).toEqual([
+      ['update', 'checking'],
+      ['update', 'available'],
+      ['update', 'available'],
+      ['update', 'downloading'],
+      ['update', 'downloading'],
+      ['update', 'ready'],
+    ])
+    expect(contents.send).toHaveBeenCalledWith('update', expect.objectContaining({ progress: 0.5 }))
+    expect(tray().label).toBe('Restart to Update')
+    expect(electron.app.quit).not.toHaveBeenCalled()
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(await update('restart')).toMatchObject({ state: 'ready' })
+    expect(electron.app.quit).toHaveBeenCalledTimes(1)
+    h.appEvents['will-quit']()
+    expect(h.steps.install).toHaveBeenCalledWith('/updates/0.1.60/unpacked/DevDrive.app', true)
+  })
+
+  test('Settings update operations are validated and only taken from the app window', async () => {
+    await release()
+    await expect(
+      h.ipc.drive({ senderFrame: contents.mainFrame }, 'update', 'uninstall'),
+    ).rejects.toThrow()
+    await expect(
+      h.ipc.drive({ senderFrame: { url: 'https://evil.example/' } }, 'update', 'check'),
+    ).rejects.toThrow('Invalid caller')
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled()
   })
 
   test('the tray checks on demand and says when DevDrive is current', async () => {

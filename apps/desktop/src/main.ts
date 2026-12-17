@@ -428,6 +428,15 @@ export async function ready() {
           throw Error('Canceled')
         return sync(folders, z.boolean().optional().parse(paused))
       }
+      // Settings › Desktop app. Checking is awaited; downloading reports progress through
+      // 'update' events instead, and restarting quits the app.
+      case 'update': {
+        const action = z.enum(['check', 'install', 'restart']).optional().parse(value)
+        if (action === 'check') await updater!.refresh()
+        else if (action === 'install') void updater!.install()
+        else if (action === 'restart') updater!.restart()
+        return updater!.snapshot()
+      }
     }
   })
   ipcMain.handle('editor-cache', (e, op: unknown, account: unknown, item: unknown, entry: unknown) => {
@@ -567,7 +576,10 @@ function createDesktopUpdater() {
       failed: (message) => void ask({ type: 'warning', message: 'Update failed', detail: message }),
       changed(state) {
         trayMenu()
+        if (win.isDestroyed()) return
         win.setProgressBar(state.kind === 'downloading' ? state.fraction : -1)
+        // Keeps Settings › Desktop app current, including changes the tray or a dialog started.
+        if (updater) win.webContents.send('update', updater.snapshot())
       },
     },
   })

@@ -29,7 +29,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { Props } from './App'
-import { action, bytes, request, type Desktop } from '../../contracts/src/client'
+import { action, bytes, request, type Desktop, type DesktopUpdate } from '../../contracts/src/client'
 import { DEV_VERSION, type UpdateStatus } from '../../contracts/src/version'
 import { Confirm } from '../../ui/src/Shell'
 import {
@@ -91,6 +91,11 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: Shield,
   },
   sync: { title: 'Sync', lede: 'Keep selected folders on this computer up to date.', Icon: Monitor },
+  app: {
+    title: 'Desktop app',
+    lede: 'The version of DevDrive on this computer, and its updates.',
+    Icon: Laptop,
+  },
 }
 const adminTabs = ['instance', 'users', 'storage', 'git', 'sites', 'backups', 'logs']
 /** Readable names for audit actions. Unknown actions show their code. */
@@ -218,6 +223,112 @@ export function VersionCard({ status }: { status: UpdateStatus | 'failed' | unde
     </section>
   )
 }
+/**
+ * The desktop app's own version. Checking, downloading and restarting happen here on request, so
+ * nobody has to wait for the background check's dialog.
+ */
+export function AppUpdateCard({
+  update,
+  run,
+}: {
+  update: DesktopUpdate
+  run: (fn: () => Promise<unknown>) => Promise<void>
+}) {
+  const send = (op: 'check' | 'install' | 'restart') => () => void run(() => window.desktop!.update!(op))
+  const checking = update.state === 'checking'
+  const current = update.state === 'idle' && !!update.checked && !update.problem
+  const found =
+    update.state === 'available' || update.state === 'downloading' || update.state === 'ready'
+  return (
+    <section className="card">
+      <div className="card-head" style={current || found || update.problem ? undefined : { margin: 0 }}>
+        <Laptop />
+        <div>
+          <h3>DevDrive {update.current}</h3>
+          <p>
+            {update.checked ? 'Last checked ' + when(update.checked) : 'Installed on this computer.'}
+          </p>
+        </div>
+        {(update.state === 'idle' || checking) && (
+          <button disabled={checking} onClick={send('check')}>
+            <RefreshCw /> {checking ? 'Checking…' : 'Check for Updates'}
+          </button>
+        )}
+      </div>
+      <div className="stack">
+        {current && (
+          <div>
+            <span className="badge ok" role="status">
+              <CircleCheck /> Up to date
+            </span>
+          </div>
+        )}
+        {update.state === 'available' && (
+          <div className="callout" role="status">
+            <CircleArrowUp />
+            <div>
+              <strong>DevDrive {update.latest} is available.</strong>
+              <span>DevDrive downloads and checks the update, then restarts when you’re ready.</span>
+              <div className="row">
+                <button className="primary" onClick={send('install')}>
+                  <CircleArrowUp /> Update
+                </button>
+                <ReleaseNotes update={update} />
+              </div>
+            </div>
+          </div>
+        )}
+        {update.state === 'downloading' && (
+          <div className="callout" role="status">
+            <RefreshCw />
+            <div>
+              <strong>
+                Downloading DevDrive {update.latest}… {Math.round((update.progress ?? 0) * 100)}%
+              </strong>
+              <progress
+                className="update-progress"
+                aria-label="Update download"
+                value={update.progress ?? 0}
+                max={1}
+              />
+            </div>
+          </div>
+        )}
+        {update.state === 'ready' && (
+          <div className="callout ok" role="status">
+            <CircleCheck />
+            <div>
+              <strong>DevDrive {update.latest} is ready to install.</strong>
+              <span>Restart now to finish, or it installs the next time you quit DevDrive.</span>
+              <div className="row">
+                <button className="primary" onClick={send('restart')}>
+                  <RefreshCw /> Restart to Update
+                </button>
+                <ReleaseNotes update={update} />
+              </div>
+            </div>
+          </div>
+        )}
+        {update.problem && (
+          <div className="callout warn" role="alert">
+            <TriangleAlert />
+            <div>
+              <span>{update.problem}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+function ReleaseNotes({ update }: { update: DesktopUpdate }) {
+  if (!update.notes) return null
+  return (
+    <a href={update.notes} target="_blank" rel="noreferrer">
+      <ExternalLink /> What’s new in {update.latest}
+    </a>
+  )
+}
 function Group({
   title,
   empty,
@@ -242,10 +353,12 @@ function Group({
 }
 export function Settings({ parts, s, go, refresh, run }: Props) {
   const admin = parts[0] === 'admin'
+  const desktop = typeof window === 'undefined' ? undefined : window.desktop
   const tabs = admin
     ? adminTabs
-    : typeof window !== 'undefined' && window.desktop
-      ? ['security', 'sync']
+    : desktop
+      ? // Desktop builds that can't report their updates leave the page out.
+        ['security', 'sync', ...(desktop.update && desktop.onUpdate ? ['app'] : [])]
       : ['security']
   // An unknown page (an old link or a typo) shows the section's first page.
   const tab = tabs.includes(parts[1]) ? parts[1] : tabs[0]
@@ -266,17 +379,23 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
     [notice, noticeSet] = useState<{ id: number; text: string }>(),
     [sync, update] = useState<Awaited<ReturnType<Desktop['sync']>>>(),
     [updates, updatesSet] = useState<UpdateStatus | 'failed'>(),
+    [appUpdate, appUpdateSet] = useState<DesktopUpdate>(),
     origin = useInstanceOrigin()
   const note = (text: string) => noticeSet({ id: Date.now(), text })
   const load = async () => {
     if (!allowed) return
     if (admin) set(await action('admin'))
     else if (tab === 'sync') update(await window.desktop!.sync())
+    else if (tab === 'app') appUpdateSet(await window.desktop!.update!())
     else keys(await action('security'))
   }
   useEffect(() => {
     void run(load)
   }, [])
+  // Download progress and changes the tray or a dialog started arrive as events.
+  useEffect(() => {
+    if (tab === 'app') return window.desktop!.onUpdate!(appUpdateSet)
+  }, [tab])
   // Checked on its own, outside run(), so a failed check never blocks or errors the admin page.
   const versionTab = admin && allowed && tab === 'instance'
   useEffect(() => {
@@ -304,7 +423,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
     })
   }
   const page = pages[tab] || { title: tab, lede: '', Icon: Shield }
-  const ready = !allowed || (admin ? !!data : tab === 'sync' ? !!sync : !!security)
+  const ready =
+    !allowed || (admin ? !!data : tab === 'sync' ? !!sync : tab === 'app' ? !!appUpdate : !!security)
   const defaultQuota = s.instance.quota ? bytes(s.instance.quota) : 'unlimited'
   const handles = new Map(data?.users.map((u) => [u.id, u.handle]))
   // Session rows can only be matched to this browser by user agent; mark one only when it's unambiguous.
@@ -899,6 +1019,11 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                 </div>
               ))}
             </Group>
+          </div>
+        )}
+        {appUpdate && (
+          <div className="stack lg">
+            <AppUpdateCard update={appUpdate} run={run} />
           </div>
         )}
         {sync && (
