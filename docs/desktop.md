@@ -10,7 +10,7 @@ For a separately approved release, use a dedicated signing environment with Deve
 
 ## Updates
 
-CI publishes the app to GitHub Releases on every green push to `master` (Apple silicon only). Each release has `DevDrive-<version>-arm64.dmg` for first installs, `DevDrive-<version>-arm64.zip` for updates, and `latest-mac.json` with the version and each file's size and SHA-256. The app is not signed with a Developer ID. The first time you open it, Control-click it in Applications and choose Open. After that, updates install without that step.
+CI publishes the app to GitHub Releases on every green push to `master` (Apple silicon only). Each release has `DevDrive-<version>-arm64.dmg` for first installs, `DevDrive-<version>-arm64.zip` for updates, and `latest-mac.json` with the version and each file's size and SHA-256. The app is signed ad hoc, not with a Developer ID, so the first install needs Open Anyway as described above. Updates the app installs itself don't: it downloads them without the quarantine flag and clears it from the new copy. Because each build has a new ad-hoc signature, macOS may ask once after an update to let DevDrive use its saved sign-in from the keychain; choose Always Allow.
 
 A release build checks `releases/latest/download/latest-mac.json` 15 seconds after starting and every six hours. The menu bar icon shows the version and offers Check for Updates at any time.
 
