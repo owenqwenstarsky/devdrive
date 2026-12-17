@@ -92,7 +92,8 @@ export async function visible(tx: Tx, user: string, q = '', hits: string[] = [])
 }
 /**
  * Mounted content is browsed per folder, so the inventory only carries mount roots, starred
- * and recent mounted items, top-level mounted trash, and name and full-text matches for a search.
+ * and recent mounted items, Git repositories, top-level mounted trash, and name and full-text
+ * matches for a search.
  */
 export async function mountedVisible(
   tx: Tx,
@@ -116,11 +117,17 @@ export async function mountedVisible(
   if (!levels.size) return []
   const ids = [...levels.keys()],
     scope = { mount: { in: ids } }
+  // Repositories found on the host, for the Repositories view.
+  const repos = await tx.mountedEntry.findMany({
+    where: { ...scope, repo: { not: null }, missing: null },
+    take: 200,
+  })
   const batches = await Promise.all([
     tx.item.findMany({
       where: { id: { in: mounts.filter((m) => levels.has(m.id)).map((m) => m.item) } },
     }),
     tx.item.findMany({ where: { ...scope, id: { in: [...stars] } } }),
+    tx.item.findMany({ where: { ...scope, trashed: null, id: { in: repos.map((e) => e.item) } } }),
     tx.item.findMany({
       where: { ...scope, trashed: null, kind: 'file' },
       orderBy: [{ updated: 'desc' }, { id: 'asc' }],
@@ -154,6 +161,7 @@ export async function mountedVisible(
       size: Number(x.size),
       level: levels.get(x.mount!)!,
       star: stars.has(x.id),
+      repo: entry?.repo ?? null,
     })
   }
   return out

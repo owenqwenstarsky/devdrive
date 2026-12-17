@@ -11,7 +11,7 @@
 /** Oldest desktop app this server works with. Raise it when the server breaks older apps. */
 export const MIN_DESKTOP = '0.1.0'
 /** Oldest server this desktop app works with. Raise it when the app needs newer server behaviour. */
-export const MIN_SERVER = '0.1.0'
+export const MIN_SERVER = '0.2.0'
 /** GitHub repository whose releases carry the server images and the desktop app. */
 export const RELEASE_REPO = 'owenqwenstarsky/devdrive'
 /** Version reported by builds that were not made by the release workflow. */

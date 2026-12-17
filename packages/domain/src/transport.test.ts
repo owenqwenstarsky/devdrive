@@ -19,12 +19,12 @@ vi.mock('../../database/src/client', () => ({
 }))
 test('Git requires both credential scope and current item rights on every push', async () => {
   const push = () => transport('owner/project.git', 'synthetic', 'token', true)
-  expect(await transport('owner/project.git', 'synthetic', 'token', false)).toBe('repo')
+  expect(await transport('owner/project.git', 'synthetic', 'token', false)).toEqual({ id: 'repo' })
   await expect(push()).rejects.toThrow()
   state.write = true
   await expect(push()).rejects.toThrow()
   state.edit = true
-  expect(await push()).toBe('repo')
+  expect(await push()).toEqual({ id: 'repo' })
   state.protected = true
   await expect(push()).rejects.toThrow()
   state.trash = true

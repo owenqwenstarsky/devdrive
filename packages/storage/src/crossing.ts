@@ -126,7 +126,12 @@ async function plan(t: Transfer, mounts: Mounts) {
     ((await db.transferEntry.findFirst({ where: { transfer: t.id }, orderBy: { seq: 'desc' } }))?.seq ??
       -1) + 1
   for (const f of folders) {
-    const children = await childrenOf(f, mounts)
+    const { children, git } = await childrenOf(f, mounts)
+    // Git internals are never listed, so a copy takes a work tree's files without its history. A
+    // move would trash the original, history included, so it is refused; a bare repository is
+    // nothing but internals, so it is cloned instead.
+    check(git !== 'bare', 'Clone repositories instead of copying them', 409)
+    check(!git || t.kind === 'copy', GIT_MOVE, 409)
     await write(async (tx) => {
       let files = 0,
         dirs = 0,
@@ -134,7 +139,11 @@ async function plan(t: Transfer, mounts: Mounts) {
         skipped = 0
       for (const c of children) {
         if (c.kind === 'native') {
-          check(t.kind === 'copy', 'Repositories can’t be moved to mounted folders', 409)
+          check(
+            t.kind === 'copy',
+            f.mount ? GIT_MOVE : 'Repositories can’t be moved to mounted folders',
+            409,
+          )
           skipped++
           continue
         }
@@ -172,24 +181,40 @@ type Child = {
   inode?: string | null
   size: bigint
 }
-async function childrenOf(f: TransferEntry, mounts: Mounts): Promise<Child[]> {
+const GIT_MOVE = 'Git repositories can’t be moved to other storage. Copy them, or clone them instead.'
+/**
+ * A folder's children, and for a mounted folder what Git content it holds itself: 'bare', 'work'
+ * for a `.git` of any kind, or null.
+ */
+async function childrenOf(
+  f: TransferEntry,
+  mounts: Mounts,
+): Promise<{ children: Child[]; git: 'bare' | 'work' | null }> {
   if (f.mount) {
     const { m, base } = await mounts.get(f.mount)
     const abs = under(base, f.path || '')
     await mounted.safe(base, abs)
-    const seen = await mounted.inspect(abs, await mounted.listing(m, abs))
-    return seen.map(({ name, st }) => ({
-      kind: mountedKind(name, st.kind === 'dir'),
-      name,
-      mount: m.id,
-      path: joinRel(f.path || '', name),
-      device: st.dev,
-      inode: st.ino,
-      size: BigInt(st.kind === 'file' ? st.size : 0),
-    }))
+    const dir = await mounted.read(m, abs)
+    const seen = await mounted.inspect(abs, dir.names)
+    const out: Child[] = []
+    for (const { name, st } of seen)
+      out.push({
+        // Bare repositories are Git internals: skipped by copies and refused by moves, like repositories.
+        kind:
+          st.kind === 'dir' && (await mounted.bare(join(abs, name)))
+            ? 'native'
+            : mountedKind(name, st.kind === 'dir'),
+        name,
+        mount: m.id,
+        path: joinRel(f.path || '', name),
+        device: st.dev,
+        inode: st.ino,
+        size: BigInt(st.kind === 'file' ? st.size : 0),
+      })
+    return { children: out, git: dir.repo === 'bare' ? 'bare' : dir.git ? 'work' : null }
   }
   const rows = await db.item.findMany({ where: { parent: f.item!, trashed: null } })
-  return rows.flatMap((x): Child[] =>
+  const children = rows.flatMap((x): Child[] =>
     NATIVE.has(x.kind)
       ? [{ kind: 'native', name: x.name, size: 0n }]
       : x.kind === 'folder'
@@ -200,6 +225,7 @@ async function childrenOf(f: TransferEntry, mounts: Mounts): Promise<Child[]> {
             ? [{ kind: 'file', name: x.name, item: x.id, size: x.size }]
             : [],
   )
+  return { children, git: null }
 }
 /** Checks room at the destination once the whole tree is known, then starts copying. */
 async function startCopy(t: Transfer, mounts: Mounts) {

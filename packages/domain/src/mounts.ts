@@ -37,6 +37,7 @@ export const summary = (m: Mount, level: number, admin: boolean) => ({
   seen: m.seen,
   level,
   error: admin ? m.error : null,
+  sync: m.sync,
 })
 /** Mounts the user can open. Administrators see every enabled mount. */
 export async function mountsFor(tx: Tx, me: Pick<User, 'id' | 'admin'>) {
@@ -57,7 +58,20 @@ async function serialize(user: string, rows: Item[], level: number) {
       (f) => f.item,
     ),
   )
-  return rows.map((x) => ({ ...x, size: Number(x.size), level, star: stars.has(x.id) }))
+  const repos = new Map(
+    (
+      await db.mountedEntry.findMany({
+        where: { item: { in: rows.map((x) => x.id) }, repo: { not: null } },
+      })
+    ).map((e) => [e.item, e.repo]),
+  )
+  return rows.map((x) => ({
+    ...x,
+    size: Number(x.size),
+    level,
+    star: stars.has(x.id),
+    repo: repos.get(x.id) ?? null,
+  }))
 }
 
 // Browsing ------------------------------------------------------------------------------------
@@ -190,7 +204,7 @@ export async function command(me: User, b: Command) {
   const linking = ['link', 'unlink', 'links'].includes(b.op)
   // Editing checks its own capabilities, so viewers get a clear refusal rather than "unavailable".
   const level =
-    ['detail', 'star', 'notify'].includes(b.op) || linking || editingOps.has(b.op)
+    ['detail', 'star', 'notify', 'digest', 'sizes'].includes(b.op) || linking || editingOps.has(b.op)
       ? 1
       : b.op === 'purge'
         ? 3
@@ -215,6 +229,16 @@ export async function command(me: User, b: Command) {
     }
     case 'links':
       return linksOf(db, x.id)
+    // Desktop sync: a file's current digest, and folder sizes for choosing what to sync.
+    case 'digest': {
+      check(m.sync, 'Desktop sync is turned off for this mounted folder', 403)
+      check(x.kind === 'file', 'Only files are synchronized', 400)
+      const base = await mounted.connect(m)
+      return { id: x.id, head: x.head, digest: await mounted.digest(base, x) }
+    }
+    case 'sizes':
+      check(x.kind === 'folder', 'Choose a folder', 400)
+      return mounted.sizes(m, x)
     case 'link': {
       check(x.head > 0, 'File unavailable', 404)
       // The link serves only this exact version; a later change on the host ends it.
@@ -362,6 +386,7 @@ const settings = z.object({
   versionCount: z.int().min(1).max(1000).default(30),
   versionDays: z.int().min(1).max(3650).default(30),
   versionShare: z.int().min(0).max(90).default(10),
+  sync: z.boolean().default(true),
 })
 /** Partial settings for update. No defaults, so omitted fields keep their current values. */
 const changes = z
@@ -377,6 +402,7 @@ const changes = z
     versionCount: z.int().min(1).max(1000),
     versionDays: z.int().min(1).max(3650),
     versionShare: z.int().min(0).max(90),
+    sync: z.boolean(),
   })
   .partial()
 const member = z.object({ user: z.string().min(1), edit: z.boolean().default(false) })

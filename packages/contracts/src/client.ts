@@ -19,6 +19,8 @@ export type Item = {
   comment?: boolean
   /** Live (simultaneous) editing is on for this native file. */
   live?: boolean
+  /** A Git repository found in a mounted folder: a work tree (.git directory) or a bare repository. */
+  repo?: 'work' | 'bare' | null
 }
 /** A mounted folder the current user can open. Level: Viewer 1, Editor 2, Administrator 3. */
 export type MountSummary = {
@@ -30,6 +32,17 @@ export type MountSummary = {
   seen: string
   level: number
   error: string | null
+  /** Desktop apps may sync this mount. */
+  sync: boolean
+}
+/** Indexed size of a mounted folder and its child folders, for choosing what to sync. */
+export type FolderSizes = {
+  id: string
+  size: number
+  files: number
+  folders: { id: string; name: string; size: number; files: number; repo?: 'work' | 'bare' | null }[]
+  /** False when the mount hasn't finished a full scan or the count stopped at its limit. */
+  complete: boolean
 }
 /** One page of a mounted folder, read from the host filesystem. */
 export type Listing = {
@@ -77,6 +90,7 @@ export type MountRow = {
   versionDays: number
   versionShare: number
   versionBytes: number
+  sync: boolean
 }
 export type MountAdmin = {
   roots: string[]

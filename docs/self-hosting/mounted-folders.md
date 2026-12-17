@@ -12,7 +12,7 @@ MOUNT_ROOTS=media=/mounts/media,storage=/mounts/storage
 
 Names use lowercase letters, digits and hyphens, up to 32 characters. Paths must be absolute and must not overlap each other. Mounts store the root name plus a path relative to it, so a root can move to a new container path by changing only this setting. Users never see absolute server paths. An invalid value stops mounted-folder requests with a server error until it is corrected. DevDrive refuses any directory that overlaps its internal storage (`BLOB_ROOT` and `REPO_ROOT`) or an existing mount.
 
-Bind each root into **both** the web and worker services at the same container path. Compose already passes `MOUNT_ROOTS` to those two services. Uncomment and adapt the example binds in `compose.yaml`:
+Bind each root into the web and worker services at the same container path. Compose already passes `MOUNT_ROOTS` to them and to the git service. To browse and clone Git repositories found in mounted folders, also bind each root into the git service at the same path, always read-only (`:ro`). Uncomment and adapt the example binds in `compose.yaml`:
 
 ```yaml
 volumes:
@@ -30,14 +30,14 @@ The containers run as the `node` user (UID 1000 in the official Node image). Doc
 - **Read-only** — Bind with `:ro`, or choose the **Read-only** access mode when registering. The host files must be readable by UID 1000.
 - **Writable** — Bind with `:rw` and grant UID 1000 write access to the directory and its contents. DevDrive creates a reserved `.devdrive` directory inside each writable mount. That directory holds the identity marker, upload staging and trash on the same filesystem.
 
-New files are created with mode 0644. Replaced files keep the original file's mode. Ownership follows the container user. Symbolic links and special files are never shown or followed. Hidden files (names starting with `.`) are hidden by default and can be enabled per mount. `.devdrive` is always hidden and reserved.
+New files are created with mode 0644. Replaced files keep the original file's mode. Ownership follows the container user. Symbolic links and special files are never shown or followed. Hidden files (names starting with `.`) are hidden by default and can be enabled per mount. `.devdrive` is always hidden and reserved. `.git` is always hidden, too (see [Git repositories](#git-repositories)).
 
 ## Register a folder
 
 Open **Administration → Storage → Mounted folders → Add mount**, or use **Add mount** in the Drive sidebar.
 
 1. Choose a directory inside a configured root. The picker shows availability, free space and whether the location is writable.
-2. Set a display name, the access mode, hidden files, automatic updates, trash retention (30 days by default), version history (on, 30 versions, 30 days and 10% of the disk by default) and **Allow public links** (off by default). DevDrive refuses **Read and write** when the container cannot write to the directory.
+2. Set a display name, the access mode, hidden files, automatic updates, trash retention (30 days by default), version history (on, 30 versions, 30 days and 10% of the disk by default), **Allow public links** (off by default) and **Allow desktop sync** (on by default). DevDrive refuses **Read and write** when the container cannot write to the directory.
 3. Add members as Viewer or Editor. Editors require writable mode. Administrators always have access and are not listed.
 4. Review and confirm. The folder opens immediately while the worker indexes metadata in the background.
 
@@ -46,6 +46,8 @@ Open **Administration → Storage → Mounted folders → Add mount**, or use **
 | Browse, search, preview, download and star                         | Yes           | Yes    | Yes    |
 | Comment, see activity and notify other members                     | Yes           | Yes    | Yes    |
 | Copy out to My Drive or another mount                              | Yes           | Yes    | Yes    |
+| Sync to the desktop app (download)                                 | Yes           | Yes    | Yes    |
+| Browse and clone Git repositories                                  | Yes           | Yes    | Yes    |
 | Upload, create folders, rename, move, duplicate, trash and restore | Yes           | Yes    | No     |
 | Create and edit documents, spreadsheets and presentations          | Yes           | Yes    | No     |
 | Save, name and restore versions                                    | Yes           | Yes    | No     |
@@ -57,7 +59,7 @@ Open **Administration → Storage → Mounted folders → Add mount**, or use **
 
 Read-only mode blocks writes for everyone, including administrators. Access is checked on every request, so a removed grant or disabled mount blocks the next browse, download or preview immediately. Files already downloaded stay on that device.
 
-Current limitations: repositories cannot be stored inside mounts, live editing is unavailable for mounted documents, and desktop sync skips mounts. Mounted content does not count toward personal quotas. Copies into My Drive count toward the quota of the person who owns the destination folder.
+See [Compared with My Drive](#compared-with-my-drive) for what works differently. Mounted content does not count toward personal quotas. Copies into My Drive count toward the quota of the person who owns the destination folder.
 
 **Unregistering never deletes host files.** It removes DevDrive metadata, grants, stars, trash records, comments, notifications, search index entries and public links. The `.devdrive` directory, including any trashed files, remains on the host for the operator to inspect or remove.
 
@@ -113,7 +115,48 @@ Public links are off for every mount until an administrator turns on **Allow pub
 
 A transfer first plans every file and folder, then checks free space on the destination mount or the destination owner's quota. It copies each file through staging (`.devdrive/uploads` on a mount), verifies the SHA-256 of the copy and confirms the source did not change, then places it. A move trashes the originals only after every file has been copied and verified. Originals go to DevDrive trash on their own storage, so a move can be undone by restoring them. Access is checked again for every slice of work. Progress appears at the top of Drive, where the person who started a transfer can cancel it. Canceling or a failure removes partial copies.
 
-Copying out of a read-only mount is allowed. Moving out of one, moving a mount's root folder and copying repositories into a mount are refused. Folders that contain them are skipped for copies and refused for moves. Documents, spreadsheets and presentations copied into a mount become `.devdoc`, `.devsheet` and `.devslides` files. Copied out to My Drive, they are validated and become ordinary DevDrive documents.
+Copying out of a read-only mount is allowed. Moving out of one, moving a mount's root folder and copying repositories into a mount are refused. Folders that contain them are skipped for copies and refused for moves. Git repositories found in a mount follow the same rule: a copy of a work tree takes its files but not its Git history, a bare repository is skipped (clone it instead), and moving either to other storage is refused so the history is never sent to trash. Documents, spreadsheets and presentations copied into a mount become `.devdoc`, `.devsheet` and `.devslides` files. Copied out to My Drive, they are validated and become ordinary DevDrive documents.
+
+## Desktop sync
+
+The desktop app can keep mounted folders on a computer, beside My Drive folders. Open **Settings → Sync** in the app. Under **Mounted folders**, each mount you can open is listed with its size and file count from DevDrive's index. Expand a mount to see the folders inside it with their sizes, then tick a whole mount or any folders inside it. Nothing downloads until you choose **Apply changes** and confirm. Ticking a folder covers everything inside it.
+
+Files sync to `~/DevDrive/<account>/<mount name>/<path>`. They download with a checksum check, as in My Drive.
+
+- **Editors on writable mounts** upload new and changed files. The replaced content is kept in the mount's [version history](#documents-and-version-history), or in its trash when version history is off.
+- **Read-only mounts and Viewers** only download. Local changes there wait as **files need review** and are never uploaded.
+- **Deletions never propagate**, in either direction.
+- **Docs, Sheets and Slides** are not synced. Edit them in DevDrive.
+- **Git internals** (`.git` and bare repositories) are never synced.
+
+DevDrive hashes a mounted file the first time a desktop asks for it and caches the result until the file changes. If a file changes on the host while it is being read, that file waits until the next sync, and everything else keeps syncing. If a mount is offline, or an administrator turns off **Allow desktop sync** for it, the app shows **Waiting** with the mount's name. It keeps the local copies and leaves them untouched until the mount is back. Turning sync off doesn't delete anything from computers that already synced. Sizes say **At least** until the worker finishes the mount's first full scan.
+
+## Git repositories
+
+DevDrive recognizes Git repositories that already exist in mounted folders: a folder containing a `.git` directory (a work tree), or a bare repository. Drive marks them **Git repository**, and they appear under **Repositories** for everyone who can open the mount.
+
+- **Work trees** open as ordinary folders of files. **Open repository** shows the Git view.
+- **Bare repositories** open straight in the Git view, because they have no files to browse.
+
+The Git view shows the code on the repository's `HEAD` branch (or any other branch), commits, branches, tags and the README. It is marked **Read-only** and has no merge queue, releases or settings.
+
+Anyone who can open the mount can clone with their usual access token or SSH key:
+
+- HTTPS: `<origin>/git/_mount/<item-id>.git`
+- SSH: `ssh://git@<host>:2222/_mount/<item-id>.git`
+
+Pushes are always refused; commit on the host instead. Removing someone's access or disabling the mount stops their next clone or fetch.
+
+Repositories on the host belong to whoever controls the host, so DevDrive doesn't trust their configuration:
+
+- Git runs with no global or system config and with hooks, fsmonitor and replace objects turned off.
+- `upload-pack` serves only the advertised refs.
+- DevDrive never creates, initializes or changes a mounted repository.
+- A `.git` file (linked worktrees, submodules), a symlinked `.git`, or a repository that borrows objects from elsewhere (`objects/info/alternates`, `commondir`) is not treated as a repository.
+- `.git` is never listed, searched, synced or copied, even when the mount shows hidden files.
+- A bare repository's contents are never listed.
+
+Git access needs the git service bind described in [Configure storage roots](#configure-storage-roots).
 
 ## Conflicts and trash
 
@@ -136,3 +179,30 @@ Interrupted operations, saves included, are recorded before they touch the host.
 Administration shows each mount's filesystem capacity, deduplicated when several mounts share a filesystem, plus trash and version history usage per mount. Mounted capacity is separate from My Drive quotas.
 
 The DevDrive backup (`scripts/backup`) captures mount registrations, grants, stars, tags, trash records and other metadata in PostgreSQL. It **does not** copy host files, `.devdrive` trash, `.devdrive/versions` or upload staging. Version history lives on the host, so host backups of the mounted directory carry it, as long as they include `.devdrive`. Version records in PostgreSQL point to those files; a version whose file is missing after a restore shows as unavailable. Back up mounted directories with host tools on their own schedule. After restoring DevDrive, mount the same host directories at the same container paths. Then trust each filesystem that reports an unexpected identity, and rescan.
+
+## Compared with My Drive
+
+| Feature                                   | My Drive                                     | Mounted folders                                                                                         |
+| ----------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Browse, preview, download, star and tags  | Yes                                          | Yes. Large folders load 500 entries at a time; sorting applies to the entries loaded so far             |
+| Search by name, tag and content           | Yes                                          | Yes, once the worker has indexed the file                                                               |
+| Comments, mentions and activity           | Yes                                          | Yes. Changes made on the host show as **Changed on the host**                                           |
+| Docs, Sheets and Slides                   | Live editing with others                     | Editing with drafts and **Save version**; no live editing                                               |
+| Version history                           | Every upload and save                        | Whenever DevDrive replaces content; host edits overwritten on the host are not kept                     |
+| Access                                    | Owner shares with people                     | Administrators grant Viewer or Editor per mount; **Share** lists members and sends **Notify**           |
+| Public links                              | Yes                                          | Per mount, off by default; 24-hour file links                                                           |
+| Upload, rename, move, trash and restore   | Yes                                          | Editors on writable mounts                                                                              |
+| Copy and move between storage             | Yes                                          | Yes, as background transfers                                                                            |
+| **Move to…** and **Copy to…** folder list | Every folder                                 | Mount roots and the mounted folders already opened                                                      |
+| Desktop sync                              | Top-level folders                            | A whole mount or any folder inside it; Editors upload, deletions never propagate                        |
+| Git repositories                          | Create, push, merge queue, releases, protection | Existing repositories only: browse and clone, read-only                                              |
+| Storage limits                            | Personal quota                               | The host filesystem's free space                                                                        |
+| Backups                                   | `scripts/backup` includes files              | Host tools; `scripts/backup` covers metadata only                                                       |
+
+Not yet available in mounted folders, and planned as future work:
+
+- Live editing of Docs, Sheets and Slides.
+- Pushing to, or merge queues and releases for, repositories found in mounts, and creating repositories in mounts.
+- Choosing any mounted folder in the **Move to…** and **Copy to…** list without opening it first.
+- Sorting and filtering a large folder across pages that haven't loaded yet. Search covers the whole mount.
+- Folder sizes measured on disk rather than from DevDrive's index.

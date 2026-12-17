@@ -35,6 +35,7 @@ const models: Record<string, Spec> = {
   },
   grant: { key: ['item', 'user'] },
   favorite: { key: ['user', 'item'] },
+  credential: { key: ['id'], defaults: () => ({ write: false }) },
   revision: {
     key: ['item', 'number'],
     unique: [['item', 'request']],
@@ -132,13 +133,22 @@ const models: Record<string, Spec> = {
       versionDays: 30,
       versionShare: 10,
       versionBytes: 0n,
+      sync: true,
       created: new Date(),
     }),
   },
   mountGrant: { key: ['mount', 'user'], defaults: () => ({ edit: false }) },
   mountedEntry: {
     key: ['item'],
-    defaults: () => ({ size: 0n, mode: 0, scanned: null, missing: null }),
+    defaults: () => ({
+      size: 0n,
+      mode: 0,
+      scanned: null,
+      missing: null,
+      repo: null,
+      digest: null,
+      hashed: null,
+    }),
   },
   mountTrashEntry: {
     key: ['id'],

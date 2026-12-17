@@ -252,6 +252,16 @@ it('routes to settings, repositories, files, editors and missing items', async (
   expect(ui.$('#repo')).not.toBeNull()
 })
 
+it('opens a Git repository in a mounted folder as a repository or as its files', async () => {
+  items = [item({ id: 'w', name: 'app', kind: 'folder', mount: 'm', repo: 'work' })]
+  history.replaceState({}, '', '/repositories/w')
+  await ui.render(<App />)
+  expect(ui.$('#repo')!.textContent).toBe('app')
+  await act(async () => seen.shell.go('/files/w'))
+  expect(ui.$('#repo')).toBeNull()
+  expect(ui.$('#drive')).not.toBeNull()
+})
+
 it('toggles the folder tree, leaving non-drive pages for All files', async () => {
   history.replaceState({}, '', '/settings/security')
   await ui.render(<App />)

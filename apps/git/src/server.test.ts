@@ -41,6 +41,20 @@ vi.mock('./repository', () => ({
     h.procs.push(proc)
     return proc
   }),
+  mountedRepository: vi.fn(async (repo: { path: string }) => {
+    if (repo.path === 'gone') throw Error('Missing repository')
+    return '/mounts/media/' + repo.path + '/.git'
+  }),
+  packMounted: vi.fn(() => {
+    const proc = {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: { resume: vi.fn() },
+      kill: vi.fn(),
+    }
+    h.procs.push(proc)
+    return proc
+  }),
 }))
 
 const repository = await import('./repository')
@@ -209,5 +223,72 @@ describe('requests', () => {
     expect(res.statusCode).toBe(200)
     expect(res.writableEnded).toBe(true)
     expect(res.text).toBe('001e# service=git-upload-pack\n0000')
+  })
+})
+
+describe('repositories in mounted folders', () => {
+  const where = { root: 'media', path: 'code/app', bare: false, device: '1', inode: '42' }
+  const header = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64')
+  const mounted = (url: string, value: unknown = where, body: string[] = []) => {
+    const req = request(url, body)
+    ;(req.headers as Record<string, string>)['x-devdrive-repo'] = header(value)
+    return req
+  }
+
+  test('clones run hardened upload-pack against the resolved Git directory', async () => {
+    const res = await serve(mounted('/_mount/git-upload-pack/info'))
+    expect(repository.mountedRepository).toHaveBeenCalledWith(where)
+    expect(repository.repository).not.toHaveBeenCalled()
+    expect(repository.pack).not.toHaveBeenCalled()
+    expect(repository.packMounted).toHaveBeenCalledWith('/mounts/media/code/app/.git', [
+      '--stateless-rpc',
+      '--advertise-refs',
+    ])
+    expect(res.headers['content-type']).toBe('application/x-git-upload-pack-advertisement')
+    h.procs[0].stdout.end('refs')
+    await finished(res)
+    expect(res.text).toBe('001e# service=git-upload-pack\n0000refs')
+  })
+
+  test('pushes are refused before anything is resolved', async () => {
+    for (const mode of ['info', 'rpc']) {
+      const res = await serve(mounted('/_mount/git-receive-pack/' + mode))
+      expect(res.statusCode).toBe(409)
+    }
+    expect(repository.mountedRepository).not.toHaveBeenCalled()
+    expect(repository.packMounted).not.toHaveBeenCalled()
+    expect(repository.pack).not.toHaveBeenCalled()
+  })
+
+  test('a missing, malformed or oversized location is refused', async () => {
+    const bad = [
+      undefined,
+      { ...where, root: '' },
+      { ...where, bare: 'no' },
+      { ...where, path: 'x'.repeat(5000) },
+      { ...where, inode: undefined },
+    ]
+    for (const value of bad) {
+      const req = request('/_mount/git-upload-pack/info')
+      if (value !== undefined) (req.headers as Record<string, string>)['x-devdrive-repo'] = header(value)
+      expect((await serve(req)).statusCode).toBe(409)
+    }
+    const garbage = request('/_mount/git-upload-pack/info')
+    ;(garbage.headers as Record<string, string>)['x-devdrive-repo'] = 'not base64 json'
+    expect((await serve(garbage)).statusCode).toBe(409)
+    expect(repository.mountedRepository).not.toHaveBeenCalled()
+  })
+
+  test('a repository that cannot be resolved returns 409 without starting git', async () => {
+    const res = await serve(mounted('/_mount/git-upload-pack/rpc', { ...where, path: 'gone' }))
+    expect(res.statusCode).toBe(409)
+    expect(repository.packMounted).not.toHaveBeenCalled()
+  })
+
+  test('the location header still needs the shared secret', async () => {
+    const req = request('/_mount/git-upload-pack/info', [], 'wrong')
+    ;(req.headers as Record<string, string>)['x-devdrive-repo'] = header(where)
+    expect((await serve(req)).statusCode).toBe(403)
+    expect(repository.mountedRepository).not.toHaveBeenCalled()
   })
 })

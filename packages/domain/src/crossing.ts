@@ -107,6 +107,8 @@ export async function transferCommand(me: User, op: string, raw: Record<string, 
     if (x.mount) {
       const m = await db.mount.findUniqueOrThrow({ where: { id: x.mount } })
       check(m.available, 'A mounted folder in this selection is unavailable. Try again later.', 503)
+      const entry = await db.mountedEntry.findUnique({ where: { item: x.id } })
+      check(entry?.repo !== 'bare', 'Clone repositories instead of copying them', 400)
       if (kind === 'move') {
         check(x.id !== m.item, 'Move the mount itself in Administration', 400)
         check(m.writable, 'Items in a read-only mounted folder can only be copied', 409)

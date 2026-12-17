@@ -717,7 +717,7 @@ export function Drive({
           }}
         >
           {rows.map((x, i) => {
-            const Icon = icons[x.kind as keyof typeof icons]
+            const Icon = x.repo ? GitBranch : icons[x.kind as keyof typeof icons]
             return (
               <article
                 aria-label={x.name}
@@ -795,7 +795,13 @@ export function Drive({
                     <CloudOff className="state" aria-label="Offline" />
                   )}
                   <small>
-                    <span>{isRoot(x) ? 'Mounted folder' : kinds[x.kind as keyof typeof kinds]}</span>
+                    <span>
+                      {isRoot(x)
+                        ? 'Mounted folder'
+                        : x.repo
+                          ? 'Git repository'
+                          : kinds[x.kind as keyof typeof kinds]}
+                    </span>
                     <time dateTime={x.updated} title={new Date(x.updated).toLocaleString()}>
                       {day(x.updated)}
                     </time>
@@ -1150,6 +1156,12 @@ export function Drive({
                     </button>
                     {current.length === 1 && (
                       <>
+                        {selectedOne.repo === 'work' && (
+                          <button onClick={() => go('/repositories/' + selectedOne.id)}>
+                            <GitBranch />
+                            Open repository
+                          </button>
+                        )}
                         {selectedOne.kind === 'file' && (
                           <a href={media(selectedOne, '&save')}>
                             <Download />

@@ -5,12 +5,33 @@ import { readdir, lstat, mkdir, writeFile, readFile, open, rename, link, unlink 
 import { createHash, randomUUID } from 'node:crypto'
 import { authorized, origin, sessionEpoch } from './oauth'
 import { plan, safeSegment, unique, type RecordState } from '../../../packages/sync/src/planner'
-import type { State, Item, Detail } from '../../../packages/contracts/src/client'
+import type { State, Item, Detail, Listing } from '../../../packages/contracts/src/client'
 type Manifest = {
+  /** Top-level My Drive folders. */
   folders: string[]
+  /** Folders in mounted folders: a whole mount (its root folder) or any folder inside one. */
+  mounted?: string[]
   paused: boolean
   files: Record<string, RecordState>
   cursor: number
+}
+/** Docs, Sheets and Slides stored on a host are edited in DevDrive, not synchronized. */
+const NATIVE_FILE = /\.dev(doc|sheet|slides)$/i
+/** Lists every page of a mounted folder, refusing to read an offline mount as empty. */
+async function browseAll(id: string) {
+  const out: Item[] = []
+  let after = '',
+    first: Listing | undefined
+  for (;;) {
+    const page = await api<Listing>(
+      'browse/' + id + (after ? '?after=' + encodeURIComponent(after) : ''),
+    )
+    if (!page.mount.available) throw Error(page.mount.name + ' is offline')
+    first ??= page
+    out.push(...page.items.filter((x) => x.parent === page.folder))
+    if (!page.next || page.next === after) return { first, children: out }
+    after = page.next
+  }
 }
 let watcher: FSWatcher | undefined,
   watched = '',
@@ -152,92 +173,186 @@ export async function sync(folders?: string[], paused?: boolean) {
         await directory(base)
         await mkdir(root, { recursive: true })
       }
-      m.folders = folders
+      // Top-level My Drive folders are in the inventory; anything else must be a mounted folder.
+      const drive = new Set(
+        state.items.filter((x) => x.kind === 'folder' && !x.parent && !x.mount).map((x) => x.id),
+      )
+      m.folders = folders.filter((id) => drive.has(id))
+      const chains = new Map<string, string[]>()
+      for (const id of folders.filter((f) => !drive.has(f))) {
+        const changed = Error('Folder access changed · select folders again')
+        const page = await api<Listing>('browse/' + id + '?limit=1').catch(() => {
+          throw changed
+        })
+        const at = page.items.findIndex((x) => x.id === id)
+        if (page.folder !== id || at < 0 || !page.items[at].mount) throw changed
+        chains.set(
+          id,
+          page.items.slice(0, at + 1).map((x) => x.id),
+        )
+      }
+      // A folder inside another selected folder is already covered by it.
+      m.mounted = [...chains.keys()].filter(
+        (id) =>
+          !chains
+            .get(id)!
+            .slice(0, -1)
+            .some((a) => chains.has(a)),
+      )
     }
     if (paused !== undefined) m.paused = paused
     if (folders || paused !== undefined) await save()
-    if (!m.paused && m.folders.length) {
+    if (!m.paused && (m.folders.length || m.mounted?.length)) {
       await directory(base)
       await directory(root)
       let holds = 0
-      const items = state.items.filter(
-        // Mounted folders are not synchronized yet; they need opt-in selective sync first.
-        (t) => !t.trashed && !t.mount && !t.name.startsWith('.') && !t.name.includes('.devdrive-'),
-      )
-      async function walk(folder: Item, dir: string) {
-        const nodes = items.filter((x) => x.parent === folder.id)
+      const waiting: string[] = []
+      const shown = (t: Item) => !t.trashed && !t.name.startsWith('.') && !t.name.includes('.devdrive-')
+      // My Drive folders come from the inventory; mounted folders are read page by page.
+      const items = state.items.filter((t) => shown(t) && !t.mount)
+      type Source = {
+        mounted: boolean
+        children: (folder: Item) => Promise<Item[]>
+        digest: (x: Item) => Promise<string>
+      }
+      const drive: Source = {
+        mounted: false,
+        children: async (folder) => items.filter((x) => x.parent === folder.id),
+        digest: async (x) =>
+          (await api<Detail>('items', { op: 'detail', id: x.id })).revisions.find(
+            (v) => v.number === x.head,
+          )?.digest || '',
+      }
+      const host: Source = {
+        mounted: true,
+        children: async (folder) => (await browseAll(folder.id)).children.filter(shown),
+        digest: async (x) => (await api<{ digest: string }>('items', { op: 'digest', id: x.id })).digest,
+      }
+      async function walk(folder: Item, dir: string, source: Source) {
+        const nodes = await source.children(folder)
         unique(nodes.map((n) => n.name))
         await mkdir(dir, { recursive: true })
         await directory(dir)
-        const local = (await readdir(dir)).filter((n) => !n.startsWith('.') && !n.includes('.devdrive-'))
+        const local = (await readdir(dir)).filter(
+          (n) =>
+            !n.startsWith('.') && !n.includes('.devdrive-') && !(source.mounted && NATIVE_FILE.test(n)),
+        )
         unique([...new Set([...local, ...nodes.map((n) => n.name)])])
         for (const nested of nodes.filter((x) => x.kind === 'folder'))
-          await walk(nested, join(dir, safeSegment(nested.name)))
+          await walk(nested, join(dir, safeSegment(nested.name)), source)
         for (const name of new Set([...nodes.map((n) => n.name), ...local])) {
           const x = nodes.find((n) => n.name === name)
           if (x && x.kind !== 'file') continue
-          const to = join(dir, safeSegment(name)),
-            prev = m.files[to]
-          const stat = local.includes(name) ? await lstat(to) : null
-          if (stat && !stat.isFile()) continue
-          const hash = stat ? await digest(to) : undefined
-          const remote = x
-            ? prev?.id === x.id && prev.head === x.head
-              ? prev
-              : {
-                  id: x.id,
-                  head: x.head,
-                  digest:
-                    (await api<Detail>('items', { op: 'detail', id: x.id })).revisions.find(
-                      (v) => v.number === x.head,
-                    )?.digest || '',
-                }
-            : undefined
-          if (activeEpoch !== sessionEpoch()) throw Error('Session changed')
-          const op = plan(prev, hash, remote)
-          if (op === 'hold') {
+          try {
+            const op = await file(folder, dir, name, x, source, local.includes(name))
+            if (op === 'hold') holds++
+            else if (op) {
+              activity = [op + ' · ' + name, ...activity].slice(0, 20)
+              await save()
+            }
+          } catch (e) {
+            // A mounted file the host is changing, or one that can't be read, waits for the next
+            // cycle instead of stopping every other file.
+            if (!source.mounted || (e as Error).message === 'Session changed') throw e
             holds++
-            continue
           }
-          if (op === 'upload' && folder.level > 1 && hash)
-            m.files[to] = await push(to, folder.id, name, hash, x)
-          else if ((op === 'conflict' || op === 'download') && remote && x) {
-            if (hash) {
-              const ready = to + '.devdrive-ready-' + randomUUID()
-              await pull(x, ready, remote.digest)
-              if ((await digest(to)) !== hash) throw Error('File changed during download')
-              await link(
-                to,
-                to + '.devdrive-' + (op === 'conflict' ? 'conflict-' : 'previous-') + randomUUID(),
-              )
-              await rename(ready, to)
-            } else await pull(x, to, remote.digest)
-            m.files[to] = remote
-          } else if (op === 'record' && remote) {
-            m.files[to] = remote
-            continue
-          } else {
-            holds++
-            continue
-          }
-          activity = [op + ' · ' + name, ...activity].slice(0, 20)
-          await save()
         }
       }
+      /** Plans and applies one file. Returns the transfer made, 'hold', or nothing. */
+      async function file(
+        folder: Item,
+        dir: string,
+        name: string,
+        x: Item | undefined,
+        source: Source,
+        present: boolean,
+      ) {
+        const to = join(dir, safeSegment(name)),
+          prev = m.files[to]
+        const stat = present ? await lstat(to) : null
+        if (stat && !stat.isFile()) return
+        const hash = stat ? await digest(to) : undefined
+        const remote = x
+          ? prev?.id === x.id && prev.head === x.head
+            ? prev
+            : { id: x.id, head: x.head, digest: await source.digest(x) }
+          : undefined
+        if (activeEpoch !== sessionEpoch()) throw Error('Session changed')
+        const op = plan(prev, hash, remote)
+        if (op === 'hold') return 'hold'
+        if (op === 'upload' && folder.level > 1 && hash)
+          m.files[to] = await push(to, folder.id, name, hash, x)
+        else if ((op === 'conflict' || op === 'download') && remote && x) {
+          if (hash) {
+            const ready = to + '.devdrive-ready-' + randomUUID()
+            await pull(x, ready, remote.digest)
+            if ((await digest(to)) !== hash) throw Error('File changed during download')
+            await link(
+              to,
+              to + '.devdrive-' + (op === 'conflict' ? 'conflict-' : 'previous-') + randomUUID(),
+            )
+            await rename(ready, to)
+          } else await pull(x, to, remote.digest)
+          m.files[to] = remote
+        } else if (op === 'record' && remote) {
+          m.files[to] = remote
+          return
+        } else return 'hold'
+        return op
+      }
       const roots = items.filter((x) => m.folders.includes(x.id) && x.kind === 'folder' && !x.parent)
-      unique(roots.map((x) => x.name))
+      // Mounted selections sync under the mount's name, beside the My Drive folders.
+      const selected: { folder: Item; dir: string; top: string }[] = []
+      for (const id of m.mounted ?? []) {
+        let page: Listing
+        try {
+          page = await api<Listing>('browse/' + id + '?limit=1')
+        } catch {
+          waiting.push('a mounted folder is unavailable')
+          continue
+        }
+        const s = page.mount
+        if (!s.available) waiting.push(s.name + ' is offline')
+        else if (!s.sync) waiting.push('sync is off for ' + s.name)
+        if (!s.available || !s.sync) continue
+        const at = page.items.findIndex((x) => x.id === id)
+        if (page.folder !== id || at < 0) {
+          waiting.push('a mounted folder is unavailable')
+          continue
+        }
+        const chain = page.items.slice(0, at + 1)
+        selected.push({
+          folder: chain[at],
+          dir: join(root, ...chain.map((n) => safeSegment(n.name))),
+          top: chain[0].name,
+        })
+      }
+      unique([...roots.map((x) => x.name), ...new Set(selected.map((s) => s.top))])
       if (m.cursor && !folders) for (const f of roots) await directory(join(root, safeSegment(f.name)))
       if (roots.length !== m.folders.length) throw Error('Folder access changed · select folders again')
-      for (const f of roots) await walk(f, join(root, safeSegment(f.name)))
+      for (const f of roots) await walk(f, join(root, safeSegment(f.name)), drive)
+      for (const s of selected)
+        try {
+          await walk(s.folder, s.dir, host)
+        } catch (e) {
+          if ((e as Error).message === 'Session changed') throw e
+          waiting.push(s.folder.name + ': ' + (e as Error).message)
+        }
       observe(root)
       m.cursor = state.cursor || 1
       await save()
-      status = holds ? holds + ' files need review' : 'Up to date'
+      status =
+        [
+          holds ? holds + ' files need review' : '',
+          waiting.length ? 'Waiting: ' + waiting.join(', ') : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || 'Up to date'
     } else {
       unwatch()
       status = m.paused ? 'Paused' : 'Choose folders'
     }
-    return { root, folders: m.folders, paused: m.paused, status, activity }
+    return { root, folders: [...m.folders, ...(m.mounted ?? [])], paused: m.paused, status, activity }
   } finally {
     busy = false
   }

@@ -479,8 +479,8 @@ export default function App() {
             <button onClick={() => go('/files')}>Back to all files</button>
           </Empty>
         </main>
-      ) : x && x.kind !== 'folder' ? (
-        x.kind === 'repo' ? (
+      ) : x && (x.kind !== 'folder' || (x.repo && view === 'repositories')) ? (
+        x.kind === 'repo' || x.repo ? (
           <Repository {...props} x={x} key={x.id} />
         ) : x.kind === 'file' ? (
           <Viewer {...props} back={lastDrive.current} x={x} key={x.id + x.head} />

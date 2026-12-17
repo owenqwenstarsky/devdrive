@@ -53,3 +53,9 @@ The migration adds the `EditorRoom`, `EditorUpdate`, `Notification` and `Prefere
 Live editing keeps shared changes in `EditorRoom` and `EditorUpdate` until someone chooses Save version. Before an upgrade, ask editors to choose Save version on each live file. Then stop the web process, which hosts the live rooms, so no update arrives while the migration runs. Connected editors show "Reconnecting" and keep their unsent changes in the browser or the desktop cache, then send them when the server is back. Changes from an older generation of a room are rejected rather than applied, so restoring a version during the upgrade window cannot silently mix content.
 
 Live rooms run inside the web process, so run one web instance per deployment. A second instance would host its own rooms and its editors would not see each other. Set `DEVDRIVE_EDITOR_FLAGS`, for example `doc:collab=0`, to stop new live sessions for a kind of file. Rooms that are already live keep working until someone turns live editing off.
+
+## Mounted folder sync and Git (migration 0007, release 0.2)
+
+The migration adds the **Allow desktop sync** setting to mounts (on for every existing mount) and, per mounted entry, the Git repository kind and a cached content digest. It changes no host files. Repositories in existing mounts are recognized as their folders are next listed: when someone opens them, or at the next full reconciliation (every 6 hours, or **Rescan**). To browse and clone those repositories, bind each storage root into the `git` service read-only, as described in [Mounted folders](mounted-folders.md#configure-storage-roots).
+
+Desktop apps from 0.2 need a 0.2 server. Update the server first. Older desktop apps keep working with a 0.2 server.

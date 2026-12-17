@@ -6,9 +6,10 @@ import type { Item, MountSummary, State, TransferInfo } from '../../../contracts
 import { Shell } from '../../../ui/src/Shell'
 import { day } from '../../../ui/src/Parts'
 import { Drive } from '../drive/Drive'
-import { collisions, crossing, destinations, filter, targets } from '../drive/model'
+import { collisions, crossing, destinations, filter, isRepository, link, targets } from '../drive/model'
 import { describe as transferText } from '../drive/Transfers'
 import { MountDialog } from './MountDialog'
+import { MountSync, describeSize } from './MountSync'
 
 const uploads = vi.hoisted(() => [] as unknown[][])
 vi.mock('../../../contracts/src/client', async (actual) => ({
@@ -52,6 +53,7 @@ const summary = (over: Partial<MountSummary> = {}): MountSummary => ({
   seen: '2026-01-01T00:00:00Z',
   level: 1,
   error: null,
+  sync: true,
   ...over,
 })
 const state = (items: Item[], mounts: MountSummary[], admin = false): State => ({
@@ -162,6 +164,19 @@ describe('model', () => {
     )
     expect(transferText({ ...t, state: 'done', skipped: 2 })).toBe('Copied 3 files · 2 skipped')
   })
+  it('lists Git repositories in mounted folders with the Repositories', () => {
+    const work: Item = { ...base, id: 'w', name: 'app', parent: 'root', repo: 'work' }
+    const bare: Item = { ...base, id: 'b', name: 'lib.git', parent: 'root', repo: 'bare' }
+    const repo: Item = { ...base, id: 'r', name: 'mine', kind: 'repo', mount: null, owner: 'me' }
+    expect(isRepository(work) && isRepository(bare) && isRepository(repo)).toBe(true)
+    expect(isRepository(base) || isRepository(a)).toBe(false)
+    expect(filter([base, a, work, bare, repo], 'repositories', undefined, 'me', '', '', 'Name')).toEqual(
+      [work, bare, repo],
+    )
+    // A work tree is still a folder of files; a bare repository has none, so it opens as a repository.
+    expect(link(work)).toBe('/files/w')
+    expect(link(bare)).toBe('/repositories/b')
+  })
   it('finds collisions case-insensitively and same-mount destinations', () => {
     expect(collisions([a], 'root', ['a.txt', 'b.txt'])).toEqual(['a.txt'])
     expect(destinations([base, sub, a, mine], [a]).map((x) => x.id)).toEqual(['root', 'sub'])
@@ -209,6 +224,21 @@ describe('mounted folders in Drive', () => {
     )
     expect(kinds).toEqual(['folder', 'doc', 'sheet', 'slides'])
     expect(button('From template')).toBeTruthy()
+  })
+  it('marks Git repositories and opens work trees as repositories', async () => {
+    const work: Item = { ...base, id: 'w', name: 'app', parent: 'root', repo: 'work' }
+    const bare: Item = { ...base, id: 'b', name: 'lib.git', parent: 'root', repo: 'bare' }
+    const plain: Item = { ...base, id: 'p', name: 'Photos', parent: 'root' }
+    await render(state([base, work, bare, plain], [summary()]), ['files', 'root'])
+    const label = (name: string) => find('[aria-label="' + name + '"] small span')!.textContent
+    expect(label('app')).toBe('Git repository')
+    expect(label('lib.git')).toBe('Git repository')
+    expect(label('Photos')).toBe('Folder')
+    await click(find('[aria-label="Actions for app"]'))
+    await click(button('Open repository'))
+    expect(go).toHaveBeenLastCalledWith('/repositories/w')
+    await click(find('[aria-label="Actions for Photos"]'))
+    expect(button('Open repository')).toBeNull()
   })
   it('reports an outage instead of an empty folder', async () => {
     await render(state([base], [summary({ available: false })]), ['files', 'root'])
@@ -302,8 +332,10 @@ describe('registration wizard', () => {
       path: 'Movies',
       name: 'Movies',
       writable: false,
+      sync: true,
       members: [],
     })
+    expect(text()).toContain('Desktop sync')
     expect(done).toHaveBeenCalled()
   })
 })
@@ -348,6 +380,7 @@ describe('version settings', () => {
       versionDays: 30,
       versionShare: 10,
       versionBytes: 0,
+      sync: true,
     }
     await act(async () => root.render(<MountDialog edit={row} close={vi.fn()} done={vi.fn()} />))
     expect(text()).toContain('Version history')
@@ -410,5 +443,167 @@ describe('trash', () => {
     })
     expect(text()).not.toContain('old.mov')
     expect(text()).toContain('notes.txt')
+  })
+})
+
+describe('desktop sync settings', () => {
+  it('turns desktop sync off for a mount', async () => {
+    const calls: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_: string, init: RequestInit) => {
+        calls.push(JSON.parse(String(init.body)))
+        return Response.json({ ok: true })
+      }),
+    )
+    const edit = {
+      id: 'm',
+      name: 'Media',
+      root: 'media',
+      path: 'Media',
+      item: 'root',
+      writable: false,
+      hidden: false,
+      watch: true,
+      retention: 30,
+      disabled: false,
+      available: true,
+      error: null,
+      seen: '2026-01-01T00:00:00Z',
+      checked: '2026-01-01T00:00:00Z',
+      scanned: null,
+      trashBytes: 0,
+      members: [],
+      scan: null,
+      capacity: null,
+      indexed: 0,
+      trashCount: 0,
+      failed: 0,
+      trashWarning: false,
+      links: false,
+      versions: false,
+      versionCount: 30,
+      versionDays: 30,
+      versionShare: 10,
+      versionBytes: 0,
+      sync: true,
+    }
+    await act(async () => root.render(<MountDialog edit={edit} close={vi.fn()} done={vi.fn()} />))
+    const toggle = [...host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')].find((i) =>
+      i.parentElement?.textContent?.includes('Allow desktop sync'),
+    )!
+    expect(toggle.checked).toBe(true)
+    await click(toggle)
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    expect(calls[0]).toMatchObject({ op: 'update', sync: false })
+  })
+})
+
+describe('choosing mounted folders to sync', () => {
+  const sizes: Record<string, unknown> = {
+    root: {
+      id: 'root',
+      size: 3072,
+      files: 3,
+      complete: true,
+      folders: [
+        { id: 'app', name: 'app', size: 1024, files: 2, repo: 'work' },
+        { id: 'sub', name: 'Sub', size: 2048, files: 1, repo: null },
+      ],
+    },
+    r0: { id: 'r0', size: 10, files: 1, complete: false, folders: [] },
+    sub: { id: 'sub', size: 2048, files: 1, complete: true, folders: [] },
+    f0: { id: 'f0', size: 0, files: 0, complete: true, folders: [] },
+  }
+  const mounts = [
+    summary({ writable: true, level: 2 }),
+    summary({ id: 'r', item: 'r0', name: 'Archive' }),
+    summary({ id: 'b', item: 'b0', name: 'Broken', level: 2 }),
+    summary({ id: 'o', item: 'o0', name: 'Offline disk', available: false }),
+    summary({ id: 'f', item: 'f0', name: 'Private', sync: false }),
+  ]
+  let asked: string[]
+  beforeEach(() => {
+    asked = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body))
+        expect(body.op).toBe('sizes')
+        asked.push(body.id)
+        return sizes[body.id]
+          ? Response.json(sizes[body.id])
+          : Response.json({ error: 'No' }, { status: 500 })
+      }),
+    )
+  })
+  const row = (name: string) =>
+    [...host.querySelectorAll<HTMLElement>('.checklist .row')].find((r) =>
+      r.querySelector('label')?.textContent?.endsWith(name),
+    )!
+  const box = (name: string) => row(name).querySelector<HTMLInputElement>('input[type=checkbox]')!
+  const chosen = () => new FormData(find('form') as HTMLFormElement).getAll('folder')
+  async function show(selected: string[]) {
+    await act(async () =>
+      root.render(
+        <form>
+          <MountSync s={state([], mounts)} selected={selected} />
+        </form>,
+      ),
+    )
+    await act(async () => {})
+  }
+
+  it('shows each mount with its indexed size before anything is chosen', async () => {
+    await show([])
+    expect(asked.sort()).toEqual(['b0', 'f0', 'r0', 'root'])
+    expect(row('Media').textContent).toContain(describeSize({ size: 3072, files: 3 }))
+    expect(row('Archive').textContent).toContain('At least ' + describeSize({ size: 10, files: 1 }))
+    expect(row('Archive').textContent).toContain('Download only')
+    expect(row('Media').textContent).not.toContain('Download only')
+    expect(row('Broken').textContent).toContain('Size unavailable')
+    expect(row('Offline disk').textContent).toContain('Offline')
+    expect(box('Offline disk').disabled).toBe(true)
+    expect(row('Offline disk').querySelector<HTMLButtonElement>('button')!.disabled).toBe(true)
+    expect(row('Private').textContent).toContain('Sync is turned off')
+    expect(box('Private').disabled).toBe(true)
+    expect(chosen()).toEqual([])
+  })
+
+  it('chooses a whole mount, which covers every folder inside it', async () => {
+    await show([])
+    await click(row('Media').querySelector('button'))
+    expect(row('app').querySelector('svg')).toBeTruthy()
+    expect(row('Sub').textContent).toContain(describeSize({ size: 2048, files: 1 }))
+    await click(box('Sub'))
+    expect(chosen()).toEqual(['sub'])
+    await click(box('Media'))
+    expect(box('Sub').checked && box('Sub').disabled && box('app').disabled).toBe(true)
+    // Folders inside a chosen mount are not sent separately.
+    expect(chosen()).toEqual(['root'])
+    await click(row('Sub').querySelector('button'))
+    expect(asked.filter((id) => id === 'sub')).toEqual(['sub'])
+    expect(text()).toContain('No folders inside.')
+    await click(row('Media').querySelector('button'))
+    expect(row('Sub')).toBeUndefined()
+  })
+
+  it('keeps choices in mounts that are offline or turned off, and reports folders that fail to load', async () => {
+    await show(['f0', 'o0'])
+    expect(chosen().sort()).toEqual(['f0', 'o0'])
+    expect(box('Private').checked).toBe(true)
+    await click(row('Broken').querySelector('button'))
+    expect(text()).toContain('Couldn’t load folders.')
+    // Opening it again tries again.
+    await click(row('Broken').querySelector('button'))
+    await click(row('Broken').querySelector('button'))
+    expect(asked.filter((id) => id === 'b0')).toHaveLength(3)
+  })
+
+  it('shows nothing without mounted folders, and counts files in plain language', async () => {
+    await act(async () => root.render(<MountSync s={state([], [])} selected={[]} />))
+    expect(host.innerHTML).toBe('')
+    expect(describeSize({ size: 0, files: 1 })).toMatch(/ · 1 file$/)
+    expect(describeSize({ size: 0, files: 2 }, false)).toMatch(/^At least .* · 2 files$/)
   })
 })

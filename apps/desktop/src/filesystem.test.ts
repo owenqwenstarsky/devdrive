@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { Item, State } from '../../../packages/contracts/src/client'
+import type { Item, MountSummary, State } from '../../../packages/contracts/src/client'
 
 type Entry = { kind: 'file'; data: Buffer } | { kind: 'dir' } | { kind: 'link' }
 const h = vi.hoisted(() => ({
@@ -138,6 +138,11 @@ type Server = {
   requests: { path: string; method: string; body?: unknown; headers?: HeadersInit }[]
   finalize: number
   me: string
+  /** Items in mounted folders, served page by page through browse/. */
+  host: Item[]
+  mounts: Record<string, MountSummary>
+  /** Mounted files whose digest the host refuses, as when a file is changing. */
+  busy: Set<string>
 }
 let server: Server
 const item = (over: Partial<Item> & { id: string; name: string }): Item => ({
@@ -189,6 +194,31 @@ async function api(path: string, init: RequestInit = {}): Promise<Response> {
     }
     return Response.json(state)
   }
+  if (url.pathname.startsWith('/api/v1/browse/')) {
+    const id = url.pathname.split('/').pop()!
+    const at = server.host.find((x) => x.id === id && x.kind === 'folder')
+    if (!at) return new Response(null, { status: 404 })
+    const chain: Item[] = []
+    for (let x: Item | undefined = at; x; x = server.host.find((p) => p.id === x!.parent))
+      chain.unshift(x)
+    // Pages of two, so paging is exercised.
+    const children = server.host.filter((x) => x.parent === id),
+      start = Number(url.searchParams.get('after') || 0),
+      size = Number(url.searchParams.get('limit') || 2)
+    return Response.json({
+      items: structuredClone([...chain, ...children.slice(start, start + size)]),
+      next: start + size < children.length ? String(start + size) : null,
+      total: children.length,
+      folder: id,
+      mount: server.mounts[at.mount!],
+    })
+  }
+  if (url.pathname === '/api/v1/items' && (body as { op: string }).op === 'digest') {
+    const { id } = body as { id: string }
+    const x = server.host.find((h) => h.id === id)!
+    if (server.busy.has(id)) return new Response(null, { status: 409 })
+    return Response.json({ id, head: x.head, digest: server.digests.get(id + ':' + x.head) })
+  }
   if (url.pathname === '/api/v1/items') {
     const { id } = body as { id: string }
     const revisions = [...server.digests]
@@ -231,6 +261,9 @@ beforeEach(async () => {
     requests: [],
     finalize: 200,
     me: ME,
+    host: [],
+    mounts: {},
+    busy: new Set(),
   }
   h.authorized = vi.fn(api)
   Object.defineProperty(process, 'platform', { value: 'darwin' })
@@ -632,5 +665,214 @@ describe('sessions and watching', () => {
     Object.defineProperty(process, 'platform', { value: 'linux' })
     await fs.sync(['F'])
     expect(h.watchers).toEqual([])
+  })
+})
+
+describe('mounted folders', () => {
+  /** A mounted folder: its root folder item is what people select for the whole mount. */
+  function mount(id: string, name: string, over: Partial<MountSummary> = {}) {
+    server.mounts[id] = {
+      id,
+      item: id + '-root',
+      name,
+      writable: true,
+      available: true,
+      seen: '',
+      level: 2,
+      error: null,
+      sync: true,
+      ...over,
+    }
+    const root = folder(id + '-root', name, {
+      mount: id,
+      level: server.mounts[id].level,
+      owner: 'admin',
+    })
+    server.host.push(root)
+    return root
+  }
+  const hostFolder = (id: string, name: string, parent: Item) =>
+    server.host.push(folder(id, name, { parent: parent.id, mount: parent.mount, level: parent.level }))
+  function hostFile(
+    id: string,
+    name: string,
+    parent: string,
+    content: string,
+    over: Partial<Item> = {},
+  ) {
+    const p = server.host.find((x) => x.id === parent)!
+    const x = item({ id, name, parent, mount: p.mount, level: p.level, owner: 'admin', ...over })
+    server.blobs.set(id + ':' + x.head, content)
+    server.digests.set(id + ':' + x.head, sha(content))
+    server.host.push(x)
+    return x
+  }
+  const uploads = () => server.requests.filter((r) => r.path.startsWith('/api/v1/uploads'))
+
+  test('a whole mount and a folder inside another sync under the mount names, page by page', async () => {
+    const media = mount('m1', 'Media')
+    hostFolder('albums', 'Albums', media)
+    for (const n of ['a', 'b', 'c']) hostFile(n, n + '.jpg', 'm1-root', 'photo ' + n)
+    hostFile('d', 'd.jpg', 'albums', 'photo d', { head: 4 })
+    hostFile('doc', 'Plan.devdoc', 'm1-root', '', { kind: 'doc' })
+    const storage = mount('m2', 'Storage')
+    hostFolder('backups', 'Backups', storage)
+    hostFolder('other', 'Other', storage)
+    hostFile('z', 'z.tar', 'backups', 'archive')
+    hostFile('o', 'o.txt', 'other', 'not selected')
+    remote('a1', 'a.txt', 'F', 'alpha')
+
+    const result = await fs.sync(['F', 'm1-root', 'backups'])
+    expect(result).toMatchObject({ folders: ['F', 'm1-root', 'backups'], status: 'Up to date' })
+    expect(read(ROOT + '/Projects/a.txt')).toBe('alpha')
+    expect(read(ROOT + '/Media/a.jpg')).toBe('photo a')
+    expect(read(ROOT + '/Media/c.jpg')).toBe('photo c')
+    expect(read(ROOT + '/Media/Albums/d.jpg')).toBe('photo d')
+    expect(read(ROOT + '/Storage/Backups/z.tar')).toBe('archive')
+    expect(h.disk.has(ROOT + '/Storage/Other')).toBe(false)
+    expect(h.disk.has(ROOT + '/Media/Plan.devdoc')).toBe(false)
+    expect(manifest()).toMatchObject({
+      folders: ['F'],
+      mounted: ['m1-root', 'backups'],
+      files: {
+        [ROOT + '/Media/Albums/d.jpg']: { id: 'd', head: 4, digest: sha('photo d') },
+        [ROOT + '/Storage/Backups/z.tar']: { id: 'z', head: 1, digest: sha('archive') },
+      },
+    })
+    // Three files in the mount root take two pages.
+    expect(server.requests.map((r) => r.path)).toContain('/api/v1/browse/m1-root?after=2')
+    // Digests come from the host, not from revision history.
+    expect(
+      server.requests.filter((r) => r.path === '/api/v1/items').map((r) => (r.body as any).op),
+    ).toEqual(['detail', 'digest', 'digest', 'digest', 'digest', 'digest'])
+
+    // Nothing changed: nothing is downloaded or uploaded again.
+    server.requests = []
+    expect((await fs.sync()).status).toBe('Up to date')
+    expect(server.requests.some((r) => r.path.startsWith('/api/v1/download'))).toBe(false)
+    expect(server.requests.some((r) => (r.body as any)?.op === 'digest')).toBe(false)
+  })
+
+  test('a folder inside another selected folder is covered by it', async () => {
+    const media = mount('m1', 'Media')
+    hostFolder('albums', 'Albums', media)
+    const result = await fs.sync(['albums', 'm1-root'])
+    expect(result.folders).toEqual(['m1-root'])
+    expect(manifest().mounted).toEqual(['m1-root'])
+  })
+
+  test('mounted folders that can no longer be opened must be selected again', async () => {
+    mount('m1', 'Media')
+    await expect(fs.sync(['m1-root', 'gone'])).rejects.toThrow('Folder access changed')
+  })
+
+  test('a mount named like a My Drive folder is a collision', async () => {
+    mount('m1', 'Projects')
+    await expect(fs.sync(['F', 'm1-root'])).rejects.toThrow('Filename collision')
+  })
+
+  test('editors upload new and edited files into writable mounts', async () => {
+    mount('m1', 'Media')
+    hostFile('a', 'a.txt', 'm1-root', 'alpha')
+    await fs.sync(['m1-root'])
+    server.requests = []
+    local(ROOT + '/Media/new.txt', 'fresh')
+    local(ROOT + '/Media/a.txt', 'alpha 2')
+    local(ROOT + '/Media/Notes.devdoc', 'not a real document')
+    const result = await fs.sync()
+    expect(
+      uploads()
+        .filter((r) => r.path === '/api/v1/uploads')
+        .map((r) => r.body),
+    ).toEqual([
+      { size: 7, parent: 'm1-root', name: 'a.txt', id: 'a', base: 1 },
+      { size: 5, parent: 'm1-root', name: 'new.txt' },
+    ])
+    expect(result.status).toBe('Up to date')
+  })
+
+  test('read-only mounts only download; local changes wait for review', async () => {
+    mount('m1', 'Media', { level: 1, writable: false })
+    hostFile('a', 'a.txt', 'm1-root', 'alpha')
+    await fs.sync(['m1-root'])
+    server.requests = []
+    local(ROOT + '/Media/mine.txt', 'local only')
+    local(ROOT + '/Media/a.txt', 'changed here')
+    expect((await fs.sync()).status).toBe('2 files need review')
+    expect(uploads()).toEqual([])
+    expect(read(ROOT + '/Media/a.txt')).toBe('changed here')
+  })
+
+  test('files deleted locally or on the host are never deleted on the other side', async () => {
+    mount('m1', 'Media')
+    hostFile('a', 'a.txt', 'm1-root', 'alpha')
+    hostFile('b', 'b.txt', 'm1-root', 'beta')
+    await fs.sync(['m1-root'])
+    server.requests = []
+    h.disk.delete(ROOT + '/Media/a.txt')
+    server.host = server.host.filter((x) => x.id !== 'b')
+    await fs.sync()
+    expect(read(ROOT + '/Media/b.txt')).toBe('beta')
+    expect(server.requests.some((r) => r.method === 'DELETE' || (r.body as any)?.op === 'trash')).toBe(
+      false,
+    )
+  })
+
+  test('offline mounts and mounts with sync turned off wait; My Drive keeps syncing', async () => {
+    mount('m1', 'Media')
+    hostFile('a', 'a.txt', 'm1-root', 'alpha')
+    await fs.sync(['F', 'm1-root'])
+    server.mounts.m1.available = false
+    remote('n', 'new.txt', 'F', 'new')
+    let result = await fs.sync()
+    expect(result.status).toBe('Waiting: Media is offline')
+    expect(result.folders).toEqual(['F', 'm1-root'])
+    expect(read(ROOT + '/Projects/new.txt')).toBe('new')
+    expect(read(ROOT + '/Media/a.txt')).toBe('alpha')
+    server.mounts.m1 = { ...server.mounts.m1, available: true, sync: false }
+    result = await fs.sync()
+    expect(result.status).toBe('Waiting: sync is off for Media')
+    server.host = []
+    expect((await fs.sync()).status).toBe('Waiting: a mounted folder is unavailable')
+    expect(read(ROOT + '/Media/a.txt')).toBe('alpha')
+  })
+
+  test('a mount that goes offline mid-walk waits without stopping other folders', async () => {
+    const media = mount('m1', 'Media')
+    hostFolder('albums', 'Albums', media)
+    await fs.sync(['m1-root'])
+    const real = h.authorized
+    h.authorized = vi.fn(async (path: string, init?: RequestInit) => {
+      const res = await real(path, init)
+      if (!path.startsWith('/api/v1/browse/albums')) return res
+      const page = await res.json()
+      return Response.json({ ...page, mount: { ...page.mount, available: false } })
+    })
+    expect((await fs.sync()).status).toBe('Waiting: Media: Media is offline')
+  })
+
+  test('a file the host is changing waits; the others still sync', async () => {
+    mount('m1', 'Media')
+    hostFile('a', 'a.txt', 'm1-root', 'alpha')
+    hostFile('b', 'b.txt', 'm1-root', 'beta')
+    server.busy.add('a')
+    expect((await fs.sync(['m1-root'])).status).toBe('1 files need review')
+    expect(h.disk.has(ROOT + '/Media/a.txt')).toBe(false)
+    expect(read(ROOT + '/Media/b.txt')).toBe('beta')
+    server.busy.clear()
+    expect((await fs.sync()).status).toBe('Up to date')
+    expect(read(ROOT + '/Media/a.txt')).toBe('alpha')
+  })
+
+  test('signing out while a mounted folder syncs stops the sync', async () => {
+    mount('m1', 'Media')
+    hostFile('a', 'a.txt', 'm1-root', 'alpha')
+    h.authorized = vi.fn(async (path: string, init?: RequestInit) => {
+      const res = await api(path, init)
+      if (init?.body && String(init.body).includes('"digest"')) h.epoch++
+      return res
+    })
+    await expect(fs.sync(['m1-root'])).rejects.toThrow('Session changed')
+    expect(h.disk.has(ROOT + '/Media/a.txt')).toBe(false)
   })
 })

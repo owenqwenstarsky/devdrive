@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import { check, Fault } from './policy'
 import { db, write } from '../../database/src/client'
-import { need, event } from './access'
+import { need, event, path } from './access'
 import { hash } from '../../auth/src/server'
+import { joinRel } from '../../storage/src/paths'
+import { connect } from '../../storage/src/mounted'
 export function branch(s: string) {
   check(
     /^[a-zA-Z0-9_][\w./-]{0,180}$/.test(s) &&
@@ -17,14 +19,60 @@ export function branch(s: string) {
 export function reviewed(a: string, b: string, c: string, d: string) {
   check(a === c && b === d, 'Branch changed. Refresh review.', 409)
 }
-export async function transport(remote: string, key: string, kind: string, push: boolean) {
+/**
+ * Where the Git service finds a repository that already exists in a mounted folder: a storage
+ * root name, the path below it, and the folder's identity so a replaced folder is refused.
+ */
+export type MountedRepo = { root: string; path: string; bare: boolean; device: string; inode: string }
+/** A repository to serve: a DevDrive repository by item id, or one found in a mounted folder. */
+export type GitTarget = { id: string; mount?: MountedRepo }
+/** Mounted repositories are addressed by item id. Handles can't start with "_", so this never clashes. */
+const MOUNTED_REMOTE = /^_mount\/([0-9a-f-]{36})\.git$/
+export const mountedRemote = (id: string) => '_mount/' + id + '.git'
+export const READ_ONLY = 'Repositories in mounted folders are read-only'
+export async function transport(
+  remote: string,
+  key: string,
+  kind: string,
+  push: boolean,
+): Promise<GitTarget> {
   const credential = await db.credential.findFirst({ where: { id: hash(key), kind } })
   check(credential && (!push || credential.write), 'Invalid Git credential', 401)
+  const local = MOUNTED_REMOTE.exec(remote)
+  if (local) {
+    check(!push, READ_ONLY, 403)
+    await need(db, credential.user, local[1], 1)
+    return { id: local[1], mount: await mountedRepo(local[1]) }
+  }
   const repo = await db.repository.findUnique({ where: { remote } })
   check(repo, 'Missing repository', 404)
   await need(db, credential.user, repo.item, push ? 2 : 1)
   check(!push || !repo.protected, 'Direct pushes disabled')
-  return repo.item
+  return { id: repo.item }
+}
+/**
+ * Describes a repository found in a mounted folder for the Git service. The mount must be
+ * enabled and reachable, and the folder must still be a repository as last listed.
+ */
+export async function mountedRepo(id: string): Promise<MountedRepo> {
+  const x = await db.item.findUnique({ where: { id } })
+  check(x?.mount && x.kind === 'folder' && !x.trashed, 'Missing repository', 404)
+  const entry = await db.mountedEntry.findUnique({ where: { item: id } })
+  check(entry?.repo && !entry.missing, 'Missing repository', 404)
+  const m = await db.mount.findUnique({ where: { id: x.mount } })
+  check(m, 'Missing repository', 404)
+  await connect(m)
+  const names = (await path(db, id))
+    .reverse()
+    .slice(1)
+    .map((n) => n.name)
+  return {
+    root: m.root,
+    path: joinRel(m.path, ...names),
+    bare: entry.repo === 'bare',
+    device: entry.device,
+    inode: entry.inode,
+  }
 }
 export const gitUrl = () => process.env.GIT_URL || 'http://127.0.0.1:4100'
 export function gitSecret() {
@@ -67,6 +115,17 @@ export async function gitAction(user: string, input: unknown) {
   const s = schema.parse(input),
     { id: item, op, entry, source, target, title, description, strategy } = s
   const x = await need(db, user, item, ['browse', 'review'].includes(op) ? 1 : op === 'protect' ? 3 : 2)
+  // Repositories found in mounted folders can be browsed and cloned, never changed.
+  if (x.mount) {
+    check(op === 'browse', READ_ONLY, 400)
+    const mount = await mountedRepo(item)
+    return {
+      ...(await rpc(item, 'browse', { target, path: s.path, mount })),
+      repo: { item, remote: mountedRemote(item), protected: false, readOnly: true },
+      queue: [],
+      releases: [],
+    }
+  }
   check(x.kind === 'repo')
   const repo = await db.repository.findUniqueOrThrow({ where: { item } })
   if (op === 'browse') {

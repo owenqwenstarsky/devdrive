@@ -498,3 +498,37 @@ it('explains a refused clipboard on the copy button', async () => {
   expect(button.textContent).toContain('Copy clone URL')
   Reflect.deleteProperty(document, 'execCommand')
 })
+
+it('browses a repository in a mounted folder read-only, without a queue, releases or settings', async () => {
+  info = {
+    ...base(),
+    repo: { remote: '_mount/r.git', protected: false, readOnly: true },
+    queue: [],
+    releases: [],
+  } as never
+  await open(['queue'])
+  expect(ui.$('.repo-heading .badge')!.textContent).toContain('Read-only')
+  expect(ui.$$('.repo-tabs button').map((b) => b.textContent)).toEqual(['Code', 'Commits', 'Branches'])
+  // A link to a hidden tab shows the code instead.
+  expect(ui.$$('.panel > button').map((b) => b.textContent)).toEqual(['src', 'README.md'])
+  expect(git().map((c) => c.op)).toEqual(['browse'])
+  expect(ui.$('aside h3:nth-of-type(2)')!.textContent).toBe('Tags')
+  expect(ui.$('.copy-field code')!.textContent).toBe(location.origin + '/git/_mount/r.git')
+})
+
+it('explains an empty read-only repository instead of offering a first push', async () => {
+  info = {
+    ...base(),
+    repo: { remote: '_mount/r.git', protected: false, readOnly: true },
+    branches: [],
+    queue: [],
+    releases: [],
+  } as never
+  await open()
+  expect(ui.$('main')!.textContent).toContain('Commit to it on the host')
+  expect(ui.$('main')!.textContent).not.toContain('Push your first commit')
+  await ui.unmount()
+  ui = mount()
+  await open(['branches'])
+  expect(ui.$('main')!.textContent).toContain('This repository has no commits yet.')
+})

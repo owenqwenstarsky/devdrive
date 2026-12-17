@@ -420,7 +420,7 @@ export async function ready() {
           (
             await dialog.showMessageBox(win, {
               message:
-                'Synchronize selected folders in ~/DevDrive? Local files in those folders can be uploaded.',
+                'Synchronize selected folders in ~/DevDrive? Local files in those folders are uploaded wherever you can edit.',
               buttons: ['Cancel', 'Enable sync'],
             })
           ).response !== 1

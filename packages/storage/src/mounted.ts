@@ -2,7 +2,7 @@
 // keeps Item rows plus MountedEntry identity metadata so stars, trash and links keep working.
 // Callers authorize every request in the domain layer before calling these functions.
 import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Item, Mount, MountedEntry } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { path } from '../../domain/src/access'
@@ -15,7 +15,7 @@ import {
   mountOwner,
   nativeName,
 } from '../../domain/src/policy'
-import { fs, fsFault, type Stat } from './fs'
+import { fs, fsFault, type Entry, type Stat } from './fs'
 import { hidden, inside, joinRel, keepBoth, RESERVED, root, segment, under } from './paths'
 import { archive, respond } from './local'
 import { record, settle } from './operations'
@@ -174,20 +174,97 @@ export async function exists(abs: string) {
 
 // Listing and reconciliation -----------------------------------------------------------------
 
-/** Lists supported directory entries in code-point order, skipping links and reserved names. */
-export async function listing(m: Mount, abs: string) {
+export type RepoKind = 'work' | 'bare'
+/**
+ * Reads a directory: supported entries in code-point order, skipping links and reserved names,
+ * plus the kind of Git repository the directory holds. Git internals are never listed: `.git`
+ * is skipped even when hidden files are shown, and a bare repository lists nothing. `git` says
+ * whether the directory holds anything named `.git`, usable as a repository or not.
+ */
+export async function read(
+  m: Mount,
+  abs: string,
+): Promise<{ names: string[]; repo: RepoKind | null; git: boolean }> {
   let rows
   try {
     rows = await fs().readdir(abs)
   } catch (e) {
     fsFault(e)
   }
-  return rows
-    .filter(
-      (e) => (e.kind === 'file' || e.kind === 'dir') && (m.hidden || !hidden(e.name)) && valid(e.name),
-    )
-    .map((e) => e.name)
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const repo = await repoKind(abs, rows)
+  const names =
+    repo === 'bare'
+      ? []
+      : rows
+          .filter(
+            (e) =>
+              (e.kind === 'file' || e.kind === 'dir') &&
+              e.name.toLowerCase() !== '.git' &&
+              (m.hidden || !hidden(e.name)) &&
+              valid(e.name),
+          )
+          .map((e) => e.name)
+          .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  return { names, repo, git: rows.some((e) => e.name.toLowerCase() === '.git') }
+}
+export async function listing(m: Mount, abs: string) {
+  return (await read(m, abs)).names
+}
+/**
+ * A work tree has a `.git` directory (not a file or link, which can point outside the mount);
+ * a bare repository has HEAD, config, objects and refs at its top level.
+ */
+async function repoKind(abs: string, rows: Entry[]): Promise<RepoKind | null> {
+  const has = (name: string, kind: Entry['kind']) => rows.some((e) => e.name === name && e.kind === kind)
+  if (has('.git', 'dir')) return (await gitDir(join(abs, '.git'))) ? 'work' : null
+  if (has('HEAD', 'file') && has('config', 'file') && has('objects', 'dir') && has('refs', 'dir'))
+    return (await gitDir(abs)) ? 'bare' : null
+  return null
+}
+/** True for a self-contained Git directory: HEAD names a ref or commit, and no objects or refs are borrowed from elsewhere. */
+async function gitDir(dir: string) {
+  try {
+    if (await exists(join(dir, 'objects', 'info', 'alternates'))) return false
+    if (await exists(join(dir, 'commondir'))) return false
+    const head = await exists(join(dir, 'HEAD'))
+    if (head?.kind !== 'file' || head.size > 4096) return false
+    const text = (await fs().readFile(join(dir, 'HEAD'))).toString('utf8')
+    return /^(ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})\s*$/.test(text)
+  } catch {
+    return false
+  }
+}
+/** True when a directory is a bare Git repository, checked without listing it. */
+export async function bare(abs: string) {
+  const kind = async (n: string) => (await exists(join(abs, n)).catch(() => null))?.kind
+  return (
+    (await kind('HEAD')) === 'file' &&
+    (await kind('config')) === 'file' &&
+    (await kind('objects')) === 'dir' &&
+    (await kind('refs')) === 'dir' &&
+    (await gitDir(abs))
+  )
+}
+/** Repository kind of a directory, checked without listing it (a few lstat calls). */
+async function detect(abs: string): Promise<RepoKind | null> {
+  const git = await exists(join(abs, '.git')).catch(() => null)
+  if (git?.kind === 'dir') return (await gitDir(join(abs, '.git'))) ? 'work' : null
+  return (await bare(abs)) ? 'bare' : null
+}
+/** Repository kinds of the directories in a batch, so a listing can badge repositories in it. */
+async function detectAll(abs: string, seen: Seen[]) {
+  const out = new Map<string, RepoKind | null>()
+  for (const s of seen) if (s.st.kind === 'dir') out.set(s.name, await detect(join(abs, s.name)))
+  return out
+}
+/** Records the repository kind found when a folder was listed. */
+async function noteRepo(tx: Tx, item: string, repo: RepoKind | null) {
+  const e = await tx.mountedEntry.findUnique({ where: { item } })
+  if (e && (e.repo ?? null) !== repo) await tx.mountedEntry.update({ where: { item }, data: { repo } })
+}
+async function noteRepos(tx: Tx, rows: Item[], repos: Map<string, RepoKind | null>) {
+  for (const x of rows)
+    if (x.kind === 'folder' && repos.has(x.name)) await noteRepo(tx, x.id, repos.get(x.name)!)
 }
 function valid(n: string) {
   try {
@@ -406,12 +483,18 @@ export async function page(m: Mount, base: string, folder: Item, after = '', lim
   const loc = await locate(db, base, folder)
   check(!loc.trashed, 'Item unavailable', 404)
   await safe(base, loc.abs)
-  const names = await listing(m, loc.abs)
+  const { names, repo } = await read(m, loc.abs)
   const start = after ? names.findIndex((n) => n > after) : 0
   const slice = start < 0 ? [] : names.slice(start, start + limit)
   const seen = await inspect(loc.abs, slice)
+  const repos = await detectAll(loc.abs, seen)
   const all = new Set(names)
-  const rows = await write((tx) => reconcile(tx, m, folder, seen, all, base))
+  const rows = await write(async (tx) => {
+    await noteRepo(tx, folder.id, repo)
+    const out = await reconcile(tx, m, folder, seen, all, base)
+    await noteRepos(tx, out, repos)
+    return out
+  })
   const order = new Map(slice.map((n, i) => [n, i]))
   rows.sort((a, b) => order.get(a.name)! - order.get(b.name)!)
   const more = start >= 0 && start + limit < names.length
@@ -422,10 +505,12 @@ export async function sweep(m: Mount, base: string, folder: Item) {
   const loc = await locate(db, base, folder)
   if (loc.trashed) return { entries: 0, dirs: [] as string[] }
   await safe(base, loc.abs)
-  const names = await listing(m, loc.abs)
+  const { names, repo } = await read(m, loc.abs)
+  await write((tx) => noteRepo(tx, folder.id, repo))
   for (let i = 0; i < names.length; i += PAGE) {
     const seen = await inspect(loc.abs, names.slice(i, i + PAGE))
-    await write((tx) => reconcile(tx, m, folder, seen, null, base))
+    const repos = await detectAll(loc.abs, seen)
+    await write(async (tx) => noteRepos(tx, await reconcile(tx, m, folder, seen, null, base), repos))
   }
   await write((tx) => reconcile(tx, m, folder, [], new Set(names), base))
   return { entries: names.length }
@@ -705,4 +790,121 @@ export async function createNative(
     await tx.change.create({ data: { actor, action: 'create', item: x.id, mount: m.id } })
     return x
   })
+}
+
+// Desktop sync -------------------------------------------------------------------------------
+
+/**
+ * SHA-256 of a mounted file's current content, cached on its entry for the head it was computed
+ * for. The file must keep its identity, size and modification time while it is read, otherwise
+ * the host is still changing it and the caller should try again later.
+ */
+export async function digest(base: string, x: Item) {
+  const e = await db.mountedEntry.findUnique({ where: { item: x.id } })
+  check(e && !e.missing, 'File unavailable', 404)
+  if (e.digest && e.hashed === x.head) return e.digest
+  const loc = await locate(db, base, x)
+  check(!loc.trashed, 'Item unavailable', 404)
+  await safe(base, loc.abs)
+  const same = (st: Stat | null) =>
+    !!st &&
+    st.kind === 'file' &&
+    st.dev === e.device &&
+    st.ino === e.inode &&
+    BigInt(st.size) === e.size &&
+    Math.floor(st.mtimeMs) === e.mtime.getTime()
+  const changed = () => new Fault('This file changed on the host. Try again shortly.', 409)
+  if (!same(await exists(loc.abs))) throw changed()
+  const hash = createHash('sha256')
+  try {
+    for await (const chunk of fs().read(loc.abs)) hash.update(chunk as Buffer)
+  } catch (err) {
+    fsFault(err)
+  }
+  if (!same(await exists(loc.abs))) throw changed()
+  const value = hash.digest('hex')
+  await write(async (tx) => {
+    const cur = await tx.item.findUnique({ where: { id: x.id } })
+    if (cur?.head === x.head)
+      await tx.mountedEntry.update({ where: { item: x.id }, data: { digest: value, hashed: x.head } })
+  })
+  return value
+}
+
+/** Items counted before a size report stops and says it is incomplete. */
+export const SIZE_LIMIT = 200000
+/**
+ * Size and file count of a mounted folder and of each child folder, summed from DevDrive's index
+ * breadth-first. Content the worker hasn't indexed yet is not counted, so the result is complete
+ * only once the mount has finished a full scan.
+ */
+export async function sizes(m: Mount, folder: Item, limit = SIZE_LIMIT) {
+  type Total = { size: bigint; files: number }
+  const total: Total = { size: 0n, files: 0 }
+  const tops = new Map<string, Total>()
+  // Each queued folder carries the child of `folder` it belongs to (null for `folder` itself).
+  let frontier: { id: string; top: string | null }[] = [{ id: folder.id, top: null }]
+  let counted = 0,
+    truncated = false
+  const children: Item[] = []
+  while (frontier.length && !truncated) {
+    const batch = frontier.slice(0, 500)
+    frontier = frontier.slice(500)
+    const owner = new Map(batch.map((f) => [f.id, f.top]))
+    const rows = await db.item.findMany({
+      where: { parent: { in: batch.map((f) => f.id) }, trashed: null, mount: m.id },
+    })
+    const gone = new Set(
+      (
+        await db.mountedEntry.findMany({
+          where: { item: { in: rows.map((r) => r.id) }, missing: { not: null } },
+        })
+      ).map((e) => e.item),
+    )
+    for (const r of rows) {
+      if (gone.has(r.id)) continue
+      if (++counted > limit) {
+        truncated = true
+        break
+      }
+      const top = owner.get(r.parent!) ?? null
+      if (r.kind === 'folder') {
+        if (r.parent === folder.id) {
+          children.push(r)
+          tops.set(r.id, { size: 0n, files: 0 })
+        }
+        frontier.push({ id: r.id, top: top ?? r.id })
+        continue
+      }
+      total.size += BigInt(r.size)
+      total.files++
+      const t = top && tops.get(top)
+      if (t) {
+        t.size += BigInt(r.size)
+        t.files++
+      }
+    }
+  }
+  const repos = new Map(
+    (
+      await db.mountedEntry.findMany({
+        where: { item: { in: children.map((c) => c.id) }, repo: { not: null } },
+      })
+    ).map((e) => [e.item, e.repo as RepoKind]),
+  )
+  return {
+    id: folder.id,
+    size: Number(total.size),
+    files: total.files,
+    folders: children
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        size: Number(tops.get(c.id)!.size),
+        files: tops.get(c.id)!.files,
+        repo: repos.get(c.id) ?? null,
+      })),
+    complete: !truncated && !!m.scanned,
+  }
 }

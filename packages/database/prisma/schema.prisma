@@ -516,6 +516,8 @@ model Mount {
   versionShare Int          @default(10)
   /// Bytes used by kept versions, measured by the worker and updated as versions change.
   versionBytes BigInt       @default(0)
+  /// Desktop apps may sync this mount. Off refuses the digests sync needs; browsing is unaffected.
+  sync         Boolean      @default(true)
   creator      String
   created      DateTime     @default(now())
   grants       MountGrant[]
@@ -544,8 +546,14 @@ model MountedEntry {
   mode    Int       @default(0)
   scanned DateTime?
   missing DateTime?
+  /// Git repository found in this folder: "work" (has a .git directory) or "bare".
+  repo    String?
+  /// SHA-256 of the file content, cached for desktop sync; valid while `hashed` equals Item.head.
+  digest  String?
+  hashed  Int?
 
   @@index([mount, device, inode])
+  @@index([mount, repo])
   @@index([mount, dir, scanned])
   @@index([mount, missing])
 }

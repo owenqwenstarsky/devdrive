@@ -21,6 +21,7 @@ type Settings = {
   versionCount: number
   versionDays: number
   versionShare: number
+  sync: boolean
 }
 const versionDefaults = { versions: true, versionCount: 30, versionDays: 30, versionShare: 10 }
 const steps = ['Choose a directory', 'Configure access', 'Review and confirm']
@@ -266,6 +267,18 @@ function Options({ v, set }: { v: Settings; set: (v: Settings) => void }) {
         Administrators and Editors can create 24-hour download links that work without signing in.
         Turning this off revokes every link to files in this folder.
       </small>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={v.sync}
+          onChange={(e) => set({ ...v, sync: e.target.checked })}
+        />
+        Allow desktop sync
+      </label>
+      <small className="muted">
+        Members can choose folders to keep on their computers with the desktop app. Turning this off
+        stops syncing; files already on computers stay there.
+      </small>
     </>
   )
 }
@@ -295,6 +308,7 @@ export function MountDialog({
             versionCount: edit.versionCount ?? versionDefaults.versionCount,
             versionDays: edit.versionDays ?? versionDefaults.versionDays,
             versionShare: edit.versionShare ?? versionDefaults.versionShare,
+            sync: edit.sync ?? true,
           }
         : {
             name: '',
@@ -304,6 +318,7 @@ export function MountDialog({
             retention: 30,
             links: false,
             ...versionDefaults,
+            sync: true,
           },
     ),
     [members, setMembers] = useState<MountMember[]>(edit?.members ?? []),
@@ -392,6 +407,8 @@ export function MountDialog({
               </dd>
               <dt>Public links</dt>
               <dd>{v.links ? 'Allowed for administrators and Editors' : 'Off'}</dd>
+              <dt>Desktop sync</dt>
+              <dd>{v.sync ? 'Allowed' : 'Off'}</dd>
               {v.writable && (
                 <>
                   <dt>Trash</dt>

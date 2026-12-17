@@ -16,10 +16,16 @@ export const editorKinds = ['doc', 'sheet', 'slides']
 export const isEditorItem = (x: Pick<Item, 'kind'>) => editorKinds.includes(x.kind)
 export const link = (x: Item) =>
   '/' +
-  ({ repo: 'repositories', folder: 'files', doc: 'docs', sheet: 'sheets', slides: 'slides' }[x.kind] ||
-    'preview') +
+  // A bare repository in a mounted folder has no files to browse, so it opens as a repository.
+  (x.repo === 'bare'
+    ? 'repositories'
+    : { repo: 'repositories', folder: 'files', doc: 'docs', sheet: 'sheets', slides: 'slides' }[
+        x.kind
+      ] || 'preview') +
   '/' +
   x.id
+/** Repositories created in DevDrive, and Git repositories found in mounted folders. */
+export const isRepository = (x: Pick<Item, 'kind' | 'repo'>) => x.kind === 'repo' || !!x.repo
 export function trail(rows: Item[], id?: string) {
   const out: Item[] = []
   let x = rows.find((t) => t.id === id)
@@ -48,7 +54,7 @@ export function filter(
           (view === 'files'
             ? x.parent === (id || null) && (id || x.owner === user)
             : view === 'repositories'
-              ? x.kind === 'repo'
+              ? isRepository(x)
               : view === 'starred'
                 ? x.star
                 : view === 'shared'

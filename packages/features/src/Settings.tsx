@@ -44,6 +44,7 @@ import {
   when,
 } from '../../ui/src/Parts'
 import { MountSettings } from './mounts/MountSettings'
+import { MountSync } from './mounts/MountSync'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null; admin?: boolean }[]
   events: { created: string; action: string; actor: string }[]
@@ -930,6 +931,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                   </p>
                 </div>
               </div>
+              {!!s.mounts?.length && <h4>My Drive</h4>}
               {s.items.some((x) => x.kind === 'folder' && !x.parent && !x.trashed && !x.mount) ? (
                 <div className="checklist">
                   {s.items
@@ -952,6 +954,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                   You don’t have any top-level folders yet. Create one in All files to sync it.
                 </p>
               )}
+              <MountSync s={s} selected={sync.folders} />
               <button className="primary credential-type">Apply changes</button>
             </form>
             <div>
