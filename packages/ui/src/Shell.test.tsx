@@ -4,7 +4,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { item, mount, polyfillDialog, state } from '../../features/src/dom.test-utils'
-import type { Item } from '../../contracts/src/client'
+import type { Item, State } from '../../contracts/src/client'
 import { Confirm, Dialog, Shell } from './Shell'
 
 let ui: ReturnType<typeof mount>
@@ -68,6 +68,40 @@ it('shows the header and workspace navigation', async () => {
   await ui.click(ui.$('.home'))
   expect(go).toHaveBeenLastCalledWith('/files')
   expect(ui.$('#content')).not.toBeNull()
+})
+
+it('offers Sites after Repositories only when the server has them turned on', async () => {
+  const names = () => ui.$$('.workspace-nav button').map((b) => b.textContent)
+  const render = (sites: State['sites'], view = 'recent') =>
+    ui.render(
+      <Shell s={{ ...state(), sites }} go={go} view={view} tree={tree} logout={logout}>
+        <p />
+      </Shell>,
+    )
+  await render(undefined)
+  expect(names()).not.toContain('Sites')
+  await render({ url: 'https://sites.example.ts.net', enabled: false })
+  expect(names()).not.toContain('Sites')
+  await render({ url: 'https://sites.example.ts.net', enabled: true }, 'sites')
+  expect(names()).toEqual([
+    '',
+    'All files',
+    'Repositories',
+    'Sites',
+    'Recent',
+    'Starred',
+    'Shared',
+    'Trash',
+  ])
+  const sites = ui.$$('.workspace-nav button')[3]
+  expect(sites.getAttribute('aria-current')).toBe('page')
+  await ui.click(sites)
+  expect(go).toHaveBeenLastCalledWith('/sites')
+  // The ⌘K palette offers it too.
+  await ui.click(ui.$('[aria-label=Search]'))
+  await ui.type(ui.$<HTMLInputElement>('[aria-label="Find files or pages"]'), 'sites')
+  await ui.click(ui.$('dialog .menu button'))
+  expect(go).toHaveBeenLastCalledWith('/sites')
 })
 
 it('hides navigation while focused on an editor', async () => {

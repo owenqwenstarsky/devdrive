@@ -217,8 +217,15 @@ export async function members(
 }
 export async function quota(tx: Tx, owner: string, extra: bigint, except?: string) {
   const user = await tx.user.findUniqueOrThrow({ where: { id: owner } })
-  const used =
+  const files =
     (await tx.revision.aggregate({ where: { target: { owner } }, _sum: { size: true } }))._sum.size ?? 0n
+  // Sites count their drafts and every stored version (source plus rendered page).
+  const drafts = (await tx.site.aggregate({ where: { owner }, _sum: { draftBytes: true } }))._sum
+    .draftBytes
+  const versions = (
+    await tx.siteVersion.aggregate({ where: { target: { owner } }, _sum: { bytes: true } })
+  )._sum.bytes
+  const used = files + BigInt(drafts ?? 0) + BigInt(versions ?? 0)
   const pending =
     (
       await tx.upload.aggregate({

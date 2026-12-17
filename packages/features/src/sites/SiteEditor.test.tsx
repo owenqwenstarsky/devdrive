@@ -1,0 +1,722 @@
+// @vitest-environment jsdom
+// The site editor: loading, autosave, the sandboxed preview, publishing, files, versions and settings.
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  bytes,
+  type SiteDetail,
+  type SiteSummary,
+  type SiteVersionInfo,
+} from '../../../contracts/src/client'
+import { when } from '../../../ui/src/Parts'
+import { COPY_FAILED } from '../../../ui/src/platform'
+import { SANDBOX } from '../../../sites/src/headers'
+import { SITE_LIMIT } from '../../../sites/src/rules'
+import { fakeApi, mount, polyfillDialog, state, type Call } from '../dom.test-utils'
+import { PREVIEW_DELAY, SAVE_DELAY, SiteEditor } from './SiteEditor'
+
+const mocks = vi.hoisted(() => ({
+  copyText: vi.fn(async (_text: string) => true),
+  downloadBlob: vi.fn((_blob: Blob, _name: string) => true),
+}))
+vi.mock('../../../ui/src/platform', async (orig) => ({
+  ...(await orig<object>()),
+  copyText: mocks.copyText,
+  downloadBlob: mocks.downloadBlob,
+}))
+
+let ui: ReturnType<typeof mount>
+let restoreDialog: () => void
+let api: ReturnType<typeof fakeApi>
+let answers: Record<string, unknown>
+const go = vi.fn()
+const failures: string[] = []
+const run = vi.fn(async (fn: () => Promise<unknown>) => {
+  try {
+    await fn()
+  } catch (e) {
+    failures.push((e as Error).message)
+  }
+})
+
+const address = 'https://sites.example.ts.net/me/team-notes'
+const summary = (over: Partial<SiteSummary> = {}): SiteSummary => ({
+  id: 's1',
+  title: 'Team notes',
+  slug: 'team-notes',
+  format: 'markdown',
+  live: null,
+  changed: true,
+  address,
+  bytes: 7,
+  created: '2026-01-01T00:00:00Z',
+  edited: '2026-01-02T00:00:00Z',
+  ...over,
+})
+const detail = (over: Partial<SiteDetail> = {}): SiteDetail => ({
+  ...summary(),
+  draft: '# Hello',
+  versions: 0,
+  ...over,
+})
+const live = (over: Partial<SiteDetail> = {}) =>
+  detail({ live: 2, changed: false, versions: 2, ...over })
+const fail =
+  (error: string, status = 500) =>
+  () =>
+    Response.json({ error }, { status })
+/** A promise answer that waits for `release`. */
+function gate<T>(value: (call: Call) => T) {
+  let release!: () => void
+  const wait = new Promise<void>((r) => (release = r))
+  return {
+    answer: (call: Call) => wait.then(() => value(call)),
+    release: () => act(async () => release()),
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  ui = mount()
+  restoreDialog = polyfillDialog()
+  failures.length = 0
+  answers = {
+    get: detail(),
+    save: (call: Call) => summary({ bytes: call.body.source.length }),
+  }
+  api = fakeApi((call: Call) => {
+    const out = answers[call.body?.op]
+    return typeof out === 'function' ? out(call) : (out ?? { ok: true })
+  })
+})
+afterEach(async () => {
+  await ui.unmount()
+  restoreDialog()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+async function open(site: unknown = detail()) {
+  answers.get = site
+  await ui.render(
+    <SiteEditor
+      s={state()}
+      go={go}
+      parts={['sites', 's1']}
+      refresh={async () => {}}
+      run={run}
+      share={vi.fn()}
+      id="s1"
+    />,
+  )
+}
+/** Leaves the editor, as navigating to another page does. */
+const leave = () => ui.render(<p>Elsewhere</p>)
+const tick = (ms: number) => act(async () => void vi.advanceTimersByTime(ms))
+const source = () => ui.$<HTMLTextAreaElement>('textarea')!
+const status = () => ui.$('.site-status > span')!.textContent!.trim()
+const notice = () => ui.$('.notice span')?.textContent ?? null
+const badge = () => ui.$('.viewer-head .badge')!.textContent
+const frame = () => ui.$<HTMLIFrameElement>('iframe')!
+const ops = () => api.posts().map((p) => p.op)
+const saves = () => api.posts().filter((p) => p.op === 'save')
+const tool = (text: string) => ui.byText(text)!
+const pick = (files: File[]) =>
+  act(async () => {
+    const input = ui.$<HTMLInputElement>('input[aria-label="Replacement file"]')!
+    Object.defineProperty(input, 'files', { value: files, configurable: true })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+
+describe('loading', () => {
+  it('shows the site, its status and a sandboxed preview of the rendered draft', async () => {
+    await open()
+    expect(api.posts()).toEqual([{ op: 'get', id: 's1' }])
+    expect(ui.$('h1')!.textContent).toBe('Team notes')
+    expect(ui.$('.title-block small')!.textContent).toBe(address + ' · Markdown')
+    expect(badge()).toBe('Draft')
+    expect(source().value).toBe('# Hello')
+    expect(source().placeholder).toBe('# Hello\n\nWrite your page in Markdown.')
+    expect(ui.$('.sr-only')!.textContent).toBe('Markdown source')
+    expect(frame().getAttribute('sandbox')).toBe(SANDBOX.join(' '))
+    expect(frame().getAttribute('sandbox')).not.toContain('allow-same-origin')
+    expect(frame().getAttribute('srcdoc')).toContain('<h1>Hello</h1>')
+    expect(frame().getAttribute('srcdoc')).toContain('<title>Team notes</title>')
+    expect(status()).toBe('Draft saved')
+    expect(ui.$('.site-status .muted')!.textContent).toBe(
+      bytes(7) + ' of ' + bytes(SITE_LIMIT) + ' · Edited ' + when(detail().edited),
+    )
+    // A draft that was never published has no versions, link or Unpublish.
+    expect(tool('Versions').disabled).toBe(true)
+    expect(tool('Publish').disabled).toBe(false)
+    expect(ui.$('.viewer-head a')).toBeNull()
+    expect(ui.byText('Copy link')).toBeUndefined()
+    expect(ui.byText('Unpublish')).toBeUndefined()
+    await ui.click(ui.$('[aria-label="Back to sites"]'))
+    expect(go).toHaveBeenLastCalledWith('/sites')
+  })
+
+  it('shows a loading state until the site arrives', async () => {
+    const g = gate(() => detail())
+    await open(g.answer)
+    expect(ui.$('main [role=status]')!.textContent).toBe('Loading…')
+    expect(ui.$('iframe')).toBeNull()
+    await g.release()
+    expect(ui.$('h1')!.textContent).toBe('Team notes')
+  })
+
+  it('says when the site is missing or someone else’s', async () => {
+    await open(fail('Not found', 404))
+    expect(ui.$('.empty h2')!.textContent).toBe('This site isn’t available')
+    expect(failures).toEqual([])
+    await ui.click(ui.byText('Back to sites'))
+    expect(go).toHaveBeenLastCalledWith('/sites')
+  })
+
+  it('hands other load failures to run', async () => {
+    await open(fail('Server unavailable', 503))
+    expect(failures).toEqual(['Server unavailable'])
+    expect(ui.$('main [role=status]')!.textContent).toBe('Loading…')
+  })
+
+  it('shows HTML sites as they are, re-rendering an empty preview right away', async () => {
+    await open(detail({ format: 'html', draft: '' }))
+    expect(ui.$('.title-block small')!.textContent).toBe(address + ' · HTML')
+    expect(source().placeholder).toContain('<!doctype html>')
+    expect(frame().getAttribute('srcdoc')).toBe('')
+    await ui.type(source(), '<p>Hi</p>')
+    expect(frame().getAttribute('srcdoc')).toBe('<p>Hi</p>')
+  })
+})
+
+describe('autosave', () => {
+  it('saves after a pause in typing and re-renders the preview after a shorter pause', async () => {
+    await open()
+    await ui.type(source(), '# Hello there')
+    expect(status()).toBe('Unsaved changes')
+    expect(frame().getAttribute('srcdoc')).toContain('<h1>Hello</h1>')
+    await tick(PREVIEW_DELAY - 1)
+    expect(frame().getAttribute('srcdoc')).toContain('<h1>Hello</h1>')
+    await tick(1)
+    expect(frame().getAttribute('srcdoc')).toContain('<h1>Hello there</h1>')
+    // Typing again restarts the save delay.
+    await tick(SAVE_DELAY - PREVIEW_DELAY - 1)
+    await ui.type(source(), '# Hello there!')
+    await tick(SAVE_DELAY - 1)
+    expect(saves()).toEqual([])
+    await tick(1)
+    expect(saves()).toEqual([{ op: 'save', id: 's1', source: '# Hello there!' }])
+    expect(status()).toBe('Draft saved')
+    expect(ui.$('.site-status .muted')!.textContent).toMatch(/^14 B of /)
+    // Nothing more is sent while the draft is unchanged.
+    await tick(SAVE_DELAY * 3)
+    expect(saves()).toHaveLength(1)
+  })
+
+  it('runs saves one at a time and keeps later typing unsaved', async () => {
+    const first = gate((call) => summary({ bytes: call.body.source.length }))
+    answers.save = first.answer
+    await open()
+    await ui.type(source(), 'a')
+    await tick(SAVE_DELAY)
+    expect(status()).toBe('Saving…')
+    await ui.type(source(), 'ab')
+    expect(status()).toBe('Unsaved changes')
+    await tick(SAVE_DELAY)
+    // The second save waits for the first.
+    expect(saves().map((p) => p.source)).toEqual(['a'])
+    answers.save = (call: Call) => summary({ bytes: call.body.source.length })
+    await first.release()
+    await ui.flush()
+    expect(saves().map((p) => p.source)).toEqual(['a', 'ab'])
+    expect(status()).toBe('Draft saved')
+  })
+
+  it('marks the draft unsaved when typing continues during a save', async () => {
+    const first = gate((call) => summary({ bytes: call.body.source.length }))
+    answers.save = first.answer
+    await open()
+    await ui.type(source(), 'a')
+    await tick(SAVE_DELAY)
+    await ui.type(source(), 'ab')
+    await first.release()
+    expect(status()).toBe('Unsaved changes')
+    await tick(SAVE_DELAY)
+    expect(saves().map((p) => p.source)).toEqual(['a', 'ab'])
+    expect(status()).toBe('Draft saved')
+  })
+
+  it('reports a failed save and saves again on request', async () => {
+    answers.save = fail('Disk full')
+    await open()
+    await ui.type(source(), '# Changed')
+    await tick(SAVE_DELAY)
+    expect(status()).toBe('Couldn’t save the draft: Disk full Try again')
+    // Autosave failures stay in the status line rather than going to run.
+    expect(failures).toEqual([])
+    answers.save = fail('Still full')
+    await ui.click(ui.byText('Try again'))
+    expect(status()).toBe('Couldn’t save the draft: Still full Try again')
+    expect(failures).toEqual([])
+    answers.save = () => summary()
+    await ui.click(ui.byText('Try again'))
+    expect(saves()).toHaveLength(3)
+    expect(status()).toBe('Draft saved')
+  })
+
+  it('typing back to the saved text needs no save', async () => {
+    await open()
+    await ui.type(source(), '# Hello!')
+    expect(status()).toBe('Unsaved changes')
+    await ui.type(source(), '# Hello')
+    expect(status()).toBe('Draft saved')
+    await tick(SAVE_DELAY * 2)
+    expect(saves()).toEqual([])
+  })
+
+  it('clears a failed save when the draft goes back to the saved text', async () => {
+    answers.save = fail('Disk full')
+    await open()
+    await ui.type(source(), '# Changed')
+    await tick(SAVE_DELAY)
+    expect(status()).toBe('Couldn’t save the draft: Disk full Try again')
+    await ui.type(source(), '# Hello')
+    expect(status()).toBe('Draft saved')
+    expect(saves()).toHaveLength(1)
+  })
+
+  it('saves the old text again when typing returns to it during a save', async () => {
+    const first = gate((call) => summary({ bytes: call.body.source.length }))
+    answers.save = first.answer
+    await open()
+    await ui.type(source(), '# Changed')
+    await tick(SAVE_DELAY)
+    await ui.type(source(), '# Hello')
+    // The save in flight still has to finish.
+    expect(status()).toBe('Saving…')
+    answers.save = (call: Call) => summary({ bytes: call.body.source.length })
+    await first.release()
+    expect(status()).toBe('Unsaved changes')
+    await tick(SAVE_DELAY)
+    expect(saves().map((p) => p.source)).toEqual(['# Changed', '# Hello'])
+    expect(status()).toBe('Draft saved')
+  })
+
+  it('warns about drafts over the size limit and never saves them', async () => {
+    await open(detail({ format: 'html', draft: '<p>' }))
+    const big = 'a'.repeat(SITE_LIMIT + 1)
+    await ui.type(source(), big)
+    expect(source().getAttribute('aria-invalid')).toBe('true')
+    expect(status()).toBe(
+      bytes(SITE_LIMIT + 1) +
+        ' is over the ' +
+        bytes(SITE_LIMIT) +
+        ' limit. Shorten the page to save it.',
+    )
+    expect(tool('Publish').disabled).toBe(true)
+    await tick(SAVE_DELAY)
+    // Settings flush the draft first, but an oversized draft is skipped.
+    await ui.click(tool('Settings'))
+    await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+    expect(ops()).toEqual(['get', 'settings'])
+    await leave()
+    expect(saves()).toEqual([])
+  })
+
+  it('saves unsaved typing when leaving, and warns before the page unloads', async () => {
+    await open()
+    const unload = () => {
+      const e = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(e)
+      return e.defaultPrevented
+    }
+    expect(unload()).toBe(false)
+    await ui.type(source(), '# Unsaved')
+    expect(unload()).toBe(true)
+    await leave()
+    expect(saves()).toEqual([{ op: 'save', id: 's1', source: '# Unsaved' }])
+    // The listener is gone with the editor.
+    expect(unload()).toBe(false)
+  })
+
+  it('ignores a failed save when leaving', async () => {
+    answers.save = fail('Offline')
+    await open()
+    await ui.type(source(), '# Unsaved')
+    await leave()
+    await ui.flush()
+    expect(saves()).toHaveLength(1)
+    expect(failures).toEqual([])
+  })
+
+  it('sends nothing when leaving a saved draft', async () => {
+    await open()
+    await leave()
+    expect(ops()).toEqual(['get'])
+  })
+})
+
+describe('publishing', () => {
+  it('saves pending typing, then publishes and offers the link', async () => {
+    const pub = gate(() => summary({ live: 1, changed: false }))
+    answers.publish = pub.answer
+    await open()
+    await ui.type(source(), '# Ready')
+    await ui.click(tool('Publish'))
+    expect(tool('Publish').disabled).toBe(true)
+    expect(tool('Delete').disabled).toBe(true)
+    expect(tool('Replace from file').disabled).toBe(true)
+    await pub.release()
+    expect(api.posts().slice(1)).toEqual([
+      { op: 'save', id: 's1', source: '# Ready' },
+      { op: 'publish', id: 's1' },
+    ])
+    expect(badge()).toBe('Live · v1')
+    expect(notice()).toBe('Published version 1')
+    expect(tool('Versions').disabled).toBe(false)
+    expect(ui.$('.viewer-head a')!.getAttribute('href')).toBe(address)
+    expect(ui.byText('Unpublish')).not.toBeUndefined()
+    // Nothing new to publish until the draft changes.
+    expect(tool('Publish').disabled).toBe(true)
+    await tick(SAVE_DELAY)
+    expect(saves()).toHaveLength(1)
+    await ui.type(source(), '# Ready!')
+    expect(tool('Publish').disabled).toBe(false)
+    // The notice goes away on its own.
+    await tick(8000)
+    expect(notice()).toBeNull()
+  })
+
+  it('offers Publish for a live site with unpublished changes', async () => {
+    await open(live({ changed: true }))
+    expect(badge()).toBe('Live · v2 · Unpublished changes')
+    expect(tool('Publish').disabled).toBe(false)
+  })
+
+  it('does not publish when the pending save fails', async () => {
+    answers.save = fail('Disk full')
+    await open()
+    await ui.type(source(), '# Ready')
+    await ui.click(tool('Publish'))
+    expect(ops()).toEqual(['get', 'save'])
+    expect(failures).toEqual(['Disk full'])
+    expect(status()).toMatch(/^Couldn’t save the draft: Disk full/)
+    expect(tool('Publish').disabled).toBe(false)
+  })
+
+  it('copies the link and says when copying failed', async () => {
+    await open(live())
+    await ui.click(tool('Copy link'))
+    expect(mocks.copyText).toHaveBeenCalledWith(address)
+    expect(notice()).toBe('Link copied')
+    mocks.copyText.mockResolvedValueOnce(false)
+    await ui.click(tool('Copy link'))
+    expect(notice()).toBe(COPY_FAILED)
+    await ui.click(ui.$('.notice [aria-label=Dismiss]'))
+    expect(notice()).toBeNull()
+  })
+
+  it('unpublishes after confirming', async () => {
+    answers.unpublish = summary({ live: null, changed: true })
+    await open(live())
+    await ui.click(tool('Unpublish'))
+    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Unpublish this site?')
+    expect(ui.$('dialog p')!.textContent).toBe(
+      address + ' will stop working. The draft and versions are kept, so you can publish again later.',
+    )
+    await ui.click(ui.byText('Cancel'))
+    expect(ui.$('dialog')).toBeNull()
+    expect(ops()).toEqual(['get'])
+    await ui.click(tool('Unpublish'))
+    await ui.click(ui.$('dialog .primary'))
+    expect(api.posts().at(-1)).toEqual({ op: 'unpublish', id: 's1' })
+    expect(badge()).toBe('Draft')
+    expect(notice()).toBe('The site is no longer published')
+    expect(ui.byText('Unpublish')).toBeUndefined()
+    expect(ui.$('.viewer-head a')).toBeNull()
+  })
+
+  it('deletes after confirming, dropping unsaved typing', async () => {
+    await open()
+    await ui.type(source(), '# Gone')
+    await ui.click(tool('Delete'))
+    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Delete this site?')
+    expect(ui.$('dialog p')!.textContent).toBe(
+      '“Team notes”, its draft and every version are deleted for good, and ' +
+        address +
+        ' stops working.',
+    )
+    await ui.click(ui.$('dialog .primary.danger'))
+    expect(api.posts().at(-1)).toEqual({ op: 'delete', id: 's1' })
+    expect(go).toHaveBeenLastCalledWith('/sites')
+    await tick(SAVE_DELAY)
+    await leave()
+    expect(saves()).toEqual([])
+  })
+
+  it('stays on the site when deleting fails', async () => {
+    answers.delete = fail('Forbidden', 403)
+    await open()
+    await ui.click(tool('Delete'))
+    await ui.click(ui.$('dialog .primary.danger'))
+    expect(failures).toEqual(['Forbidden'])
+    expect(go).not.toHaveBeenCalled()
+    expect(tool('Delete').disabled).toBe(false)
+  })
+})
+
+describe('files', () => {
+  it('downloads the draft as Markdown or HTML', async () => {
+    await open()
+    await ui.type(source(), '# Edited')
+    await ui.click(tool('Download source'))
+    const [blob, name] = mocks.downloadBlob.mock.calls[0]
+    expect(name).toBe('team-notes.md')
+    expect(blob.type).toBe('text/markdown')
+    expect(await blob.text()).toBe('# Edited')
+    await leave()
+    await open(detail({ format: 'html', draft: '<p>' }))
+    await ui.click(tool('Download source'))
+    expect(mocks.downloadBlob.mock.calls[1][0].type).toBe('text/html')
+    expect(mocks.downloadBlob.mock.calls[1][1]).toBe('team-notes.html')
+  })
+
+  it('opens the file picker from Replace from file', async () => {
+    await open()
+    const input = ui.$<HTMLInputElement>('input[aria-label="Replacement file"]')!
+    const click = vi.spyOn(input, 'click').mockImplementation(() => {})
+    await ui.click(tool('Replace from file'))
+    expect(click).toHaveBeenCalled()
+    expect(input.hidden).toBe(true)
+  })
+
+  it('replaces the draft from a file of the same format', async () => {
+    await open()
+    await pick([new File(['# From file'], 'notes.md')])
+    expect(source().value).toBe('# From file')
+    expect(notice()).toBe('Replaced the draft with notes.md. Publish to make it live.')
+    expect(status()).toBe('Unsaved changes')
+    expect(ops()).toEqual(['get'])
+    expect(ui.$<HTMLInputElement>('input[aria-label="Replacement file"]')!.value).toBe('')
+    await tick(SAVE_DELAY)
+    expect(saves()).toEqual([{ op: 'save', id: 's1', source: '# From file' }])
+  })
+
+  it('saves pending typing and switches format for a file of the other format', async () => {
+    answers.settings = summary({ format: 'html' })
+    await open()
+    await ui.type(source(), '# Typed')
+    await pick([new File(['<p>From file</p>'], 'page.html')])
+    expect(api.posts().slice(1)).toEqual([
+      { op: 'save', id: 's1', source: '# Typed' },
+      { op: 'settings', id: 's1', format: 'html' },
+    ])
+    expect(ui.$('.title-block small')!.textContent).toBe(address + ' · HTML')
+    expect(source().value).toBe('<p>From file</p>')
+    await tick(PREVIEW_DELAY)
+    expect(frame().getAttribute('srcdoc')).toBe('<p>From file</p>')
+  })
+
+  it('refuses other files and ignores an empty choice', async () => {
+    await open()
+    await pick([new File(['x'], 'photo.png')])
+    expect(failures).toEqual(['Choose a Markdown (.md) or HTML (.html) file.'])
+    expect(source().value).toBe('# Hello')
+    await pick([])
+    expect(failures).toHaveLength(1)
+    expect(ops()).toEqual(['get'])
+  })
+})
+
+describe('versions', () => {
+  const versions = (): SiteVersionInfo[] => [
+    {
+      number: 2,
+      format: 'markdown',
+      bytes: 7,
+      created: '2026-01-03T00:00:00Z',
+      author: 'me',
+      live: true,
+    },
+    { number: 1, format: 'html', bytes: 3, created: '2026-01-02T00:00:00Z', author: '', live: false },
+  ]
+  beforeEach(() => {
+    answers.versions = () => ({ versions: versions() })
+    answers.version = (call: Call) => ({ number: call.body.number, format: 'html', source: '<p>v1</p>' })
+    answers.restore = (call: Call) =>
+      detail({ live: 2, versions: 2, draft: '<p>v' + call.body.number + '</p>', format: 'html' })
+  })
+
+  it('lists versions, loading first', async () => {
+    const g = gate(() => ({ versions: versions() }))
+    answers.versions = g.answer
+    await open(live())
+    await ui.click(tool('Versions'))
+    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Versions')
+    expect(ui.$('dialog')!.className).toBe('wide')
+    expect(ui.$('dialog [role=status]')!.textContent).toBe('Loading…')
+    await g.release()
+    const rows = ui.$$('dialog .rows > div')
+    expect(rows.map((r) => r.querySelector('.main span')!.textContent)).toEqual([
+      'Version 2',
+      'Version 1',
+    ])
+    expect(rows[0].querySelector('small')!.textContent).toBe(
+      when('2026-01-03T00:00:00Z') + ' · Markdown · ' + bytes(7) + ' · me',
+    )
+    expect(rows[1].querySelector('small')!.textContent).toBe(
+      when('2026-01-02T00:00:00Z') + ' · HTML · ' + bytes(3),
+    )
+    expect(rows.map((r) => r.querySelector('.badge')?.textContent ?? null)).toEqual(['Live', null])
+    expect(rows.map((r) => [...r.querySelectorAll('button')].map((b) => b.textContent))).toEqual([
+      ['View', 'Copy to draft'],
+      ['View', 'Make live', 'Copy to draft'],
+    ])
+    await ui.click(ui.$('dialog [aria-label=Close]'))
+    expect(ui.$('dialog')).toBeNull()
+  })
+
+  it('makes an earlier version live and reloads the list', async () => {
+    answers.rollback = summary({ live: 1, changed: true })
+    await open(live())
+    await ui.click(tool('Versions'))
+    await ui.click(ui.byText('Make live'))
+    expect(api.posts().slice(-2)).toEqual([
+      { op: 'rollback', id: 's1', number: 1 },
+      { op: 'versions', id: 's1' },
+    ])
+    expect(badge()).toBe('Live · v1 · Unpublished changes')
+    expect(ui.$('dialog')).not.toBeNull()
+  })
+
+  it('views a version and copies it into the draft', async () => {
+    await open(live())
+    await ui.type(source(), '# Typed')
+    await ui.click(tool('Versions'))
+    await ui.click(ui.$$('dialog .rows > div')[1].querySelector('button'))
+    expect(api.posts().at(-1)).toEqual({ op: 'version', id: 's1', number: 1 })
+    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Version 1')
+    expect(ui.$('dialog pre')!.textContent).toBe('<p>v1</p>')
+    await ui.click(ui.byText('Back to versions'))
+    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Versions')
+    await ui.click(ui.$$('dialog .rows > div')[1].querySelector('button'))
+    await ui.click(ui.$('dialog .dialog-actions .primary'))
+    // Pending typing is saved first, so it stays in the history of drafts.
+    expect(api.posts().slice(-2)).toEqual([
+      { op: 'save', id: 's1', source: '# Typed' },
+      { op: 'restore', id: 's1', number: 1 },
+    ])
+    expect(ui.$('dialog')).toBeNull()
+    expect(source().value).toBe('<p>v1</p>')
+    expect(ui.$('.title-block small')!.textContent).toBe(address + ' · HTML')
+    expect(status()).toBe('Draft saved')
+    expect(notice()).toBe('Copied the version into the draft')
+    await tick(SAVE_DELAY)
+    expect(saves()).toHaveLength(1)
+  })
+
+  it('copies a version straight from the list, even when the pending save fails', async () => {
+    answers.save = fail('Disk full')
+    await open(live())
+    await ui.type(source(), '# Typed')
+    await ui.click(tool('Versions'))
+    await ui.click(ui.$$('dialog .rows > div')[0].querySelectorAll('button')[1])
+    expect(api.posts().at(-1)).toEqual({ op: 'restore', id: 's1', number: 2 })
+    expect(failures).toEqual([])
+    expect(source().value).toBe('<p>v2</p>')
+    expect(status()).toBe('Draft saved')
+  })
+})
+
+describe('settings', () => {
+  const field = (name: string) => ui.$<HTMLInputElement>(`dialog [name=${name}]`)!
+  const preview = () => ui.$('dialog label:nth-of-type(2) small.mono')!.textContent
+
+  it('warns before moving a published site and checks the address', async () => {
+    await open(live())
+    await ui.click(tool('Settings'))
+    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Site settings')
+    expect(field('title').value).toBe('Team notes')
+    expect(field('slug').value).toBe('team-notes')
+    expect(field('format').value).toBe('markdown')
+    expect(ui.$('dialog label small')!.textContent).toBe('Shown as the page title in the browser tab.')
+    expect(preview()).toBe(address)
+    expect(ui.$('dialog [role=alert]')).toBeNull()
+    await ui.type(field('slug'), 'New-Notes')
+    expect(field('slug').value).toBe('new-notes')
+    expect(preview()).toBe('https://sites.example.ts.net/me/new-notes')
+    expect(ui.$('dialog [role=alert] strong')!.textContent).toBe('The published site moves right away.')
+    await ui.type(field('slug'), 'bad slug')
+    expect(field('slug').getAttribute('aria-invalid')).toBe('true')
+    expect(ui.$('dialog .danger-text')!.textContent).toBe(
+      'Use lowercase letters, digits and hyphens, starting with a letter or digit.',
+    )
+    expect(ui.byText('Save')!.disabled).toBe(true)
+    await ui.type(field('slug'), '')
+    expect(preview()).toBe('https://sites.example.ts.net/me/…')
+    await ui.type(field('slug'), 'team-notes')
+    expect(ui.$('dialog [role=alert]')).toBeNull()
+    expect(ui.$('dialog .danger-text')).toBeNull()
+    await ui.click(ui.byText('Cancel'))
+    expect(ui.$('dialog')).toBeNull()
+    expect(ops()).toEqual(['get'])
+  })
+
+  it('does not warn when the site isn’t published', async () => {
+    await open(detail({ format: 'html' }))
+    await ui.click(tool('Settings'))
+    expect(ui.$('dialog label small')!.className).toBe('mono')
+    await ui.type(field('slug'), 'elsewhere')
+    expect(ui.$('dialog [role=alert]')).toBeNull()
+  })
+
+  it('saves pending typing, then the settings', async () => {
+    const g = gate(() => summary({ title: 'New title', slug: 'new-notes', format: 'html' }))
+    answers.settings = g.answer
+    await open(live())
+    await ui.type(source(), '<p>Typed</p>')
+    await ui.click(tool('Settings'))
+    await ui.type(field('title'), '  New title ')
+    await ui.type(field('slug'), 'new-notes')
+    await ui.change(ui.$<HTMLSelectElement>('dialog select[name=format]'), 'html')
+    await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+    expect(ui.byText('Saving…')!.disabled).toBe(true)
+    await g.release()
+    expect(api.posts().slice(1)).toEqual([
+      { op: 'save', id: 's1', source: '<p>Typed</p>' },
+      { op: 'settings', id: 's1', title: 'New title', slug: 'new-notes', format: 'html' },
+    ])
+    expect(ui.$('dialog')).toBeNull()
+    expect(notice()).toBe('Settings saved')
+    expect(ui.$('h1')!.textContent).toBe('New title')
+    expect(ui.$('.title-block small')!.textContent).toBe(address + ' · HTML')
+    await tick(PREVIEW_DELAY)
+    expect(frame().getAttribute('srcdoc')).toBe('<p>Typed</p>')
+  })
+
+  it('keeps the dialog open when saving fails', async () => {
+    answers.settings = fail('That address is taken', 409)
+    await open(live())
+    await ui.click(tool('Settings'))
+    await ui.type(field('slug'), 'taken')
+    await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+    expect(failures).toEqual(['That address is taken'])
+    expect(ui.$('dialog')).not.toBeNull()
+    expect(ui.byText('Save')!.disabled).toBe(false)
+  })
+
+  it('still saves the settings when the pending draft save fails', async () => {
+    answers.save = fail('Disk full')
+    answers.settings = summary({ title: 'Renamed' })
+    await open(live())
+    await ui.type(source(), '# Typed')
+    await ui.click(tool('Settings'))
+    await ui.type(field('title'), 'Renamed')
+    await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+    expect(ops()).toEqual(['get', 'save', 'settings'])
+    expect(failures).toEqual([])
+    expect(ui.$('h1')!.textContent).toBe('Renamed')
+    expect(status()).toMatch(/^Couldn’t save the draft: Disk full/)
+  })
+})

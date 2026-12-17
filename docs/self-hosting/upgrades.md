@@ -59,3 +59,7 @@ Live rooms run inside the web process, so run one web instance per deployment. A
 The migration adds the **Allow desktop sync** setting to mounts (on for every existing mount) and, per mounted entry, the Git repository kind and a cached content digest. It changes no host files. Repositories in existing mounts are recognized as their folders are next listed: when someone opens them, or at the next full reconciliation (every 6 hours, or **Rescan**). To browse and clone those repositories, bind each storage root into the `git` service read-only, as described in [Mounted folders](mounted-folders.md#configure-storage-roots).
 
 Desktop apps from 0.2 need a 0.2 server. Update the server first. Older desktop apps keep working with a 0.2 server.
+
+## Sites (migration 0008)
+
+Migration `0008_sites` adds the `Site` and `SiteVersion` tables and an `Instance.sites` column that defaults to on. It only adds things, so it's safe on a live install and needs no manual step. Nothing changes until an operator sets `COMPOSE_PROFILES=sites` and `SITES_URL`; see [Sites](sites.md). The `sites` service reuses the worker image, so `scripts/update` updates it with the rest of the release. Desktop apps of any version keep working: the Sites section appears only when the server reports a sites address.

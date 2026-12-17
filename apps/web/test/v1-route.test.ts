@@ -60,6 +60,9 @@ vi.mock('../../../packages/domain/src/mounts', () => ({
     async (_file: unknown, link: { version: number }) => new Response('mounted v' + link.version),
   ),
 }))
+vi.mock('../../../packages/domain/src/sites', () => ({
+  siteCommand: vi.fn(async (_user: unknown, body: unknown) => ({ site: body })),
+}))
 vi.mock('../../../packages/storage/src/local', async () => {
   const { Fault } = await import('../../../packages/domain/src/policy')
   return {
@@ -80,6 +83,7 @@ const storage = {
   ...(await import('../../../packages/storage/src/backend')),
 }
 const mounts = await import('../../../packages/domain/src/mounts')
+const sites = await import('../../../packages/domain/src/sites')
 const route = await import('../app/api/v1/[...path]/route')
 
 const ORIGIN = { origin: 'https://drive.example' }
@@ -186,6 +190,19 @@ describe('mounted folders', () => {
       manage: { op: 'list' },
     })
     expect(mounts.manage).toHaveBeenCalledWith({ id: 'u1' }, { op: 'list' })
+  })
+
+  test('sites commands need a session and the same origin', async () => {
+    expect(await (await call('POST', 'sites', { op: 'list' })).json()).toEqual({
+      site: { op: 'list' },
+    })
+    expect(sites.siteCommand).toHaveBeenCalledWith({ id: 'u1' }, { op: 'list' })
+    vi.mocked(sites.siteCommand).mockClear()
+    const foreign = await call('POST', 'sites', { op: 'list' }, { origin: 'https://evil.example' })
+    expect(foreign.status).toBe(403)
+    h.user = new Fault('Sign in', 401)
+    expect((await call('POST', 'sites', { op: 'list' })).status).toBe(401)
+    expect(sites.siteCommand).not.toHaveBeenCalled()
   })
 })
 

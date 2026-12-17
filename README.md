@@ -9,11 +9,13 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 - [Installation and instance setup](docs/self-hosting/install.md)
 - [Backup and recovery](docs/self-hosting/backup-restore.md)
 - [Mounted folders](docs/self-hosting/mounted-folders.md)
+- [Sites](docs/self-hosting/sites.md): publish Markdown and HTML pages to your tailnet
 - [Upgrades](docs/self-hosting/upgrades.md): `scripts/update` installs the newest release, and the desktop app updates itself
 - [Troubleshooting](docs/self-hosting/troubleshooting.md)
 - [Desktop packaging](docs/desktop.md)
 - [Implementation plan](docs/implementation-plan.md)
 - [Mounted folders plan](docs/mounted-folders-plan.md)
+- [Sites plan](docs/sites-plan.md)
 - [Coverage and remaining work](docs/status.md)
 
 ## Source map
@@ -23,11 +25,13 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 | apps/web | Next.js entry, API handlers and streaming Git gateway |
 | apps/git | Git RPC, SSH and bare repository storage |
 | apps/worker | Preview indexing, cleanup, merge recovery and mounted-folder reconciliation |
+| apps/sites | Read-only server for published sites, exposed as a Tailscale Service |
 | apps/desktop | Packaged renderer, OAuth loopback, credential vault and filesystem |
 | packages/database | Prisma schema, SQL migrations and write serialization |
 | packages/auth, domain, storage | Authentication, permissions, transactions, files, revisions and mounted host folders |
 | packages/contracts, features, ui | Shared API, screens, components and artwork |
 | packages/editors, sync | Native document formats, calculation and sync planning |
+| packages/sites | Site rendering, sandbox headers and limits shared by the server, sites service and UI |
 
 For local code work use Node 24 and pnpm 10.34.5 at the root. Install with `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm generate`. Schema changes require regenerating the client. Run `pnpm check`, `pnpm lint`, `pnpm format:check` and `pnpm test`, or `pnpm test:coverage` for an HTML report in `coverage/`. No database or running server is needed for these checks. The test suite substitutes memory adapters for storage, authentication and Git operations.
 

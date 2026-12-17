@@ -192,11 +192,13 @@ model OauthClientAssertion {
 }
 
 model Instance {
-  id        Int    @id @default(1)
-  name      String @default("DevDrive")
-  quota     BigInt @default(53687091200)
-  retention Int    @default(30)
-  banner    String @default("")
+  id        Int     @id @default(1)
+  name      String  @default("DevDrive")
+  quota     BigInt  @default(53687091200)
+  retention Int     @default(30)
+  banner    String  @default("")
+  /// Sites are published only while this is on and SITES_URL is set.
+  sites     Boolean @default(true)
 }
 
 model Invitation {
@@ -662,4 +664,49 @@ model TransferEntry {
 
   @@id([transfer, seq])
   @@index([transfer, state, seq])
+}
+
+/// A single-document static site (Markdown or HTML) served by the sites service at
+/// /<owner handle>/<slug>. Separate from Drive items and repositories.
+model Site {
+  id         String        @id @default(uuid())
+  owner      String
+  /// Unique per owner; the last segment of the site's address.
+  slug       String
+  title      String
+  /// markdown or html
+  format     String
+  /// Private working copy. Publishing copies it into a new SiteVersion.
+  draft      String        @default("")
+  /// UTF-8 bytes of draft, counted toward the owner's quota.
+  draftBytes Int           @default(0)
+  /// SHA-256 of format and draft, compared with SiteVersion.digest to show unpublished changes.
+  digest     String        @default("")
+  /// Number of the live SiteVersion; null when the site is not published.
+  live       Int?
+  created    DateTime      @default(now())
+  edited     DateTime      @updatedAt
+  versions   SiteVersion[]
+
+  @@unique([owner, slug])
+  @@index([owner])
+}
+
+model SiteVersion {
+  site    String
+  number  Int
+  format  String
+  /// The draft as published.
+  source  String
+  /// Complete document served to viewers (rendered Markdown, or the HTML unchanged).
+  html    String
+  /// UTF-8 bytes of source plus html, counted toward the site owner's quota.
+  bytes   Int
+  /// SHA-256 of format and source, as in Site.digest.
+  digest  String
+  author  String
+  created DateTime @default(now())
+  target  Site     @relation(fields: [site], references: [id], onDelete: Cascade)
+
+  @@id([site, number])
 }

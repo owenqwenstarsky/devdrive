@@ -18,6 +18,7 @@ import {
   File,
   CornerDownLeft,
   HardDrive,
+  Globe,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { request, type Item, type Listing, type State } from '../../contracts/src/client'
@@ -25,11 +26,18 @@ import { Activity, openThread } from '../../editors/src/review/Activity'
 import { views, routes, link } from '../../features/src/drive/model'
 import { Avatar } from './Parts'
 const pageIcons = [Folder, GitBranch, Clock3, Star, Users, HardDrive, Trash2]
-/** Navigation pages for this user. Mounted folders appear only when the user can open one. */
-export const pages = (s: State) =>
-  views
+/**
+ * Navigation pages for this user. Mounted folders appear only when the user can open one, and Sites
+ * only when the server has them set up and turned on.
+ */
+export function pages(s: State) {
+  const list = views
     .map((name, i) => ({ name, route: routes[i], Icon: pageIcons[i] }))
     .filter((p) => p.route !== 'mounts' || !!s.mounts?.length || s.me.admin)
+  // Sites aren't a Drive view; they appear after Repositories when the server offers them.
+  if (s.sites?.enabled) list.splice(2, 0, { name: 'Sites', route: 'sites', Icon: Globe })
+  return list
+}
 const kindNames: Record<string, string> = {
   folder: 'Folder',
   file: 'File',

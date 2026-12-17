@@ -86,6 +86,7 @@ it('navigates between settings and administration pages', async () => {
     'Users',
     'Storage',
     'Git',
+    'Sites',
     'Backups',
     'Logs',
     'Your settings',

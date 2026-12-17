@@ -38,6 +38,9 @@ vi.mock('../../editors/src/Editors', () => ({
   },
 }))
 vi.mock('./Settings', () => ({ Settings: () => null }))
+vi.mock('./sites/Sites', () => ({
+  Sites: ({ parts }: Props) => <p id="sites">{'Sites at ' + parts.join('/')}</p>,
+}))
 
 it('opens the workspace in the same renderer once desktop OAuth finishes', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -275,6 +278,53 @@ it('names first-run setup and says why a sign-in failed', async () => {
     expect(location.pathname).toBe('/docs/d1')
   } finally {
     await act(async () => login.root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it('opens Sites without reading /sites/<id> as a mounted folder', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('scrollTo', () => {})
+  const urls: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      urls.push(url)
+      if (url.startsWith('/api/v1/browse/'))
+        return Response.json({ error: 'Not found' }, { status: 404 })
+      return Response.json({
+        instance: { name: 'DevDrive', banner: '', quota: 0, retention: 30 },
+        me: { id: 'me', handle: 'me', email: 'me@example.com', admin: false },
+        items: [],
+        cursor: 0,
+        next: null,
+        usage: { max: 0, used: 0 },
+        sites: { url: 'https://sites.example.ts.net', enabled: true },
+      })
+    }),
+  )
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  try {
+    history.replaceState({}, '', '/sites')
+    await act(async () => root.render(<App />))
+    expect(container.querySelector('#sites')!.textContent).toBe('Sites at sites')
+    await act(async () => root.unmount())
+
+    history.replaceState({}, '', '/sites/s1')
+    const again = createRoot(container)
+    await act(async () => again.render(<App />))
+    expect(container.querySelector('#sites')!.textContent).toBe('Sites at sites/s1')
+    expect(urls).toEqual(['/api/v1/items', '/api/v1/items'])
+    await act(async () => again.unmount())
+
+    // An unknown id elsewhere is still looked up as a mounted folder.
+    history.replaceState({}, '', '/files/s1')
+    const files = createRoot(container)
+    await act(async () => files.render(<App />))
+    expect(urls.some((u) => u.startsWith('/api/v1/browse/s1'))).toBe(true)
+    await act(async () => files.unmount())
+  } finally {
     vi.unstubAllGlobals()
   }
 })
