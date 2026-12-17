@@ -1,2 +1,24 @@
 import { defineConfig } from 'vitest/config'
-export default defineConfig({ test: { environment: 'node', maxWorkers: 2, cache: false } })
+
+export default defineConfig({
+  test: {
+    environment: 'node',
+    maxWorkers: 2,
+    cache: false,
+    coverage: {
+      provider: 'v8',
+      include: ['apps/**/*.{ts,tsx}', 'packages/**/*.{ts,tsx}', 'scripts/**/*.mjs'],
+      exclude: [
+        '**/*.test.{ts,tsx,mjs}',
+        '**/*.test-utils.ts',
+        '**/testkit.ts',
+        '**/testing.ts',
+        '**/*.d.ts',
+        '**/.next/**',
+        '**/dist/**',
+      ],
+      reporter: ['text-summary', 'json-summary', 'html', 'lcov'],
+      reportsDirectory: 'coverage',
+    },
+  },
+})
