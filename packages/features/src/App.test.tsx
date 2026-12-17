@@ -282,7 +282,7 @@ it('names first-run setup and says why a sign-in failed', async () => {
   }
 })
 
-it('opens Sites without reading /sites/<id> as a mounted folder', async () => {
+it('opens Sites, Settings and Admin pages without reading their paths as mounted folders', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('scrollTo', () => {})
   const urls: string[] = []
@@ -317,6 +317,21 @@ it('opens Sites without reading /sites/<id> as a mounted folder', async () => {
     expect(container.querySelector('#sites')!.textContent).toBe('Sites at sites/s1')
     expect(urls).toEqual(['/api/v1/items', '/api/v1/items'])
     await act(async () => again.unmount())
+
+    // Settings and admin pages (/settings/agents, /admin/storage) aren't items either.
+    for (const page of [
+      '/settings/agents',
+      '/settings/security',
+      '/admin/storage',
+      '/admin/storage/add',
+    ]) {
+      urls.length = 0
+      history.replaceState({}, '', page)
+      const other = createRoot(container)
+      await act(async () => other.render(<App />))
+      expect(urls).toEqual(['/api/v1/items'])
+      await act(async () => other.unmount())
+    }
 
     // An unknown id elsewhere is still looked up as a mounted folder.
     history.replaceState({}, '', '/files/s1')

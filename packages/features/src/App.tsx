@@ -51,6 +51,8 @@ export const roleLabels: Record<Role, string> = {
   edit: 'Can edit',
 }
 export type Open = Props & { x: Item }
+/** Views whose second path part names one of their own pages or records, never a Drive item. */
+const pageViews = ['admin', 'settings', 'sites']
 /**
  * Reads an invitation link (`/join#code=…&email=…`). The code travels in the fragment, which
  * browsers never send to the server or write to its logs.
@@ -259,9 +261,16 @@ export default function App() {
     share(undefined)
     window.scrollTo(0, 0)
   }
-  /** True when an id should be read through the mounted folder listing. */
-  function mountedTarget(target: string | undefined, items = stateRef.current?.items || []) {
-    if (!target) return false
+  /**
+   * True when the path's id should be read through the mounted folder listing. Settings, admin and
+   * sites paths name their own pages there (/settings/security), not Drive items.
+   */
+  function mountedTarget(
+    view: string,
+    target: string | undefined,
+    items = stateRef.current?.items || [],
+  ) {
+    if (!target || pageViews.includes(view)) return false
     const known = extraRef.current.get(target) || items.find((t) => t.id === target)
     return known ? !!known.mount : true
   }
@@ -301,9 +310,8 @@ export default function App() {
         stateRef.current = data
         path(location.pathname)
         show(location.pathname === '/consent' ? 'consent' : '')
-        const [first, target] = location.pathname.split('/').filter(Boolean)
-        if (location.pathname !== '/consent' && first !== 'sites' && mountedTarget(target, data.items))
-          await load(target)
+        const [first = 'files', target] = location.pathname.split('/').filter(Boolean)
+        if (mountedTarget(first, target, data.items)) await load(target!)
       }
     } catch (e) {
       if (e instanceof RequestError && e.status === 401) {
@@ -337,7 +345,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', pop)
   }, [])
   useEffect(() => {
-    if (!s || !id || view === 'sites' || !mountedTarget(id)) return
+    if (!s || !id || !mountedTarget(view, id)) return
     let live = true
     setPending(id)
     void run(() => load(id)).finally(() => live && setPending(''))
@@ -354,7 +362,7 @@ export default function App() {
       void (async () => {
         const { cursor } = await request<{ cursor: number }>('changes?cursor')
         if (cursor !== stateRef.current?.cursor) await refresh()
-        else if (id && view !== 'sites' && mountedTarget(id)) await load(id)
+        else if (id && mountedTarget(view, id)) await load(id)
       })().catch(() => {})
     }, 15000)
     return () => clearInterval(timer)
