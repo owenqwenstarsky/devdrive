@@ -535,4 +535,5 @@ test('10,000 rows, 50,000 populated cells and 5,000 dependent formulas', () => {
   expect(engine.stats.evaluated).toBe(60)
   expect(G(CHAIN - 1)).toBeCloseTo(chain(2, { 4940: 0 }), 6)
   expect(G(4939)).toBeCloseTo(engine.valueAt(id, 4939, 6) as number, 6)
-})
+  // The budgets above allow 15s; the default 5s test timeout is too tight on CI runners with coverage.
+}, 30_000)

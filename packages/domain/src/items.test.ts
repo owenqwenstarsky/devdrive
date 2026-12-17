@@ -8,7 +8,8 @@ import { openBody } from '../../editors/src/schema'
 import { blankTab } from '../../editors/src/model/defaults'
 import type { Detail } from '../../contracts/src/client'
 import { toResponse } from './errors'
-import { command } from './items'
+import { command, list } from './items'
+import { registerRoomSignals } from './live'
 import { visible } from './access'
 
 type Row = Record<string, any>
@@ -162,6 +163,11 @@ const fake = vi.hoisted(() => {
         tables[name] = t(name).filter((x) => x !== r)
         return r
       },
+      updateMany: async (q: Row) => {
+        const rows = t(name).filter((r) => match(name, r, q.where))
+        for (const r of rows) Object.assign(r, q.data)
+        return { count: rows.length }
+      },
       deleteMany: async (q: Row = {}) => {
         const before = t(name).length
         tables[name] = t(name).filter((r) => !match(name, r, q.where))
@@ -177,13 +183,19 @@ const fake = vi.hoisted(() => {
     }
     return self
   }
-  const tx = new Proxy({} as Row, { get: (_, name: string) => table(name) })
   const state = {
     reviewOps: new Set<string>(),
     reviewCommand: vi.fn(async (..._args: unknown[]) => ({ routed: 'review' })),
     liveOps: new Set<string>(),
     liveCommand: vi.fn(async (..._args: unknown[]) => ({ routed: 'live' })),
+    /** Full-text preview search: item IDs whose current preview matches. */
+    queryRaw: vi.fn(async (..._args: unknown[]): Promise<{ item: string }[]> => []),
+    transaction: vi.fn(async (fn: (tx: unknown) => unknown, _options?: unknown) => fn(tx)),
   }
+  const tx: Row = new Proxy({} as Row, {
+    get: (_, name: string) =>
+      name === '$queryRaw' ? state.queryRaw : name === '$transaction' ? state.transaction : table(name),
+  })
   const reset = () => {
     for (const k of Object.keys(tables)) delete tables[k]
     clock = 0
@@ -195,7 +207,10 @@ vi.mock('../../database/src/client', () => ({
   db: fake.tx,
   write: (fn: (tx: unknown) => unknown) => fn(fake.tx),
 }))
-vi.mock('../../auth/src/server', () => ({ hash: (s: string) => 'h:' + s, secret: () => 'secret-code' }))
+vi.mock('../../auth/src/server', () => ({
+  hash: (s: string) => 'h:' + s,
+  secret: () => 'secret-code-0123456789abcdefghijklmnop',
+}))
 vi.mock('./review', async (actual) => ({
   ...(await actual<typeof import('./review')>()),
   reviewOps: fake.state.reviewOps,
@@ -824,4 +839,408 @@ describe('dispatch', () => {
   })
   test('unknown operations fail', async () =>
     expect((await fail('o', { op: 'nope', id: 'doc1' })).body.code).toBe('invalid'))
+})
+
+const SECRET = 'secret-code-0123456789abcdefghijklmnop'
+const admin = { ...users.o, admin: true } as unknown as User
+const as = <T = Row>(user: User, body: Row) => command(user, body) as Promise<T>
+async function failAs(user: User, body: Row) {
+  try {
+    await command(user, body)
+  } catch (e) {
+    return toResponse(e)
+  }
+  throw new Error('did not fail')
+}
+const events = () => fake.t('change').map((c) => [c.action, c.actor, c.item])
+const row = (name: string, id: string) => fake.t(name).find((r) => r.id === id)!
+
+describe('inventory', () => {
+  const params = (q = '') => new URLSearchParams(q)
+  test('lists visible items with the account, instance, usage and change cursor', async () => {
+    fake.t('change').push({ id: 3n }, { id: 7n })
+    const r = await list(me('o'), params())
+    expect(r.items.map((x) => x.id)).toEqual(['f1', 'doc1', 'sheet1'])
+    expect(r).toMatchObject({
+      me: { id: 'o', handle: 'olivia', admin: false, email: 'o@example.test' },
+      instance: { id: 1, name: 'Drive' },
+      usage: { max: 0n, allowed: true },
+      cursor: 7n,
+      next: null,
+    })
+    expect(fake.state.transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: 'RepeatableRead',
+    })
+    expect(fake.state.queryRaw).not.toHaveBeenCalled()
+  })
+  test('an empty change log starts the cursor at 0 and only visible items are listed', async () => {
+    const r = await list(me('s'), params())
+    expect(r.items).toEqual([])
+    expect(r.cursor).toBe(0n)
+  })
+  test('search matches names, tags and preview text, case-insensitively', async () => {
+    row('item', 'doc1').tags = ['Budget']
+    expect((await list(me('o'), params('q=SHEET'))).items.map((x) => x.id)).toEqual(['sheet1'])
+    expect((await list(me('o'), params('q=budget'))).items.map((x) => x.id)).toEqual(['doc1'])
+    fake.state.queryRaw.mockResolvedValueOnce([{ item: 'f1' }])
+    expect((await list(me('o'), params('q=Quarterly'))).items.map((x) => x.id)).toEqual(['f1'])
+    expect(fake.state.queryRaw.mock.calls.at(-1)!.slice(1)).toEqual(['quarterly'])
+  })
+  test('pages continue after the given item', async () => {
+    expect((await list(me('o'), params('after=f1'))).items.map((x) => x.id)).toEqual(['doc1', 'sheet1'])
+  })
+})
+
+describe('administration', () => {
+  test('only administrators can invite, configure, set quotas or read the admin view', async () => {
+    for (const body of [
+      { op: 'invite', value: 'new@example.test' },
+      { op: 'config', name: 'X', quota: 0, retention: 1, banner: '' },
+      { op: 'quota', id: 'e', value: '5' },
+      { op: 'admin' },
+    ])
+      expect(await fail('o', body)).toMatchObject({ status: 403 })
+    expect(fake.t('invitation')).toEqual([])
+    expect(events()).toEqual([])
+  })
+  test('invitations store a hashed single-use code for a day and return the code once', async () => {
+    const before = Date.now()
+    expect(await as(admin, { op: 'invite', value: 'New@Example.test' })).toEqual({ code: SECRET })
+    const [inv] = fake.t('invitation')
+    expect(inv).toMatchObject({ id: 'h:' + SECRET, email: 'new@example.test' })
+    expect(inv.expires.getTime() - before).toBeGreaterThanOrEqual(86400000)
+    expect(inv.expires.getTime() - Date.now()).toBeLessThanOrEqual(86400000)
+    expect(events()).toEqual([['invite', 'o', undefined]])
+    expect((await failAs(admin, { op: 'invite', value: 'not-an-email' })).body.code).toBe('invalid')
+  })
+  test('instance settings are validated before saving', async () => {
+    const config = {
+      op: 'config',
+      name: 'Team',
+      quota: 100,
+      retention: 60,
+      banner: 'data:image/png;base64,AAAA',
+    }
+    expect(await as(admin, config)).toMatchObject({ name: 'Team', quota: 100, retention: 60 })
+    expect(fake.t('instance')[0]).toMatchObject({ name: 'Team', banner: 'data:image/png;base64,AAAA' })
+    for (const bad of [{ banner: 'https://x/y.png' }, { retention: 0 }, { name: '' }, { quota: -1 }])
+      expect((await failAs(admin, { ...config, ...bad })).status).toBe(400)
+    expect(events()).toEqual([['config', 'o', undefined]])
+  })
+  test('per-user quotas are set, or cleared to the instance default', async () => {
+    expect(await as(admin, { op: 'quota', id: 'e', value: '1024' })).toEqual({ ok: true })
+    expect(row('user', 'e').quota).toBe(1024)
+    await as(admin, { op: 'quota', id: 'e', value: '' })
+    expect(row('user', 'e').quota).toBeNull()
+    expect((await failAs(admin, { op: 'quota', id: 'e', value: '-3' })).status).toBe(400)
+    expect(events()).toEqual([
+      ['quota', 'o', 'e'],
+      ['quota', 'o', 'e'],
+    ])
+  })
+  test('the admin view lists users, recent events, failed jobs and storage', async () => {
+    fake.t('job').push({ id: 1, failed: true }, { id: 2, failed: false })
+    fake.t('change').push({ id: 1n, action: 'x' })
+    const r = await as(admin, { op: 'admin' })
+    expect(r.users).toContainEqual({
+      id: 'e',
+      email: 'e@example.test',
+      quota: null,
+      handle: 'eli',
+      admin: false,
+    })
+    expect(r.users[0]).not.toHaveProperty('name')
+    expect(r.jobs).toEqual([{ id: 2 - 1, failed: true }])
+    expect(r.events).toEqual([{ id: 1n, action: 'x' }])
+    expect(r.storage).toEqual({ _sum: { size: 2n * 0n + BigInt(v1doc.length + sheet().length) } })
+  })
+})
+
+describe('account security', () => {
+  const future = new Date(Date.now() + 3600000)
+  beforeEach(() => {
+    fake
+      .t('credential')
+      .push({ user: 'o', id: 'k1', kind: 'token' }, { user: 'e', id: 'k2', kind: 'ssh' })
+    fake
+      .t('session')
+      .push(
+        { id: 's1', userId: 'o', userAgent: 'Firefox', expiresAt: future, token: 'secret' },
+        { id: 's2', userId: 'e', userAgent: 'Chrome', expiresAt: future, token: 'secret' },
+      )
+    fake.t('oauthRefreshToken').push(
+      {
+        id: 'd1',
+        userId: 'o',
+        clientId: 'desktop',
+        revoked: null,
+        expiresAt: future,
+        createdAt: new Date(0),
+      },
+      {
+        id: 'd2',
+        userId: 'o',
+        clientId: 'desktop',
+        revoked: null,
+        expiresAt: new Date(1),
+        createdAt: new Date(0),
+      },
+      {
+        id: 'd3',
+        userId: 'e',
+        clientId: 'desktop',
+        revoked: null,
+        expiresAt: future,
+        createdAt: new Date(0),
+      },
+    )
+    fake
+      .t('oauthAccessToken')
+      .push(
+        { id: 'a1', userId: 'o', clientId: 'desktop', revoked: null },
+        { id: 'a2', userId: 'e', clientId: 'desktop', revoked: null },
+      )
+  })
+  test('security lists only my keys, sessions and active devices without secrets', async () => {
+    expect(await run('o', { op: 'security' })).toEqual({
+      keys: [{ user: 'o', id: 'k1', kind: 'token' }],
+      sessions: [{ id: 's1', userAgent: 'Firefox', expiresAt: future }],
+      devices: [{ id: 'd1', createdAt: new Date(0) }],
+    })
+  })
+  test('revoking a key or session removes only my own', async () => {
+    expect(await run('o', { op: 'revoke', id: 'k2' })).toEqual({ ok: true })
+    expect(fake.t('credential')).toHaveLength(2)
+    await run('o', { op: 'revoke', id: 'k1' })
+    await run('o', { op: 'revoke', id: 's1' })
+    await run('o', { op: 'revoke', id: 's2' })
+    expect(fake.t('credential').map((c) => c.id)).toEqual(['k2'])
+    expect(fake.t('session').map((c) => c.id)).toEqual(['s2'])
+    expect(fake.t('oauthRefreshToken').every((t) => t.revoked === null)).toBe(true)
+  })
+  test('revoking a device signs out every desktop token of mine', async () => {
+    await run('o', { op: 'revoke', id: 'd1' })
+    expect(fake.t('oauthRefreshToken').map((t) => [t.id, t.revoked instanceof Date])).toEqual([
+      ['d1', true],
+      ['d2', true],
+      ['d3', false],
+    ])
+    expect(fake.t('oauthAccessToken').map((t) => [t.id, t.revoked instanceof Date])).toEqual([
+      ['a1', true],
+      ['a2', false],
+    ])
+    await run('e', { op: 'revoke', id: 'd1' })
+    expect(row('oauthRefreshToken', 'd3').revoked).toBeNull()
+  })
+  test('access tokens are generated, stored hashed and shown once', async () => {
+    expect(await run('o', { op: 'token', name: ' CI ', edit: true })).toEqual({ code: SECRET })
+    expect(row('credential', 'h:' + SECRET)).toEqual({
+      user: 'o',
+      id: 'h:' + SECRET,
+      label: 'CI',
+      kind: 'token',
+      write: true,
+    })
+    expect((await fail('o', { op: 'token', name: '' })).body.error).toBe('Invalid file name')
+  })
+  test('SSH keys must be Ed25519 and are stored by their key material', async () => {
+    const material = 'A'.repeat(68)
+    expect(
+      await run('o', { op: 'ssh', name: 'laptop', value: ` ssh-ed25519 ${material} me@laptop ` }),
+    ).toEqual({
+      code: '',
+    })
+    expect(row('credential', 'h:' + material)).toMatchObject({
+      kind: 'ssh',
+      write: false,
+      label: 'laptop',
+    })
+    for (const value of ['ssh-rsa ' + material, 'ssh-ed25519 short', ''])
+      expect(await fail('o', { op: 'ssh', name: 'k', value })).toMatchObject({
+        status: 400,
+        body: { error: 'Use an Ed25519 public key' },
+      })
+  })
+})
+
+describe('creating items', () => {
+  test('creates at the root for me, or in a folder I can edit, owned by the folder owner', async () => {
+    const mine = await run('e', { op: 'create', name: ' Notes ', kind: 'doc' })
+    expect(mine).toMatchObject({ name: 'Notes', owner: 'e', parent: null, kind: 'doc' })
+    fake.t('grant').push({ item: 'f1', user: 's', edit: true, comment: true })
+    const shared = await run('s', { op: 'create', name: 'Plan', kind: 'sheet', parent: 'f1' })
+    expect(shared).toMatchObject({ owner: 'o', parent: 'f1' })
+    expect(events()).toEqual([
+      ['create', 'e', mine.id],
+      ['create', 's', shared.id],
+    ])
+  })
+  test('needs edit access to a folder destination', async () => {
+    expect(await fail('v', { op: 'create', name: 'x', parent: 'f1' })).toMatchObject({ status: 404 })
+    expect(await fail('o', { op: 'create', name: 'x', parent: 'doc1' })).toMatchObject({ status: 403 })
+    expect(await fail('o', { op: 'create', name: '..' })).toMatchObject({ status: 400 })
+  })
+  test('repositories get a remote under my handle and need a lowercase slug in my drive', async () => {
+    const repo = await run('o', { op: 'create', name: 'my-repo', kind: 'repo' })
+    expect(fake.t('repository')).toEqual([{ item: repo.id, remote: 'olivia/my-repo.git' }])
+    expect(await fail('o', { op: 'create', name: 'My Repo', kind: 'repo' })).toMatchObject({
+      status: 400,
+      body: { error: 'Use lowercase repository slugs in your drive' },
+    })
+    fake.t('grant').push({ item: 'f1', user: 'e', edit: true, comment: true })
+    expect((await fail('e', { op: 'create', name: 'code', kind: 'repo', parent: 'f1' })).status).toBe(
+      400,
+    )
+    expect(fake.t('repository')).toHaveLength(1)
+  })
+})
+
+describe('item operations', () => {
+  beforeEach(() => {
+    fake.t('item').push({
+      id: 'bin1',
+      owner: 'o',
+      parent: null,
+      name: 'report.pdf',
+      kind: 'file',
+      tags: [],
+      size: 3n,
+      head: 1,
+      trashed: null,
+      live: false,
+      updated: new Date(0),
+    })
+  })
+  test('share links are for stored files only, expire in a day and are removed by unlink and trash', async () => {
+    expect(await run('o', { op: 'link', id: 'bin1' })).toEqual({ code: SECRET })
+    expect(fake.t('shareLink')[0]).toMatchObject({ id: 'h:' + SECRET, item: 'bin1', version: 1 })
+    expect((await fail('o', { op: 'link', id: 'doc1' })).status).toBe(403)
+    expect((await fail('e', { op: 'link', id: 'doc1' })).status).toBe(403)
+    expect(await run('o', { op: 'unlink', id: 'bin1' })).toEqual({ count: 1 })
+    await run('o', { op: 'link', id: 'bin1' })
+    await run('o', { op: 'trash', id: 'bin1' })
+    expect(fake.t('shareLink')).toEqual([])
+  })
+  test('anyone who can view can star and unstar', async () => {
+    await run('v', { op: 'star', id: 'doc1', edit: true })
+    await run('v', { op: 'star', id: 'doc1', edit: true })
+    expect(fake.t('favorite')).toEqual([{ user: 'v', item: 'doc1' }])
+    expect((await visible(fake.tx as never, 'v')).find((x) => x.id === 'doc1')?.star).toBe(true)
+    await run('v', { op: 'star', id: 'doc1', edit: false })
+    expect(fake.t('favorite')).toEqual([])
+  })
+  test('editors tag (trimmed, at most 20) and rename', async () => {
+    const tags = Array.from({ length: 25 }, (_, i) => ' t' + i).join(',') + ',,'
+    await run('e', { op: 'tag', id: 'doc1', value: tags })
+    expect(row('item', 'doc1').tags).toEqual(Array.from({ length: 20 }, (_, i) => 't' + i))
+    await run('e', { op: 'rename', id: 'doc1', name: '  Plan  ' })
+    expect(row('item', 'doc1').name).toBe('Plan')
+    expect((await fail('e', { op: 'rename', id: 'doc1', name: 'a/b' })).status).toBe(400)
+    expect(events()).toEqual([
+      ['tag', 'e', 'doc1'],
+      ['rename', 'e', 'doc1'],
+      ['rename', 'e', 'doc1'],
+    ])
+  })
+  test('trash hides the item from everyone and revokes live subscribers; the owner can restore it', async () => {
+    const revoke = vi.fn()
+    registerRoomSignals({ revoke, reload: vi.fn(), checkpoint: vi.fn() } as never)
+    try {
+      await run('o', { op: 'trash', id: 'doc1' })
+      expect(row('item', 'doc1').trashed).toBeInstanceOf(Date)
+      expect(revoke).toHaveBeenCalledTimes(1)
+      expect((await fail('o', { op: 'detail', id: 'doc1' })).status).toBe(404)
+      expect((await fail('e', { op: 'restore', id: 'doc1' })).status).toBe(404)
+      await run('o', { op: 'restore', id: 'doc1' })
+      expect(row('item', 'doc1').trashed).toBeNull()
+      await run('o', { op: 'rename', id: 'doc1', name: 'n' })
+      expect(revoke).toHaveBeenCalledTimes(1)
+    } finally {
+      registerRoomSignals(null)
+    }
+  })
+  test('restoring into a folder needs ownership of that folder', async () => {
+    row('item', 'f1').owner = 'e'
+    row('item', 'doc1').owner = 'o'
+    await run('o', { op: 'trash', id: 'doc1' })
+    expect((await fail('o', { op: 'restore', id: 'doc1' })).status).toBe(404)
+    expect(row('item', 'doc1').trashed).toBeInstanceOf(Date)
+  })
+  test('moves need confirmation, an owned folder destination and no cycles', async () => {
+    fake.t('item').push({ ...row('item', 'f1'), id: 'f2', parent: 'f1', name: 'f2' })
+    expect(await fail('o', { op: 'move', id: 'f1', parent: 'f2', edit: true })).toMatchObject({
+      status: 400,
+      body: { error: 'Invalid destination' },
+    })
+    expect((await fail('o', { op: 'move', id: 'bin1', parent: 'doc1', edit: true })).status).toBe(400)
+    expect(await fail('o', { op: 'move', id: 'bin1', parent: 'f2' })).toMatchObject({
+      status: 409,
+      body: { error: 'Confirm inherited access changes' },
+    })
+    await run('o', { op: 'move', id: 'bin1', parent: 'f2', edit: true })
+    expect(row('item', 'bin1').parent).toBe('f2')
+    await run('o', { op: 'move', id: 'bin1', parent: null, edit: true })
+    expect(row('item', 'bin1').parent).toBeNull()
+    expect((await fail('e', { op: 'move', id: 'doc1', parent: null, edit: true })).status).toBe(403)
+  })
+  test('sharing needs an existing account other than the owner; unshare removes the grant', async () => {
+    expect(await fail('o', { op: 'share', id: 'doc1', value: 'nobody@example.test' })).toMatchObject({
+      status: 400,
+      body: {
+        error: 'No account uses that email. Ask an administrator to invite them to DevDrive first.',
+      },
+    })
+    expect((await fail('o', { op: 'share', id: 'doc1', value: 'O@example.test' })).body.error).toBe(
+      'You already have full access as the owner.',
+    )
+    await run('o', { op: 'unshare', id: 'doc1', value: 'E@Example.test' })
+    expect(fake.t('grant').some((g) => g.item === 'doc1' && g.user === 'e')).toBe(false)
+    expect((await fail('e', { op: 'detail', id: 'doc1' })).status).toBe(404)
+  })
+  test('owners see grant emails in detail', async () => {
+    const d = await run<Detail>('o', { op: 'detail', id: 'doc1' })
+    expect(d.grants).toContainEqual(expect.objectContaining({ user: 'e', email: 'e@example.test' }))
+    expect(d.members?.find((m) => m.handle === 'eli')).toMatchObject({ email: 'e@example.test' })
+  })
+  test('drafts and saves are for native editor files at a known base', async () => {
+    expect(await fail('o', { op: 'draft', id: 'bin1', value: 'x' })).toMatchObject({
+      status: 400,
+      body: { error: 'Not an editable file', code: 'invalid' },
+    })
+    expect(await fail('o', { op: 'draft', id: 'doc1', base: 5, value: v2doc() })).toMatchObject({
+      status: 400,
+      body: { error: 'Unknown base version' },
+    })
+  })
+  test('labels need an existing version', async () =>
+    expect(await fail('o', { op: 'label', id: 'doc1', base: 9, value: 'x' })).toMatchObject({
+      status: 404,
+      body: { code: 'unavailable' },
+    }))
+  test('versions that do not exist cannot be restored or copied', async () => {
+    expect((await fail('o', { op: 'restoreVersion', id: 'doc1', base: 9, head: 1 })).body.code).toBe(
+      'unavailable',
+    )
+    expect((await fail('o', { op: 'copy', id: 'doc1', base: 9, name: 'c' })).body.code).toBe(
+      'unavailable',
+    )
+  })
+  test('native files must name the head to restore, and live files restore from live history', async () => {
+    expect(await fail('o', { op: 'restoreVersion', id: 'doc1', base: 1 })).toMatchObject({
+      status: 400,
+      body: { error: 'Reload version history and try again', code: 'invalid' },
+    })
+    row('item', 'doc1').live = true
+    expect((await fail('o', { op: 'restoreVersion', id: 'doc1', base: 1, head: 1 })).body.code).toBe(
+      'conflict',
+    )
+  })
+  test('copies and restores count against the owner quota', async () => {
+    row('user', 'o').quota = 1n
+    expect((await fail('o', { op: 'copy', id: 'doc1', name: 'c' })).body.code).toBe('quota')
+    expect((await fail('o', { op: 'restoreVersion', id: 'doc1', base: 1, head: 1 })).body.code).toBe(
+      'quota',
+    )
+    expect(fake.t('revision').filter((r) => r.item === 'doc1')).toHaveLength(1)
+  })
 })

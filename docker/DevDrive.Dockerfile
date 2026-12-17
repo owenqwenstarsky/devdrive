@@ -5,6 +5,12 @@ COPY --chown=node:node . .
 RUN mkdir -p /data/files /data/git && chown node:node /app /data/files /data/git
 USER node
 RUN pnpm install --frozen-lockfile --ignore-scripts && pnpm generate
+# Set by the release workflow; source builds report "dev". Kept after the install so changing
+# the version doesn't reinstall dependencies. GET /api/v1/version reports these values.
+ARG DEVDRIVE_VERSION=dev
+ARG DEVDRIVE_COMMIT=unknown
+ENV DEVDRIVE_VERSION=$DEVDRIVE_VERSION DEVDRIVE_COMMIT=$DEVDRIVE_COMMIT
+LABEL org.opencontainers.image.source=https://github.com/owenqwenstarsky/devdrive
 
 FROM base AS worker
 CMD ["pnpm","worker"]

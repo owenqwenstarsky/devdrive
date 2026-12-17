@@ -129,7 +129,7 @@ export async function transfer(user: string, id: string, verb: string, start: nu
   await unlink(temp).catch(() => {})
   return result
 }
-export const entries = (key: string) => archive(file(key))
+export const entries = async (key: string) => archive(file(key))
 /** Lists archive entry names with path and size limits. Shared by managed and mounted files. */
 export function archive(path: string) {
   return new Promise<string[]>((resolve, reject) =>

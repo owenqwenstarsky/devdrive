@@ -1,0 +1,28 @@
+# Builds every service from this checkout instead of pulling release images. Use it for development
+# or for changes that aren't released yet:
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+# Source builds report the version "dev", so scripts/update and the update notice ignore them.
+x-build: &build
+  context: .
+  dockerfile: docker/DevDrive.Dockerfile
+services:
+  migrate:
+    image: devdrive-local-migrate
+    build:
+      <<: *build
+      target: base
+  git:
+    image: devdrive-local-git
+    build:
+      <<: *build
+      target: git
+  worker:
+    image: devdrive-local-worker
+    build:
+      <<: *build
+      target: worker
+  web:
+    image: devdrive-local-web
+    build:
+      <<: *build
+      target: web

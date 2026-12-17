@@ -6,5 +6,16 @@ directories:
 files:
   - dist/**/*
 mac:
-  target: dmg
-  hardenedRuntime: true
+  # dmg is the first install; zip is the in-place update the app downloads (keeps symlinks).
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+  artifactName: DevDrive-${version}-${arch}.${ext}
+  # No Developer ID, so sign ad hoc ("-"). Without a signature over the whole bundle, macOS reports a
+  # downloaded copy as "damaged" and offers no way to open it. An ad-hoc signature is valid, so
+  # Gatekeeper instead allows Open Anyway in System Settings. Hardened runtime only matters for
+  # notarization, and with an ad-hoc identity its library validation would refuse Electron's frameworks.
+  identity: '-'
+  hardenedRuntime: false

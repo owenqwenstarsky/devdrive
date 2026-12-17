@@ -8,3 +8,5 @@ release/
 *.tsbuildinfo
 .DS_Store
 next-env.d.ts
+coverage/
+backups/

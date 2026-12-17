@@ -3,7 +3,17 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
-import { CopyField, Notice, SizeInput, splitBytes, toBytes } from './Parts'
+import {
+  Avatar,
+  CopyField,
+  day,
+  Notice,
+  SizeInput,
+  splitBytes,
+  toBytes,
+  useInstanceOrigin,
+  when,
+} from './Parts'
 import { COPY_FAILED } from './platform'
 
 beforeAll(() => {
@@ -117,5 +127,62 @@ test('Notice runs its action once, then closes; it also closes on its own', () =
     expect(close).toHaveBeenCalledTimes(2)
   } finally {
     vi.useRealTimers()
+  }
+})
+
+test('Avatar shows two letters or digits of a name, or ? when there are none', () => {
+  const el = document.createElement('div')
+  document.body.appendChild(el)
+  root = createRoot(el)
+  act(() =>
+    root!.render(
+      <>
+        <Avatar name="bob@example.com" />
+        <Avatar name="7-up" />
+        <Avatar name="—" />
+      </>,
+    ),
+  )
+  expect([...el.querySelectorAll('.avatar-sm')].map((a) => a.textContent)).toEqual(['bo', '7u', '?'])
+})
+
+test('dates are formatted when valid and shown as given otherwise', () => {
+  const at = '2026-12-16T14:30:00Z'
+  expect(when(at)).toBe(
+    new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
+  )
+  expect(day(at)).toBe(new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' }))
+  expect(when('not a date')).toBe('not a date')
+  expect(day('soon')).toBe('soon')
+})
+
+test('useInstanceOrigin resolves the desktop instance, and ignores it after unmounting', async () => {
+  let resolve!: (url: string) => void
+  window.desktop = {
+    instance: () => new Promise<string>((r) => (resolve = r)),
+    connect: vi.fn(),
+    logout: vi.fn(),
+    sync: vi.fn(),
+  }
+  const seen: string[] = []
+  function Probe() {
+    seen.push(useInstanceOrigin())
+    return null
+  }
+  try {
+    const el = document.createElement('div')
+    root = createRoot(el)
+    act(() => root!.render(<Probe />))
+    expect(seen).toEqual([''])
+    await act(async () => resolve('https://drive.example.com/'))
+    expect(seen.at(-1)).toBe('https://drive.example.com')
+    act(() => root!.render(<Probe key="again" />))
+    act(() => root!.unmount())
+    root = null
+    const count = seen.length
+    await act(async () => resolve('https://other.example.com'))
+    expect(seen.length).toBe(count)
+  } finally {
+    delete window.desktop
   }
 })
