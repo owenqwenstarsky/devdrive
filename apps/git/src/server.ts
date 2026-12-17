@@ -1,9 +1,10 @@
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { execute, repository, pack } from './repository'
 import { gitSecret } from '../../../packages/domain/src/git'
 import { ssh } from './ssh'
-const secret = gitSecret()
-createServer(async (req, res) => {
+// Internal HTTP endpoint the web app calls with the shared secret: /rpc for repository operations and
+// /<repo>/<service>/<info|rpc> for smart-HTTP pack transport.
+export const gitService = (secret: string) => async (req: IncomingMessage, res: ServerResponse) => {
   try {
     if (req.headers.authorization !== secret) {
       res.writeHead(403).end()
@@ -43,5 +44,10 @@ createServer(async (req, res) => {
     if (!res.headersSent) res.writeHead(409)
     res.end()
   }
-}).listen(4100)
-if (process.env.SSH_HOST_KEY) ssh(process.env.SSH_HOST_KEY)
+}
+export function start() {
+  const secret = gitSecret()
+  createServer(gitService(secret)).listen(4100)
+  if (process.env.SSH_HOST_KEY) ssh(process.env.SSH_HOST_KEY)
+}
+start()

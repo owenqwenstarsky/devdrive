@@ -16,3 +16,26 @@ test('OAuth state mismatch', () =>
   expect(() => callback(new URL('http://127.0.0.1/callback?state=bad&code=x'), 'expected')).toThrow())
 test('canceled OAuth', () =>
   expect(() => callback(new URL('http://127.0.0.1/callback?state=x&error=denied'), 'x')).toThrow())
+test('new local file uploads; nothing on either side is skipped', () => {
+  expect(plan(undefined, 'a', undefined)).toBe('upload')
+  expect(plan(undefined, undefined, undefined)).toBe('skip')
+})
+test('first sync downloads remote files and flags differing local copies', () => {
+  expect(plan(undefined, undefined, old)).toBe('download')
+  expect(plan(undefined, 'x', old)).toBe('conflict')
+  expect(plan(undefined, 'a', old)).toBe('record')
+})
+test.each(['', '.', '..', 'a/b', 'a\\b', 'a:b', 'tab\there', '.GIT', '.gitignore', '.devdrive-state'])(
+  'unsafe segment %j is refused',
+  (name) => expect(() => safeSegment(name)).toThrow('Unsupported sync path'),
+)
+test('safe segments pass through unchanged', () => {
+  expect(safeSegment('Report v2.docx')).toBe('Report v2.docx')
+  expect(() => unique(['a', 'b', 'é'])).not.toThrow()
+})
+test('valid OAuth callback yields the code', () =>
+  expect(callback(new URL('http://127.0.0.1/callback?state=x&code=abc'), 'x')).toBe('abc'))
+test('OAuth callback on another path is refused', () =>
+  expect(() => callback(new URL('http://127.0.0.1/other?state=x&code=abc'), 'x')).toThrow(
+    'Authorization canceled or invalid state',
+  ))

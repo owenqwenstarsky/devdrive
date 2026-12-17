@@ -1,0 +1,114 @@
+name: Release
+
+# Publishes the macOS desktop app to GitHub Releases on every push to master, but only after the
+# full CI workflow (typecheck, lint, format, tests, web build, desktop bundle) passes.
+#
+# Contract relied on by the in-app updater:
+#   tag v<version>, release marked latest, assets
+#   DevDrive-<version>-arm64.dmg, DevDrive-<version>-arm64.zip and latest-mac.json.
+# <version> is <major>.<minor> from the root package.json plus this workflow's run number.
+#
+# Further jobs (e.g. server images) can be added after `version` and listed in `publish.needs`.
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        run: |
+          base=$(node -p 'require("./package.json").version')
+          if ! [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Root package.json version '$base' is not <major>.<minor>.<patch>"
+            exit 1
+          fi
+          version="$(echo "$base" | cut -d. -f1-2).${{ github.run_number }}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release version: $version" >> "$GITHUB_STEP_SUMMARY"
+
+  desktop:
+    name: Package desktop (macOS arm64)
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      # Workspace-only change so app.getVersion() reports the release version; never committed.
+      - run: npm pkg set version="$VERSION"
+        working-directory: apps/desktop
+      - run: pnpm --filter @drive/desktop bundle
+      - run: pnpm exec electron-builder --mac --arm64 --publish never
+        working-directory: apps/desktop
+      - name: Check artifacts
+        working-directory: apps/desktop/release
+        run: ls -l "DevDrive-$VERSION-arm64.dmg" "DevDrive-$VERSION-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-mac-arm64
+          path: |
+            apps/desktop/release/DevDrive-${{ env.VERSION }}-arm64.dmg
+            apps/desktop/release/DevDrive-${{ env.VERSION }}-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [ci, version, desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-mac-arm64
+          path: assets
+      - name: Write latest-mac.json
+        working-directory: assets
+        run: |
+          zip="DevDrive-$VERSION-arm64.zip"
+          dmg="DevDrive-$VERSION-arm64.dmg"
+          entry() { jq -n --arg name "$1" --argjson size "$(stat -c %s "$1")" \
+            --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" '{name: $name, size: $size, sha256: $sha256}'; }
+          jq -n --arg version "$VERSION" --arg commit "$GITHUB_SHA" \
+            --arg publishedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson zip "$(entry "$zip")" --argjson dmg "$(entry "$dmg")" \
+            '{version: $version, commit: $commit, publishedAt: $publishedAt, zip: $zip, dmg: $dmg}' \
+            > latest-mac.json
+          cat latest-mac.json
+      - name: Create release
+        working-directory: assets
+        run: |
+          gh release create "v$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "DevDrive $VERSION" \
+            --generate-notes \
+            --latest \
+            "DevDrive-$VERSION-arm64.dmg" "DevDrive-$VERSION-arm64.zip" latest-mac.json

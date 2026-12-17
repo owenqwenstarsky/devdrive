@@ -60,9 +60,6 @@ import {
   type CacheRecord,
   type CacheSummary,
 } from '../../../packages/editors/src/collab/offline'
-protocol.registerSchemesAsPrivileged([
-  { scheme: 'drive', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
-])
 let tray: Tray,
   win: BrowserWindow,
   quitting = false,
@@ -310,7 +307,9 @@ function secure(contents: WebContents, main: boolean) {
   })
   contents.on('context-menu', (_e, params) => showContextMenu(contents, params))
 }
-app.whenReady().then(async () => {
+// Runs once Electron is ready: restores the session, registers the drive:// protocol, opens the main
+// window and the tray, and starts periodic sync.
+export async function ready() {
   await restore()
   protocol.handle('drive', async (req) => {
     const url = new URL(req.url)
@@ -469,11 +468,20 @@ app.whenReady().then(async () => {
         tray.setToolTip('Sync needs attention')
       }
   }, 60000)
-})
-app.on('before-quit', () => (quitting = true))
-// The quit can no longer be cancelled here, so a prepared update is handed to the install helper.
-app.on('will-quit', () => updater?.quitting())
-
+}
+// Process bootstrap. The drive:// scheme must be registered before the app is ready.
+export function start() {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: 'drive',
+      privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+    },
+  ])
+  app.whenReady().then(ready)
+  app.on('before-quit', () => (quitting = true))
+  // The quit can no longer be cancelled here, so a prepared update is handed to the install helper.
+  app.on('will-quit', () => updater?.quitting())
+}
 function trayMenu() {
   const state = updater?.state ?? { kind: 'idle' as const }
   tray.setContextMenu(
@@ -605,3 +613,4 @@ async function checkServer() {
         ' or later, so some things may not work. Ask the server’s administrator to update it.',
     })
 }
+start()

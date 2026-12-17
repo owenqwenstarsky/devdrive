@@ -130,7 +130,45 @@ describe('downloadBlob', () => {
   })
 })
 
+describe('downloadBlob failures', () => {
+  test('reports false where object URLs are missing or refused', () => {
+    const original = URL.createObjectURL
+    onTestFinished(() => void Object.assign(URL, { createObjectURL: original }))
+    Object.assign(URL, { createObjectURL: undefined })
+    expect(downloadBlob(new Blob(['a']), 'a.txt')).toBe(false)
+    Object.assign(URL, {
+      createObjectURL: () => {
+        throw new Error('Blob too large')
+      },
+    })
+    expect(downloadBlob(new Blob(['a']), 'a.txt')).toBe(false)
+    expect(document.querySelector('a')).toBeNull()
+  })
+
+  test('reports a refused click and still cleans up the anchor and URL', () => {
+    vi.useFakeTimers()
+    const revoke = vi.fn()
+    const original = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL }
+    Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: revoke })
+    onTestFinished(() => void Object.assign(URL, original))
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      throw new Error('Blocked')
+    })
+    expect(downloadBlob(new Blob(['a']), 'a.txt')).toBe(false)
+    expect(document.querySelector('a')).toBeNull()
+    vi.advanceTimersByTime(DOWNLOAD_URL_LIFETIME)
+    expect(revoke).toHaveBeenCalledWith('blob:x')
+  })
+})
+
 describe('storage', () => {
+  test('reads nothing when a stored value cannot be read', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Denied', 'SecurityError')
+    })
+    expect(readStored('layout', 'session')).toBeNull()
+  })
+
   test('reads and writes when storage works', () => {
     expect(writeStored('layout', 'list')).toBe(true)
     expect(readStored('layout')).toBe('list')
