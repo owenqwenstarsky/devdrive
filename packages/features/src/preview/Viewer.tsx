@@ -10,6 +10,7 @@ import {
   Presentation,
   Sheet,
   RotateCcw,
+  LoaderCircle,
 } from 'lucide-react'
 import { Code } from '../../../ui/src/Code'
 import { day, when } from '../../../ui/src/Parts'
@@ -17,6 +18,7 @@ import { useEffect, useState } from 'react'
 import type { Open } from '../App'
 import { action, bytes, media, detail, upload, type Detail } from '../../../contracts/src/client'
 import { link } from '../drive/model'
+import { backTarget } from '../../../editors/src/Editors'
 const icons = {
   folder: Folder,
   file: File,
@@ -25,9 +27,11 @@ const icons = {
   slides: Presentation,
   repo: GitBranch,
 }
-export function Viewer({ x, s, go, refresh, run, share }: Open) {
+export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
   const [d, set] = useState<Detail>(),
-    [text, show] = useState('')
+    [text, show] = useState(''),
+    [progress, report] = useState<number>()
+  const exit = backTarget({ x, s, back })
   const url = media(x),
     ext = x.name.split('.').pop()!.toLowerCase()
   const type = /^(png|jpg|jpeg|gif|webp)$/.test(ext)
@@ -52,12 +56,7 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
   return (
     <main className="viewer">
       <div className="viewer-head">
-        <button
-          className="icon"
-          aria-label="Back to folder"
-          title="Back to folder"
-          onClick={() => go('/files/' + (x.parent || ''))}
-        >
+        <button className="icon" aria-label={exit.label} title={exit.label} onClick={() => go(exit.url)}>
           <ArrowLeft />
         </button>
         <div className="title-block">
@@ -145,22 +144,34 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
               </div>
             ))}
           </div>
-          {x.level >= 2 && (
-            <label className="file-button">
-              <Upload /> Upload new version
-              <input
-                type="file"
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
-                  if (f)
-                    void run(async () => {
-                      await upload(f, x.parent, () => {}, x, s.me.id)
-                      await refresh()
-                    })
-                }}
-              />
-            </label>
-          )}
+          {x.level >= 2 &&
+            (progress !== undefined ? (
+              <p className="upload-status" role="status">
+                <LoaderCircle className="spin" /> Uploading new version · {Math.floor(progress * 100)}%
+              </p>
+            ) : (
+              <label className="file-button">
+                <Upload /> Upload new version
+                <input
+                  type="file"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    const input = e.target
+                    if (f)
+                      void run(async () => {
+                        report(0)
+                        try {
+                          await upload(f, x.parent, report, x, s.me.id)
+                          await refresh()
+                        } finally {
+                          report(undefined)
+                          input.value = ''
+                        }
+                      })
+                  }}
+                />
+              </label>
+            ))}
         </aside>
       </div>
       {siblings.length > 1 && (

@@ -2752,6 +2752,103 @@ main > .tools {
     flex-basis: 100%;
   }
 }
+/* --------------------------------------------------------------------------
+   Usability helpers: confirmations, notices, size fields, drop target
+   -------------------------------------------------------------------------- */
+
+.primary.danger,
+.primary.danger:enabled:hover {
+  background: #e5544a;
+  color: white;
+}
+.primary.danger:enabled:hover {
+  background: #cf463d;
+}
+.notice {
+  position: fixed;
+  z-index: 50;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow:
+    var(--shadow-sm),
+    0 12px 32px #0008;
+  color: var(--text);
+  font-size: 13.5px;
+}
+.notice > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.notice button {
+  flex: none;
+  padding: 5px 10px;
+}
+.notice button:not([aria-label]) {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.notice button svg {
+  width: 16px;
+  height: 16px;
+}
+.size-input {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  margin-top: 6px;
+}
+label .size-input input:not([type='checkbox'], [type='radio']),
+.size-input input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin-top: 0;
+}
+label .size-input select,
+.size-input select {
+  flex: none;
+  width: auto;
+  margin-top: 0;
+}
+.rows .size-input {
+  margin-top: 0;
+  width: 200px;
+}
+.drive.dropping main {
+  outline: 2px dashed var(--accent-line);
+  outline-offset: -8px;
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+}
+.trash-note {
+  margin: 14px 0 0;
+}
+.password-toggle {
+  font-weight: 400;
+  color: var(--muted);
+}
+.settings aside .aside-link {
+  margin-top: auto;
+}
+.credential-type {
+  align-self: flex-start;
+}
+.steps {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.9;
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

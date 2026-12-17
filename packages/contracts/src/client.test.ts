@@ -49,3 +49,22 @@ test('successful JSON is returned; a non-JSON success is an error, not a crash',
   respond('<html></html>', 200, 'text/html')
   expect((await failure()).message).toBe('Unexpected response from server')
 })
+
+test('generic validation failures name the first rejected field', async () => {
+  respond(
+    JSON.stringify({
+      error: 'Check the supplied fields',
+      code: 'invalid',
+      details: { issues: ['retention: Too big: expected number to be <=3650', 'name: Too small'] },
+    }),
+    400,
+  )
+  expect((await failure()).message).toBe(
+    'Check the supplied fields (retention: Too big: expected number to be <=3650)',
+  )
+  respond(
+    JSON.stringify({ error: 'Invalid document', code: 'invalid', details: { issues: ['x'] } }),
+    400,
+  )
+  expect((await failure()).message).toBe('Invalid document')
+})
