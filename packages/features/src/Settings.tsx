@@ -45,6 +45,7 @@ import {
 } from '../../ui/src/Parts'
 import { MountSettings } from './mounts/MountSettings'
 import { MountSync } from './mounts/MountSync'
+import { AdminSites } from './sites/AdminSites'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null; admin?: boolean }[]
   events: { created: string; action: string; actor: string }[]
@@ -69,6 +70,11 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: HardDrive,
   },
   git: { title: 'Git', lede: 'How people connect to repositories on this server.', Icon: GitBranch },
+  sites: {
+    title: 'Sites',
+    lede: 'Markdown and HTML pages people publish to your tailnet.',
+    Icon: Globe,
+  },
   backups: {
     title: 'Backups',
     lede: 'Protect your data with regular off-server backups.',
@@ -86,7 +92,7 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
   },
   sync: { title: 'Sync', lede: 'Keep selected folders on this computer up to date.', Icon: Monitor },
 }
-const adminTabs = ['instance', 'users', 'storage', 'git', 'backups', 'logs']
+const adminTabs = ['instance', 'users', 'storage', 'git', 'sites', 'backups', 'logs']
 /** Readable names for audit actions. Unknown actions show their code. */
 export const actionLabels: Record<string, string> = {
   invite: 'Created an invitation',
@@ -108,6 +114,16 @@ export const actionLabels: Record<string, string> = {
   label: 'Named a version',
   copy: 'Duplicated an item',
   restoreVersion: 'Restored an earlier version',
+  siteCreate: 'Created a site',
+  siteSettings: 'Changed a site’s settings',
+  sitePublish: 'Published a site',
+  siteUnpublish: 'Unpublished a site',
+  siteRollback: 'Made an earlier site version live',
+  siteDelete: 'Deleted a site',
+  siteAdminUnpublish: 'Unpublished someone’s site',
+  siteAdminDelete: 'Deleted someone’s site',
+  sitesOn: 'Turned Sites on',
+  sitesOff: 'Turned Sites off',
 }
 /** Largest banner image whose data URL fits the server's 2,000,000-character limit. */
 const BANNER_LIMIT = 1_400_000
@@ -553,6 +569,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                   See <code>docs/self-hosting/backup-restore.md</code> for restore steps.
                 </p>
               </section>
+            ) : tab === 'sites' ? (
+              <AdminSites s={s} run={run} refresh={refresh} />
             ) : tab === 'git' ? (
               <section className="card">
                 <div className="card-head">

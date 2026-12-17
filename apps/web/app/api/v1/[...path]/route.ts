@@ -8,6 +8,7 @@ import { limited } from '../../../../../../packages/storage/src/local'
 import { begin, download, transfer } from '../../../../../../packages/storage/src/backend'
 import { browse, manage, publicFile } from '../../../../../../packages/domain/src/mounts'
 import { serverVersion, updateChecker } from '../../../../../../packages/domain/src/updates'
+import { siteCommand } from '../../../../../../packages/domain/src/sites'
 
 // Uses node:fs, Prisma and per-request auth: never cache or prerender.
 export const dynamic = 'force-dynamic'
@@ -69,6 +70,7 @@ async function handle(r: Request) {
     if (route === 'uploads') return json(await begin(user.id, await body()))
     if (route === 'git') return json(await gitAction(user.id, await body()))
     if (route === 'mounts') return json(await manage(user, await body()))
+    if (route === 'sites') return json(await siteCommand(user, await body()))
     if (['items', 'shares'].includes(route)) return json(await command(user, await body()))
     throw new Fault('Unknown route', 404)
   } catch (e) {

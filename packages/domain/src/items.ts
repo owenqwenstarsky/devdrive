@@ -24,6 +24,7 @@ import {
 import { authorizeChange } from './guards'
 import { reviewCommand, reviewOps, toCommentInfo } from './review'
 import { liveCommand, liveOps, roomSignals } from './live'
+import { sitesUrl } from './sitesConfig'
 const int32 = z.int().min(0).max(2147483647)
 const spec = z.object({
   op: z.string(),
@@ -81,6 +82,7 @@ export async function list(me: User, p: URLSearchParams) {
         : all
       const instance = await tx.instance.findFirstOrThrow(),
         usage = await quota(tx, me.id, 0n)
+      const sites = sitesUrl()
       const cursor = (await tx.change.findFirst({ orderBy: { id: 'desc' } }))?.id ?? 0n
       const { id, handle, admin, email } = me
       return {
@@ -98,6 +100,8 @@ export async function list(me: User, p: URLSearchParams) {
         instance,
         usage,
         cursor,
+        // Only servers with a sites address offer Sites; clients hide the section otherwise.
+        ...(sites && { sites: { url: sites, enabled: instance.sites } }),
       }
     },
     { isolationLevel: 'RepeatableRead' },

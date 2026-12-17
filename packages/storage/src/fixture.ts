@@ -25,7 +25,14 @@ export function setup() {
   process.env.REPO_ROOT = '/data/git'
   for (const u of Object.values(users))
     memory.tables.user.push({ ...u, quota: null, emailVerified: true })
-  memory.tables.instance.push({ id: 1, name: 'DevDrive', quota: 0n, retention: 30, banner: '' })
+  memory.tables.instance.push({
+    id: 1,
+    name: 'DevDrive',
+    quota: 0n,
+    retention: 30,
+    banner: '',
+    sites: true,
+  })
   return fs
 }
 export const user = (who: Who) => ({ ...users[who], quota: null, emailVerified: true }) as never

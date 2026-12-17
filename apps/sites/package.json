@@ -1,0 +1,5 @@
+{
+  "name": "@drive/sites-server",
+  "private": true,
+  "type": "module"
+}

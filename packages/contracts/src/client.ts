@@ -114,8 +114,13 @@ export type State = {
   me: { handle: string; email: string; id: string; admin: boolean }
   items: Item[]
   mounts?: MountSummary[]
-  instance: { name: string; banner: string; quota: number; retention: number }
+  instance: { name: string; banner: string; quota: number; retention: number; sites?: boolean }
   usage: { max: number; used: number }
+  /**
+   * Present only when the server has a sites address (SITES_URL). Older servers never send it, so
+   * the Sites section stays hidden there.
+   */
+  sites?: { url: string; enabled: boolean }
   cursor: number
   next: string | null
 }
@@ -297,6 +302,37 @@ export type WriteRequest = {
   request?: string
   label?: string
 }
+export type SiteFormat = 'markdown' | 'html'
+/** A site as its owner (or an administrator) sees it in lists. */
+export type SiteSummary = {
+  id: string
+  title: string
+  slug: string
+  format: SiteFormat
+  /** Number of the live version; null when unpublished. */
+  live: number | null
+  /** The draft differs from the live version. Always true for an unpublished site with content. */
+  changed: boolean
+  /** Public address, built from the server's SITES_URL, the owner's handle and the slug. */
+  address: string
+  /** Draft size in UTF-8 bytes. */
+  bytes: number
+  created: string
+  edited: string
+}
+/** One site with its draft, for the editor. */
+export type SiteDetail = SiteSummary & { draft: string; versions: number }
+export type SiteVersionInfo = {
+  number: number
+  format: SiteFormat
+  bytes: number
+  created: string
+  /** Handle of the account that published it. */
+  author: string
+  live: boolean
+}
+/** A site in the administrator's list of every site. */
+export type SiteAdminRow = SiteSummary & { owner: { id: string; handle: string; email: string } }
 /** Typed error codes returned with failures. */
 export type ErrorCode =
   | 'stale_head'
@@ -388,6 +424,7 @@ export const browse = (id: string, after = '', limit?: number) =>
     'browse/' + id + '?' + new URLSearchParams({ after, ...(limit ? { limit: String(limit) } : {}) }),
   )
 export const mountAction = <T>(op: string, data: object = {}) => request<T>('mounts', { ...data, op })
+export const siteAction = <T>(op: string, data: object = {}) => request<T>('sites', { ...data, op })
 export async function snapshot() {
   const s = await request<State>('items')
   const seen = new Set<string>()
