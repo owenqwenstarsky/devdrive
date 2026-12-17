@@ -67,6 +67,18 @@ jobs:
       - name: Check artifacts
         working-directory: apps/desktop/release
         run: ls -l "DevDrive-$VERSION-arm64.dmg" "DevDrive-$VERSION-arm64.zip"
+      # A bundle without a valid signature opens as "damaged" once downloaded, so check the app as it
+      # ships inside both the zip and the dmg, not only the copy electron-builder left on disk.
+      - name: Verify code signatures
+        working-directory: apps/desktop/release
+        run: |
+          check() { codesign --verify --deep --strict --verbose=2 "$1" && codesign -dv "$1" 2>&1 | grep -q '^Sealed Resources'; }
+          check mac-arm64/DevDrive.app
+          ditto -x -k "DevDrive-$VERSION-arm64.zip" "$RUNNER_TEMP/zip"
+          check "$RUNNER_TEMP/zip/DevDrive.app"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "DevDrive-$VERSION-arm64.dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/dmg"' EXIT
+          check "$RUNNER_TEMP/dmg/DevDrive.app"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-mac-arm64

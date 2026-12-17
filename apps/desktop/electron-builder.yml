@@ -13,4 +13,9 @@ mac:
     - target: zip
       arch: [arm64]
   artifactName: DevDrive-${version}-${arch}.${ext}
-  hardenedRuntime: true
+  # No Developer ID, so sign ad hoc ("-"). Without a signature over the whole bundle, macOS reports a
+  # downloaded copy as "damaged" and offers no way to open it. An ad-hoc signature is valid, so
+  # Gatekeeper instead allows Open Anyway in System Settings. Hardened runtime only matters for
+  # notarization, and with an ad-hoc identity its library validation would refuse Electron's frameworks.
+  identity: '-'
+  hardenedRuntime: false
