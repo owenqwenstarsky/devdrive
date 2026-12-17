@@ -1,14 +1,16 @@
 name: Release
 
-# Publishes the macOS desktop app to GitHub Releases on every push to master, but only after the
-# full CI workflow (typecheck, lint, format, tests, web build, desktop bundle) passes.
-#
-# Contract relied on by the in-app updater:
-#   tag v<version>, release marked latest, assets
-#   DevDrive-<version>-arm64.dmg, DevDrive-<version>-arm64.zip and latest-mac.json.
+# Publishes a release on every push to master, but only after the full CI workflow (typecheck,
+# lint, format, tests, web build, desktop bundle) passes. A release has:
+#   - the macOS desktop app on GitHub Releases. The in-app updater relies on tag v<version>, the
+#     release marked latest, and the assets DevDrive-<version>-arm64.dmg,
+#     DevDrive-<version>-arm64.zip and latest-mac.json (apps/desktop/src/updater.ts).
+#   - server images on GHCR, ghcr.io/owenqwenstarsky/devdrive-{migrate,web,worker,git}, for
+#     linux/amd64 and linux/arm64, tagged <version> and, once the release is published, latest.
+#     compose.yaml and scripts/update rely on these names.
 # <version> is <major>.<minor> from the root package.json plus this workflow's run number.
 #
-# Further jobs (e.g. server images) can be added after `version` and listed in `publish.needs`.
+# Further jobs can be added after `version` and listed in `publish.needs`.
 
 on:
   push:
@@ -86,16 +88,150 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Each architecture builds natively (no emulation) and pushes its images by digest only. Images
+  # are pushed only after CI passes, because the registry is public.
+  images:
+    name: Server images (${{ matrix.arch }})
+    needs: [ci, version]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PREFIX: ghcr.io/owenqwenstarsky/devdrive
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # migrate runs the base stage (Prisma migrate deploy). The steps share one builder, so the
+      # base stage is built once per architecture.
+      - id: migrate
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/DevDrive.Dockerfile
+          target: base
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            DEVDRIVE_VERSION=${{ env.VERSION }}
+            DEVDRIVE_COMMIT=${{ github.sha }}
+          labels: org.opencontainers.image.version=${{ env.VERSION }}
+          outputs: type=image,name=${{ env.PREFIX }}-migrate,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=images-${{ matrix.arch }}
+          cache-to: type=gha,scope=images-${{ matrix.arch }},mode=max
+      - id: web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/DevDrive.Dockerfile
+          target: web
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            DEVDRIVE_VERSION=${{ env.VERSION }}
+            DEVDRIVE_COMMIT=${{ github.sha }}
+          labels: org.opencontainers.image.version=${{ env.VERSION }}
+          outputs: type=image,name=${{ env.PREFIX }}-web,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=images-${{ matrix.arch }}
+      - id: worker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/DevDrive.Dockerfile
+          target: worker
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            DEVDRIVE_VERSION=${{ env.VERSION }}
+            DEVDRIVE_COMMIT=${{ github.sha }}
+          labels: org.opencontainers.image.version=${{ env.VERSION }}
+          outputs: type=image,name=${{ env.PREFIX }}-worker,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=images-${{ matrix.arch }}
+      - id: git
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/DevDrive.Dockerfile
+          target: git
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            DEVDRIVE_VERSION=${{ env.VERSION }}
+            DEVDRIVE_COMMIT=${{ github.sha }}
+          labels: org.opencontainers.image.version=${{ env.VERSION }}
+          outputs: type=image,name=${{ env.PREFIX }}-git,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=images-${{ matrix.arch }}
+      - name: Record digests
+        run: |
+          mkdir digests
+          echo "${{ steps.migrate.outputs.digest }}" > digests/migrate-${{ matrix.arch }}
+          echo "${{ steps.web.outputs.digest }}" > digests/web-${{ matrix.arch }}
+          echo "${{ steps.worker.outputs.digest }}" > digests/worker-${{ matrix.arch }}
+          echo "${{ steps.git.outputs.digest }}" > digests/git-${{ matrix.arch }}
+          grep -H . digests/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: digests/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Joins the two architectures into one multi-platform image per service, tagged <version>.
+  images-manifest:
+    name: Server images (multi-platform)
+    needs: [version, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PREFIX: ghcr.io/owenqwenstarsky/devdrive
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Create and check manifests
+        run: |
+          for service in migrate web worker git; do
+            image="$PREFIX-$service"
+            docker buildx imagetools create -t "$image:$VERSION" \
+              "$image@$(cat digests/$service-amd64)" "$image@$(cat digests/$service-arm64)"
+            docker buildx imagetools inspect "$image:$VERSION"
+          done
+
   publish:
     name: Publish GitHub Release
-    needs: [ci, version, desktop]
+    needs: [ci, version, desktop, images-manifest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      packages: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
+      PREFIX: ghcr.io/owenqwenstarsky/devdrive
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -124,3 +260,15 @@ jobs:
             --generate-notes \
             --latest \
             "DevDrive-$VERSION-arm64.dmg" "DevDrive-$VERSION-arm64.zip" latest-mac.json
+      # Only now, so `latest` never points at images without a published release.
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tag server images latest
+        run: |
+          for service in migrate web worker git; do
+            docker buildx imagetools create -t "$PREFIX-$service:latest" "$PREFIX-$service:$VERSION"
+          done

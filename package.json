@@ -2,6 +2,7 @@
   "name": "devdrive",
   "version": "0.1.0",
   "private": true,
+  "version": "0.1.0",
   "packageManager": "pnpm@10.34.5",
   "type": "module",
   "scripts": {

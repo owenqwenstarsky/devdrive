@@ -27,6 +27,16 @@ const h = vi.hoisted(() => ({
   interval: undefined as undefined | (() => Promise<void>),
   fromWebContents: null as unknown,
   makeContents: undefined as unknown as () => any,
+  packaged: false,
+  steps: {
+    cleanup: vi.fn(async () => {}),
+    writable: vi.fn(async () => true),
+    prepare: vi.fn(async (_m: unknown, progress: (f: number) => void) => {
+      progress(0.5)
+      return '/updates/0.1.60/unpacked/DevDrive.app'
+    }),
+    install: vi.fn(),
+  },
 }))
 
 function makeContents() {
@@ -88,6 +98,10 @@ vi.mock('electron', () => {
       whenReady: () => ({ then: (fn: Handler) => void (h.ready = fn) }),
       on: (event: string, fn: Handler) => void (h.appEvents[event] = fn),
       getPath: (name: string) => '/home/' + name,
+      getVersion: () => '0.1.57',
+      get isPackaged() {
+        return h.packaged
+      },
       quit: vi.fn(),
     },
     BrowserWindow,
@@ -127,6 +141,11 @@ vi.mock('./oauth', () => ({
   login: vi.fn(async (url: string) => url),
   logout: vi.fn(async () => {}),
   restore: vi.fn(async () => {}),
+}))
+// The real update state machine, with the download, unpack and install steps replaced.
+vi.mock('./updater', async (original) => ({
+  ...(await original<typeof import('./updater')>()),
+  systemSteps: () => h.steps,
 }))
 vi.mock('./filesystem', () => ({
   sync: vi.fn(),
@@ -266,8 +285,11 @@ describe('startup', () => {
     const [tray] = h.trays
     expect(tray.icon).toMatchObject({ size: { width: 22, height: 16 } })
     expect(tray.setToolTip).toHaveBeenCalledWith('DevDrive')
-    const [open, quit] = h.menus[0].template
+    const [open, , version, update, , quit] = h.menus[0].template
     expect(open.label).toBe('Open DevDrive')
+    expect(version).toMatchObject({ label: 'DevDrive 0.1.57', enabled: false })
+    expect(update).toMatchObject({ label: 'Check for Updates…', enabled: true })
+    expect(quit.label).toBe('Quit')
     open.click()
     expect(win.show).toHaveBeenCalledTimes(1)
     quit.click()
@@ -782,5 +804,166 @@ describe('periodic sync', () => {
     vi.mocked(filesystem.sync).mockClear()
     await h.interval!()
     expect(filesystem.sync).not.toHaveBeenCalled()
+  })
+})
+
+describe('updates', () => {
+  const manifest = (version = '0.1.60') => ({
+    version,
+    commit: 'abc',
+    publishedAt: '2026-12-17T10:00:00Z',
+    zip: { name: `DevDrive-${version}-arm64.zip`, size: 10, sha256: 'a'.repeat(64) },
+    dmg: { name: `DevDrive-${version}-arm64.dmg`, size: 20, sha256: 'b'.repeat(64) },
+  })
+  let server: { version: string; commit: string; minDesktop: string }
+  let latest: ReturnType<typeof manifest>
+  let timers: (() => void)[]
+  const execPath = process.execPath
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const tray = () => h.menus.at(-1).template[3]
+  const messages = () =>
+    dialog.showMessageBox.mock.calls.map((c) => (c[0] as { message: string }).message)
+  const answer = (...responses: number[]) => {
+    for (const response of responses)
+      dialog.showMessageBox.mockResolvedValueOnce({ response, checkboxChecked: false })
+  }
+
+  /** Boots as an installed release build, with GitHub and the signed-in server stubbed. */
+  async function release() {
+    h.packaged = true
+    // Installing only happens on macOS; act as an installed copy there, whatever runs the tests.
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+    process.execPath = '/Applications/DevDrive.app/Contents/MacOS/DevDrive'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url.endsWith('/api/v1/version') ? Response.json(server) : Response.json(latest),
+      ),
+    )
+    const realTimeout = globalThis.setTimeout
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 15000) return void timers.push(fn)
+      return realTimeout(fn, ms)
+    }) as unknown as typeof setTimeout)
+    await boot()
+  }
+  beforeEach(() => {
+    server = { version: '0.1.57', commit: 'abc', minDesktop: '0.1.0' }
+    latest = manifest()
+    timers = []
+  })
+  afterEach(() => {
+    h.packaged = false
+    Object.defineProperty(process, 'platform', platform)
+    process.execPath = execPath
+    vi.unstubAllGlobals()
+  })
+
+  test('development builds never check by themselves', () => {
+    expect(h.steps.cleanup).not.toHaveBeenCalled()
+    expect(h.appEvents['will-quit']()).toBe(false)
+  })
+
+  test('asks, downloads, asks again, then installs and reopens after quitting', async () => {
+    await release()
+    expect(h.steps.cleanup).toHaveBeenCalled()
+    answer(0, 0)
+    timers[0]()
+    await flush()
+    expect(messages()).toEqual(['DevDrive 0.1.60 is available', 'DevDrive 0.1.60 is ready to install'])
+    expect(win.setProgressBar).toHaveBeenCalledWith(0.5)
+    expect(win.setProgressBar).toHaveBeenLastCalledWith(-1)
+    expect(tray().label).toBe('Restart to Update')
+    expect(electron.app.quit).toHaveBeenCalled()
+    h.appEvents['will-quit']()
+    expect(h.steps.install).toHaveBeenCalledWith('/updates/0.1.60/unpacked/DevDrive.app', true)
+  })
+
+  test('What’s New opens the release notes and downloads nothing', async () => {
+    await release()
+    answer(1)
+    timers[0]()
+    await flush()
+    expect(electron.shell.openExternal).toHaveBeenCalledWith(
+      'https://github.com/owenqwenstarsky/devdrive/releases/tag/v0.1.60',
+    )
+    expect(h.steps.prepare).not.toHaveBeenCalled()
+    expect(tray().label).toBe('Update to 0.1.60…')
+  })
+
+  test('staying to keep unsaved work installs later without reopening', async () => {
+    await release()
+    answer(0, 0)
+    timers[0]()
+    await flush()
+    h.appEvents['before-quit']()
+    contents.handlers['will-prevent-unload']({ preventDefault: vi.fn() })
+    h.appEvents['will-quit']()
+    expect(h.steps.install).toHaveBeenCalledWith(expect.any(String), false)
+  })
+
+  test('the tray checks on demand and says when DevDrive is current', async () => {
+    await release()
+    latest = manifest('0.1.57')
+    tray().click()
+    await flush()
+    expect(messages()).toEqual(['DevDrive is up to date'])
+  })
+
+  test('a copy that cannot replace itself offers the release page', async () => {
+    await release()
+    h.steps.writable.mockResolvedValueOnce(false)
+    answer(0, 0)
+    timers[0]()
+    await flush()
+    expect(messages()[1]).toBe('DevDrive 0.1.60 can’t be installed automatically')
+    expect(electron.shell.openExternal).toHaveBeenCalledWith(
+      'https://github.com/owenqwenstarsky/devdrive/releases/tag/v0.1.60',
+    )
+    expect(h.steps.prepare).not.toHaveBeenCalled()
+  })
+
+  test('a failed download is reported', async () => {
+    await release()
+    h.steps.prepare.mockRejectedValueOnce(Error('checksum mismatch'))
+    answer(0)
+    timers[0]()
+    await flush()
+    expect(messages()[1]).toBe('Update failed')
+  })
+
+  test('warns once when the server needs a newer app, and offers to check', async () => {
+    server = { version: '0.3.0', commit: 'abc', minDesktop: '0.3.0' }
+    latest = manifest('0.3.1')
+    await release()
+    answer(1, 0, 1)
+    timers[0]()
+    await flush()
+    expect(messages()).toContain('This server needs a newer DevDrive')
+    expect(messages().filter((m) => m === 'DevDrive 0.3.1 is available')).toHaveLength(2)
+    dialog.showMessageBox.mockClear()
+    await h.ipc.drive({ senderFrame: contents.mainFrame }, 'connect', 'https://drive.example')
+    await flush()
+    expect(messages()).not.toContain('This server needs a newer DevDrive')
+  })
+
+  test('warns when the server is older than this app supports', async () => {
+    server = { version: '0.0.1', commit: 'abc', minDesktop: '0.0.0' }
+    latest = manifest('0.1.57')
+    await release()
+    timers[0]()
+    await flush()
+    expect(messages()).toEqual(['Your DevDrive server needs an update'])
+  })
+
+  test('a signed-out app does not ask any server', async () => {
+    h.origin = ''
+    latest = manifest('0.1.57')
+    await release()
+    timers[0]()
+    await flush()
+    expect(vi.mocked(fetch).mock.calls.map(([u]) => u)).toEqual([
+      'https://github.com/owenqwenstarsky/devdrive/releases/latest/download/latest-mac.json',
+    ])
   })
 })

@@ -2,8 +2,10 @@ import { useEffect, useState, type ReactNode } from 'react'
 import {
   Activity,
   Archive,
+  CircleArrowUp,
   CircleCheck,
   Database,
+  ExternalLink,
   Folder,
   GitBranch,
   HardDrive,
@@ -27,7 +29,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { Props } from './App'
-import { action, bytes, type Desktop } from '../../contracts/src/client'
+import { action, bytes, request, type Desktop } from '../../contracts/src/client'
+import { DEV_VERSION, type UpdateStatus } from '../../contracts/src/version'
 import { Confirm } from '../../ui/src/Shell'
 import {
   Avatar,
@@ -135,6 +138,64 @@ function readImage(file: File) {
     reader.readAsDataURL(file)
   })
 }
+/** Running version and, when a newer release exists, the command that installs it. */
+export function VersionCard({ status }: { status: UpdateStatus | 'failed' | undefined }) {
+  const current = status && status !== 'failed' ? status.current : undefined
+  return (
+    <section className="card">
+      <div className="card-head">
+        <Server />
+        <div>
+          <h3>Version</h3>
+          <p>
+            {!current
+              ? 'The version this server is running.'
+              : current.version === DEV_VERSION
+                ? 'Development build (made from source, not a release)'
+                : 'DevDrive ' +
+                  current.version +
+                  (current.commit !== 'unknown' ? ' · commit ' + current.commit.slice(0, 7) : '')}
+          </p>
+        </div>
+      </div>
+      {status === undefined ? (
+        <p className="muted" role="status">
+          Checking for updates…
+        </p>
+      ) : status === 'failed' ? (
+        <p className="muted">Couldn’t check for updates. Reload the page to try again.</p>
+      ) : status.available && status.latest ? (
+        <div className="callout" role="status">
+          <CircleArrowUp />
+          <div>
+            <strong>DevDrive {status.latest.version} is available.</strong>
+            <span>
+              Run this from the DevDrive folder on the server. It backs up your data, installs the new
+              version and checks that it started.
+            </span>
+            <CopyField value={'scripts/update ' + status.latest.version} label="update command" />
+            <a href={status.latest.url} target="_blank" rel="noreferrer">
+              <ExternalLink /> What’s new in {status.latest.version}
+            </a>
+          </div>
+        </div>
+      ) : status.latest ? (
+        <span className="badge ok" role="status">
+          <CircleCheck /> Up to date
+        </span>
+      ) : (
+        <p className="muted">
+          {status.problem === 'disabled'
+            ? 'Update checks are turned off on this server (DEVDRIVE_UPDATE_CHECK=0).'
+            : 'Couldn’t reach GitHub to check for updates. Try again later.'}
+        </p>
+      )}
+      <small className="muted">
+        See <code>docs/self-hosting/upgrades.md</code> for how updates work and how to roll back.
+      </small>
+    </section>
+  )
+}
 function Group({
   title,
   empty,
@@ -182,6 +243,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
     }>(),
     [notice, noticeSet] = useState<{ id: number; text: string }>(),
     [sync, update] = useState<Awaited<ReturnType<Desktop['sync']>>>(),
+    [updates, updatesSet] = useState<UpdateStatus | 'failed'>(),
     origin = useInstanceOrigin()
   const note = (text: string) => noticeSet({ id: Date.now(), text })
   const load = async () => {
@@ -193,6 +255,19 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
   useEffect(() => {
     void run(load)
   }, [])
+  // Checked on its own, outside run(), so a failed check never blocks or errors the admin page.
+  const versionTab = admin && allowed && tab === 'instance'
+  useEffect(() => {
+    if (!versionTab) return
+    let live = true
+    request<UpdateStatus>('updates').then(
+      (r) => live && updatesSet(r),
+      () => live && updatesSet('failed'),
+    )
+    return () => {
+      live = false
+    }
+  }, [versionTab])
   /** Runs a save with a busy button and a Saved badge afterwards. */
   const saving = (fn: () => Promise<unknown>) => {
     save(false)
@@ -619,6 +694,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                 {saveButton}
               </form>
             )}
+            {tab === 'instance' && <VersionCard status={updates} />}
           </div>
         )}
         {security && (

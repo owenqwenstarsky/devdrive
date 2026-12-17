@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { State } from '../../contracts/src/client'
 import { Settings, describeAgent } from './Settings'
 
@@ -31,6 +31,13 @@ const securityData = {
   devices: [],
 }
 let host: HTMLDivElement, root: Root, posts: Record<string, unknown>[]
+let updates: () => Response
+const upToDate = () =>
+  Response.json({
+    current: { version: '0.1.57', commit: 'abcdef1234567' },
+    latest: { version: '0.1.57', url: 'https://github.com/o/r/releases/tag/v0.1.57', published: '' },
+    available: false,
+  })
 const refresh = vi.fn(async () => {})
 const failures: string[] = []
 const run = vi.fn(async (fn: () => Promise<unknown>) => {
@@ -72,10 +79,12 @@ beforeEach(() => {
     this.open = true
   }
   posts = []
+  updates = upToDate
   failures.length = 0
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (_url: string, init?: RequestInit) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/updates') return updates()
       const body = JSON.parse(String(init?.body))
       posts.push(body)
       if (body.op === 'admin') return Response.json(adminData)
@@ -185,4 +194,71 @@ it('describes browsers by name and system', () => {
     ),
   ).toBe('Safari on macOS')
   expect(describeAgent(null)).toBe('Browser')
+})
+
+describe('version on the Instance page', () => {
+  const card = () =>
+    [...host.querySelectorAll('section.card')].find(
+      (c) => c.querySelector('h3')?.textContent === 'Version',
+    )!
+  it('shows the running release and that it is current', async () => {
+    await open(['admin', 'instance'])
+    expect(card().textContent).toContain('DevDrive 0.1.57 · commit abcdef1')
+    expect(card().querySelector('.badge.ok')!.textContent!.trim()).toBe('Up to date')
+  })
+  it('gives the exact command and the release notes for a newer release', async () => {
+    updates = () =>
+      Response.json({
+        current: { version: '0.1.57', commit: 'unknown' },
+        latest: { version: '0.1.60', url: 'https://github.com/o/r/releases/tag/v0.1.60', published: '' },
+        available: true,
+      })
+    await open(['admin', 'instance'])
+    expect(card().textContent).toContain('DevDrive 0.1.57')
+    expect(card().textContent).not.toContain('commit')
+    expect(card().querySelector('.callout strong')!.textContent).toBe('DevDrive 0.1.60 is available.')
+    expect(card().querySelector('.copy-field code')!.textContent).toBe('scripts/update 0.1.60')
+    expect(card().querySelector('a')!.getAttribute('href')).toBe(
+      'https://github.com/o/r/releases/tag/v0.1.60',
+    )
+  })
+  it('explains when checking is off, GitHub is unreachable, or the server is a source build', async () => {
+    updates = () =>
+      Response.json({
+        current: { version: 'dev', commit: 'unknown' },
+        latest: null,
+        available: false,
+        problem: 'disabled',
+      })
+    await open(['admin', 'instance'])
+    expect(card().textContent).toContain('Development build')
+    expect(card().textContent).toContain('DEVDRIVE_UPDATE_CHECK=0')
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    updates = () =>
+      Response.json({
+        current: { version: '0.1.57', commit: 'x' },
+        latest: null,
+        available: false,
+        problem: 'unreachable',
+      })
+    await open(['admin', 'instance'])
+    expect(card().textContent).toContain('Couldn’t reach GitHub')
+  })
+  it('keeps the page usable when the check itself fails', async () => {
+    updates = () => Response.json({ error: 'Server unavailable' }, { status: 502 })
+    await open(['admin', 'instance'])
+    expect(card().textContent).toContain('Couldn’t check for updates')
+    expect(host.querySelector('input[name=name]')).not.toBeNull()
+  })
+  it('only asks administrators, and only on the Instance page', async () => {
+    const calls = () => vi.mocked(fetch).mock.calls.filter(([u]) => u === '/api/v1/updates').length
+    await open(['admin', 'users'])
+    expect(card()).toBeUndefined()
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    await open(['admin', 'instance'], false)
+    expect(calls()).toBe(0)
+    expect(card()).toBeUndefined()
+  })
 })

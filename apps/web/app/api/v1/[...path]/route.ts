@@ -5,12 +5,15 @@ import { toResponse } from '../../../../../../packages/domain/src/errors'
 import { command, list } from '../../../../../../packages/domain/src/items'
 import { gitAction } from '../../../../../../packages/domain/src/git'
 import { begin, download, limited, transfer } from '../../../../../../packages/storage/src/local'
+import { serverVersion, updateChecker } from '../../../../../../packages/domain/src/updates'
 
 // Uses node:fs, Prisma and per-request auth: never cache or prerender.
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 // JSON request cap; the domain separately caps native bodies at 4,000,000 UTF-8 bytes.
 const REQUEST_LIMIT = 5000000
+// One cached GitHub release check per web process, shared by every administrator.
+const updates = updateChecker()
 const json = (v: unknown, status = 200) =>
   new Response(
     JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? Number(x) : x)),
@@ -29,6 +32,8 @@ async function handle(r: Request) {
       return JSON.parse(raw.toString())
     }
     if (r.method !== 'GET') sameOrigin(r)
+    // Public, so the desktop app can check compatibility before or without signing in.
+    if (route === 'version' && r.method === 'GET') return json(serverVersion())
     if (route === 'setup')
       return json(
         r.method === 'GET' ? { ready: !!(await db.instance.count()) } : await enroll(await body()),
@@ -47,6 +52,10 @@ async function handle(r: Request) {
       return json({ cursor: latest?.id ?? 0 })
     }
     if (r.method === 'GET') {
+      if (route === 'updates') {
+        check(user.admin, 'Administrators only')
+        return json(await updates())
+      }
       if (route === 'download') return await download(user.id, id, r)
       if (['items', 'search', 'changes'].includes(route)) return json(await list(user, url.searchParams))
     }

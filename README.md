@@ -8,7 +8,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 
 - [Installation and instance setup](docs/self-hosting/install.md)
 - [Backup and recovery](docs/self-hosting/backup-restore.md)
-- [Upgrades](docs/self-hosting/upgrades.md)
+- [Upgrades](docs/self-hosting/upgrades.md): `scripts/update` installs the newest release, and the desktop app updates itself
 - [Troubleshooting](docs/self-hosting/troubleshooting.md)
 - [Desktop packaging](docs/desktop.md)
 - [Implementation plan](docs/implementation-plan.md)
