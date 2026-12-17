@@ -11,6 +11,7 @@ import {
 import { when } from '../../../ui/src/Parts'
 import { COPY_FAILED } from '../../../ui/src/platform'
 import { SANDBOX } from '../../../sites/src/headers'
+import { PREVIEW_PATH, PREVIEW_READY, PREVIEW_RENDER } from '../../../sites/src/preview'
 import { SITE_LIMIT } from '../../../sites/src/rules'
 import { fakeApi, mount, polyfillDialog, state, type Call } from '../dom.test-utils'
 import { PREVIEW_DELAY, SAVE_DELAY, SiteEditor } from './SiteEditor'
@@ -119,6 +120,20 @@ const status = () => ui.$('.site-status > span')!.textContent!.trim()
 const notice = () => ui.$('.notice span')?.textContent ?? null
 const badge = () => ui.$('.viewer-head .badge')!.textContent
 const frame = () => ui.$<HTMLIFrameElement>('iframe')!
+/** Sends what the preview frame's page sends when it loads, from `source`; returns the replies it got. */
+async function ask(source: Window, data: unknown = { type: PREVIEW_READY }) {
+  const post = vi.spyOn(source, 'postMessage').mockImplementation(() => {})
+  await act(async () => void window.dispatchEvent(new MessageEvent('message', { data, source })))
+  const calls = post.mock.calls.slice()
+  post.mockRestore()
+  return calls
+}
+/** The rendered draft the current preview frame gets when its page loads. */
+async function shown() {
+  const calls = await ask(frame().contentWindow!)
+  expect(calls).toEqual([[{ type: PREVIEW_RENDER, html: expect.any(String) }, '*']])
+  return (calls[0][0] as { html: string }).html
+}
 const ops = () => api.posts().map((p) => p.op)
 const saves = () => api.posts().filter((p) => p.op === 'save')
 const tool = (text: string) => ui.byText(text)!
@@ -141,8 +156,10 @@ describe('loading', () => {
     expect(ui.$('.sr-only')!.textContent).toBe('Markdown source')
     expect(frame().getAttribute('sandbox')).toBe(SANDBOX.join(' '))
     expect(frame().getAttribute('sandbox')).not.toContain('allow-same-origin')
-    expect(frame().getAttribute('srcdoc')).toContain('<h1>Hello</h1>')
-    expect(frame().getAttribute('srcdoc')).toContain('<title>Team notes</title>')
+    expect(frame().getAttribute('src')).toBe(PREVIEW_PATH)
+    expect(frame().hasAttribute('srcdoc')).toBe(false)
+    expect(await shown()).toContain('<h1>Hello</h1>')
+    expect(await shown()).toContain('<title>Team notes</title>')
     expect(status()).toBe('Draft saved')
     expect(ui.$('.site-status .muted')!.textContent).toBe(
       bytes(7) + ' of ' + bytes(SITE_LIMIT) + ' · Edited ' + when(detail().edited),
@@ -184,9 +201,28 @@ describe('loading', () => {
     await open(detail({ format: 'html', draft: '' }))
     expect(ui.$('.title-block small')!.textContent).toBe(address + ' · HTML')
     expect(source().placeholder).toContain('<!doctype html>')
-    expect(frame().getAttribute('srcdoc')).toBe('')
+    expect(await shown()).toBe('')
     await ui.type(source(), '<p>Hi</p>')
-    expect(frame().getAttribute('srcdoc')).toBe('<p>Hi</p>')
+    expect(await shown()).toBe('<p>Hi</p>')
+  })
+
+  it('sends the rendered draft only to the preview frame’s page, each time it asks', async () => {
+    await open()
+    const first = frame()
+    // Anything else on the page, and other messages from the frame, get nothing.
+    expect(await ask(window)).toEqual([])
+    expect(await ask(first.contentWindow!, { type: 'other' })).toEqual([])
+    expect(await ask(first.contentWindow!, 'ready')).toEqual([])
+    // A reload inside the frame asks again and gets the draft again.
+    expect(await shown()).toContain('<h1>Hello</h1>')
+    expect(await shown()).toContain('<h1>Hello</h1>')
+    // Each re-render loads a new frame (no history entries); the old one is gone.
+    await ui.type(source(), '# Bye')
+    await tick(PREVIEW_DELAY)
+    expect(frame()).not.toBe(first)
+    expect(first.isConnected).toBe(false)
+    expect(frame().getAttribute('src')).toBe(PREVIEW_PATH)
+    expect(await shown()).toContain('<h1>Bye</h1>')
   })
 })
 
@@ -195,11 +231,11 @@ describe('autosave', () => {
     await open()
     await ui.type(source(), '# Hello there')
     expect(status()).toBe('Unsaved changes')
-    expect(frame().getAttribute('srcdoc')).toContain('<h1>Hello</h1>')
+    expect(await shown()).toContain('<h1>Hello</h1>')
     await tick(PREVIEW_DELAY - 1)
-    expect(frame().getAttribute('srcdoc')).toContain('<h1>Hello</h1>')
+    expect(await shown()).toContain('<h1>Hello</h1>')
     await tick(1)
-    expect(frame().getAttribute('srcdoc')).toContain('<h1>Hello there</h1>')
+    expect(await shown()).toContain('<h1>Hello there</h1>')
     // Typing again restarts the save delay.
     await tick(SAVE_DELAY - PREVIEW_DELAY - 1)
     await ui.type(source(), '# Hello there!')
@@ -515,7 +551,7 @@ describe('files', () => {
     expect(ui.$('.title-block small')!.textContent).toBe(address + ' · HTML')
     expect(source().value).toBe('<p>From file</p>')
     await tick(PREVIEW_DELAY)
-    expect(frame().getAttribute('srcdoc')).toBe('<p>From file</p>')
+    expect(await shown()).toBe('<p>From file</p>')
   })
 
   it('refuses other files and ignores an empty choice', async () => {
@@ -692,7 +728,7 @@ describe('settings', () => {
     expect(ui.$('h1')!.textContent).toBe('New title')
     expect(ui.$('.title-block small')!.textContent).toBe(address + ' · HTML')
     await tick(PREVIEW_DELAY)
-    expect(frame().getAttribute('srcdoc')).toBe('<p>Typed</p>')
+    expect(await shown()).toBe('<p>Typed</p>')
   })
 
   it('keeps the dialog open when saving fails', async () => {

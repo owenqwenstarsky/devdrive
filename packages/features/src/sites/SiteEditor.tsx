@@ -30,6 +30,7 @@ import { Empty, Loading, Notice, when } from '../../../ui/src/Parts'
 import { COPY_FAILED, copyText, downloadBlob } from '../../../ui/src/platform'
 import { renderSite } from '../../../sites/src/render'
 import { SANDBOX } from '../../../sites/src/headers'
+import { PREVIEW_PATH, PREVIEW_READY, PREVIEW_RENDER } from '../../../sites/src/preview'
 import { bytesOf, SITE_LIMIT, slugPattern, TITLE_MAX } from '../../../sites/src/rules'
 import { formatNames, readSource, siteStatus } from './Sites'
 
@@ -53,6 +54,8 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
     [status, statusSet] = useState<Status>('saved'),
     [problem, problemSet] = useState(''),
     [preview, previewSet] = useState(''),
+    // Bumped for each render: a new preview frame loads and asks for the rendered draft.
+    [frameKey, frameKeySet] = useState(0),
     [panel, open] = useState<Panel>(),
     [busy, busySet] = useState(false),
     [notice, noticeSet] = useState<{ id: number; text: string }>(),
@@ -68,8 +71,11 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
     chain = useRef<Promise<unknown>>(Promise.resolve()),
     timer = useRef<ReturnType<typeof setTimeout>>(undefined),
     saving = useRef(false),
-    file = useRef<HTMLInputElement>(null)
+    file = useRef<HTMLInputElement>(null),
+    frame = useRef<HTMLIFrameElement>(null),
+    previewRef = useRef('')
   draftRef.current = draft
+  previewRef.current = preview
   const note = (text: string) => noticeSet({ id: Date.now(), text })
   const merge = (sum: Partial<SiteDetail>) => siteSet((cur) => cur && { ...cur, ...sum })
   /** Takes a draft the server holds as the saved one. */
@@ -209,12 +215,27 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
   // The preview uses the same renderer as publishing, after a short pause in typing.
   useEffect(() => {
     if (!site) return
-    const render = () =>
+    const render = () => {
       previewSet(renderSite({ format: site.format, source: draft, title: site.title }))
+      frameKeySet((k) => k + 1)
+    }
     if (!preview) return render()
     const t = setTimeout(render, PREVIEW_DELAY)
     return () => clearTimeout(t)
   }, [draft, site?.format, site?.title])
+  // The preview frame's page asks for the rendered draft each time it loads, reloads included (see
+  // sites/src/preview.ts).
+  useEffect(() => {
+    const answer = (e: MessageEvent) => {
+      const target = frame.current?.contentWindow
+      if (!target || e.source !== target) return
+      if ((e.data as { type?: unknown } | null)?.type !== PREVIEW_READY) return
+      // The frame has an opaque origin, so no narrower target origin matches it.
+      target.postMessage({ type: PREVIEW_RENDER, html: previewRef.current }, '*')
+    }
+    window.addEventListener('message', answer)
+    return () => window.removeEventListener('message', answer)
+  }, [])
 
   if (missing)
     return (
@@ -430,7 +451,14 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           />
         </label>
         <div className="site-preview">
-          <iframe title="Preview" sandbox={SANDBOX.join(' ')} srcDoc={preview} />
+          {/* A new frame per render rather than a new src, so re-renders add no history entries. */}
+          <iframe
+            key={frameKey}
+            ref={frame}
+            title="Preview"
+            sandbox={SANDBOX.join(' ')}
+            src={PREVIEW_PATH}
+          />
         </div>
       </div>
       <p className="site-status" role="status">

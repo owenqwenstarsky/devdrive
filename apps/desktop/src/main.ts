@@ -51,6 +51,8 @@ import {
   systemSteps,
 } from './updater'
 import { MIN_SERVER } from '../../../packages/contracts/src/version'
+import { siteHeaders } from '../../../packages/sites/src/headers'
+import { PREVIEW_PAGE, PREVIEW_PATH } from '../../../packages/sites/src/preview'
 import {
   ACCOUNT_PATTERN,
   CACHE_LIMITS,
@@ -336,6 +338,8 @@ export async function ready() {
         return Response.json({ error: 'Reconnect to your instance' }, { status: 401 })
       }
     }
+    // The site editor's preview frame, with a published site's headers rather than the app's policy.
+    if (url.pathname === PREVIEW_PATH) return new Response(PREVIEW_PAGE, { headers: siteHeaders() })
     // Other API routes (web sign-in and sign-out) are not available here.
     if (url.pathname === '/api' || url.pathname.startsWith('/api/'))
       return Response.json({ error: 'Not available in the desktop app' }, { status: 404 })
