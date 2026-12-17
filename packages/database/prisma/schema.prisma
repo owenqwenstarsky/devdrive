@@ -416,10 +416,15 @@ model Notification {
   id      String    @id @default(uuid())
   user    String
   item    String
+  /// Comment the notification is about; empty for share notifications.
   comment String
   kind    String
   created DateTime  @default(now())
   read    DateTime?
+  /// Person who triggered a share notification.
+  actor   String?
+  /// Optional message sent with a share notification.
+  note    String?
 
   @@index([user, read])
 }
@@ -437,6 +442,8 @@ model Change {
   item    String?
   mount   String?
   created DateTime @default(now())
+
+  @@index([item, id])
 }
 
 model Job {
@@ -456,6 +463,9 @@ model ShareLink {
   item    String
   version Int
   expires DateTime
+  created DateTime @default(now())
+  /// Account that created the link. Mounted links stop working when it loses Editor access.
+  creator String?
 
   @@index([item])
 }
@@ -488,6 +498,8 @@ model Mount {
   retries    Int          @default(0)
   scanned    DateTime?
   trashBytes BigInt       @default(0)
+  /// Allows expiring public download links for files in this mount.
+  links      Boolean      @default(false)
   creator    String
   created    DateTime     @default(now())
   grants     MountGrant[]
@@ -565,4 +577,63 @@ model MountOperation {
 
   @@index([mount, state])
   @@index([item, state])
+}
+
+/// Durable cross-storage copy or move (My Drive <-> mounted folders, or between mounts). The worker
+/// plans the source tree into entries, copies and verifies them in bounded slices, then, for a
+/// move, sends the originals to trash. Failed or canceled transfers remove their partial output.
+model Transfer {
+  id          String          @id @default(uuid())
+  actor       String
+  /// copy or move
+  kind        String
+  sources     String[]
+  /// Destination folder item; null is the actor's My Drive root.
+  destination String?
+  /// keep, replace or skip for top-level name conflicts.
+  conflict    String          @default("keep")
+  /// planning, copying, finishing, done, failed, canceling or canceled
+  state       String          @default("planning")
+  files       Int             @default(0)
+  folders     Int             @default(0)
+  bytes       BigInt          @default(0)
+  doneFiles   Int             @default(0)
+  doneBytes   BigInt          @default(0)
+  skipped     Int             @default(0)
+  error       String?
+  created     DateTime        @default(now())
+  updated     DateTime        @updatedAt
+  entries     TransferEntry[]
+
+  @@index([actor, created])
+}
+
+model TransferEntry {
+  transfer String
+  seq      Int
+  /// Sequence of the parent entry; null for a selected top-level source.
+  parent   Int?
+  kind     String
+  name     String
+  /// Source item (managed entries and top-level sources).
+  item     String?
+  /// Source mount and path relative to the mount directory (mounted entries).
+  mount    String?
+  path     String?
+  device   String?
+  inode    String?
+  size     BigInt   @default(0)
+  /// Folder children have been listed.
+  expanded Boolean  @default(false)
+  /// pending, done or skipped
+  state    String   @default("pending")
+  /// Destination item created for this entry.
+  result   String?
+  /// Staging file of a copy in progress: "<mount id>:<uuid>", or ":<uuid>" in blob storage. Cleared
+  /// when the copy is recorded, so a retry or rollback can remove what an interrupted copy left.
+  staging  String?
+  target   Transfer @relation(fields: [transfer], references: [id], onDelete: Cascade)
+
+  @@id([transfer, seq])
+  @@index([transfer, state, seq])
 }

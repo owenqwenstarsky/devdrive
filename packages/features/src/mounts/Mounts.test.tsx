@@ -2,11 +2,12 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Item, MountSummary, State } from '../../../contracts/src/client'
+import type { Item, MountSummary, State, TransferInfo } from '../../../contracts/src/client'
 import { Shell } from '../../../ui/src/Shell'
 import { day } from '../../../ui/src/Parts'
 import { Drive } from '../drive/Drive'
-import { collisions, destinations, filter } from '../drive/model'
+import { collisions, crossing, destinations, filter, targets } from '../drive/model'
+import { describe as transferText } from '../drive/Transfers'
 import { MountDialog } from './MountDialog'
 
 const uploads = vi.hoisted(() => [] as unknown[][])
@@ -122,6 +123,45 @@ describe('model', () => {
     expect(filter([base, mine], 'files', undefined, 'me', '', '', 'Name')).toEqual([mine])
     expect(filter([base, a], 'mounts', undefined, 'me', '', '', 'Name')).toEqual([base])
   })
+  it('offers writable destinations across storage, never inside what is moving', () => {
+    const rw = summary({ writable: true, level: 2 }),
+      ro = summary({ id: 'r', item: 'r0', name: 'Archive', writable: true, level: 1 })
+    const drive: Item = { ...base, id: 'd', name: 'Docs', owner: 'me', mount: null, level: 3 }
+    const inner: Item = { ...drive, id: 'd2', name: 'Inner', parent: 'd' }
+    const other: Item = { ...base, id: 'r0', name: 'Archive', mount: 'r' }
+    const items = [base, drive, inner, other]
+    // Copying a My Drive folder: My Drive itself is not offered, writable mounts are.
+    expect(targets(items, [rw, ro], 'me', [drive], true).map((t) => t.label)).toEqual(['Media'])
+    // Moving it: My Drive stays a destination, but not the folder or anything inside it.
+    const moving = targets(items, [rw, ro], 'me', [drive], false)
+    expect(moving.map((t) => t.id)).toEqual([null, 'root'])
+    expect(crossing([drive], moving[0])).toBe(false)
+    expect(crossing([drive], moving[1])).toBe(true)
+    // A read-only or unavailable mount is never a destination.
+    expect(targets(items, [{ ...rw, available: false }], 'me', [drive], true)).toEqual([])
+  })
+  it('describes transfers in plain language', () => {
+    const t: TransferInfo = {
+      id: 't',
+      kind: 'copy',
+      state: 'copying',
+      files: 3,
+      folders: 1,
+      bytes: 2048,
+      doneFiles: 1,
+      doneBytes: 1024,
+      skipped: 0,
+      error: null,
+      created: '2026-01-01',
+      updated: '2026-01-01',
+      destination: null,
+    }
+    expect(transferText(t)).toMatch(/^Copying 1 of 3 files/)
+    expect(transferText({ ...t, kind: 'move', state: 'failed', error: 'Not enough free space' })).toBe(
+      'Couldn’t move: Not enough free space',
+    )
+    expect(transferText({ ...t, state: 'done', skipped: 2 })).toBe('Copied 3 files · 2 skipped')
+  })
   it('finds collisions case-insensitively and same-mount destinations', () => {
     expect(collisions([a], 'root', ['a.txt', 'b.txt'])).toEqual(['a.txt'])
     expect(destinations([base, sub, a, mine], [a]).map((x) => x.id)).toEqual(['root', 'sub'])
@@ -145,17 +185,20 @@ describe('mounted folders in Drive', () => {
     await click(find('[aria-label="Actions for clip.mp4"]'))
     const menu = find('dialog .menu')!.textContent
     expect(menu).toContain('Download')
-    for (const hidden of ['Share', 'Rename', 'Move', 'Move to trash', 'Duplicate'])
+    // Share opens Notify and the member list; it never grants access to a mounted folder.
+    expect(menu).toContain('Share')
+    expect(menu).toContain('Copy to…')
+    for (const hidden of ['Rename', 'Move', 'Move to trash', 'Duplicate'])
       expect(menu).not.toContain(hidden)
   })
-  it('lets editors change files but never offers sharing', async () => {
+  it('lets editors change files and copy them to other storage', async () => {
     const m = summary({ writable: true, level: 2 })
     await render(state([{ ...base, level: 2 }, file({ level: 2 })], [m]), ['files', 'root'])
     expect(button('Upload')).toBeTruthy()
     await click(find('[aria-label="Actions for clip.mp4"]'))
     const menu = find('dialog .menu')!.textContent
-    for (const shown of ['Rename', 'Move', 'Move to trash', 'Duplicate']) expect(menu).toContain(shown)
-    expect(menu).not.toContain('Share')
+    for (const shown of ['Rename', 'Move', 'Move to trash', 'Duplicate', 'Copy to…', 'Share'])
+      expect(menu).toContain(shown)
   })
   it('reports an outage instead of an empty folder', async () => {
     await render(state([base], [summary({ available: false })]), ['files', 'root'])

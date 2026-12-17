@@ -301,7 +301,7 @@ describe('file operations', () => {
     ).rejects.toThrow()
     await expect(act('admin', { op: 'rename', id: m.item, name: 'x' })).rejects.toThrow('Administration')
   })
-  test('moves and copies across storage are refused for now', async () => {
+  test('plain moves never cross storage locations; transfers do that', async () => {
     const m = await register()
     fs.dir('/mounts/storage/other')
     const other = (await manage(admin, {
@@ -314,7 +314,7 @@ describe('file operations', () => {
     const note = await child('admin', m.item, 'notes.txt')
     await expect(
       act('admin', { op: 'move', id: note.id, parent: other.item, edit: true }),
-    ).rejects.toThrow('isn’t available yet')
+    ).rejects.toThrow('runs as a transfer')
     await expect(act('admin', { op: 'move', id: note.id, parent: null, edit: true })).rejects.toThrow()
     memory.tables.item.push({
       id: 'mine',
@@ -330,10 +330,10 @@ describe('file operations', () => {
       mount: null,
     })
     await expect(act('admin', { op: 'move', id: 'mine', parent: m.item, edit: true })).rejects.toThrow(
-      'isn’t available yet',
+      'runs as a transfer',
     )
     await expect(act('admin', { op: 'share', id: note.id, value: 'vi@example.com' })).rejects.toThrow(
-      'yet',
+      'Administrators manage access',
     )
     await expect(
       act('admin', { op: 'create', parent: m.item, kind: 'doc', name: 'Doc' }),

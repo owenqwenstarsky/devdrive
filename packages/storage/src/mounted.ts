@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import type { Item, Mount, MountedEntry } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { path } from '../../domain/src/access'
-import { check, Fault, mountOwner } from '../../domain/src/policy'
+import { check, Fault, indexable, mountOwner } from '../../domain/src/policy'
 import { fs, fsFault, type Stat } from './fs'
 import { hidden, inside, joinRel, keepBoth, RESERVED, root, segment, under } from './paths'
 import { archive, respond } from './local'
@@ -224,6 +224,33 @@ export async function index(tx: Tx, m: Mount, parent: string, name: string, st: 
   await tx.mountedEntry.create({ data: { item: x.id, mount: m.id, ...entryData(st) } })
   return x
 }
+/**
+ * Queues full-text indexing for mounted files whose current version has no search text yet.
+ * Called wherever mounted files appear or change, and by every reconciliation as a backstop,
+ * so content changed while a mount was offline is indexed once it reconnects.
+ */
+export async function queueIndex(
+  tx: Tx,
+  items: Pick<Item, 'id' | 'kind' | 'name' | 'head' | 'mount'>[],
+) {
+  const files = items.filter((x) => x.mount && x.kind === 'file' && x.head > 0 && indexable(x.name))
+  if (!files.length) return
+  const done = new Map(
+    (await tx.preview.findMany({ where: { item: { in: files.map((x) => x.id) } } })).map((p) => [
+      p.item,
+      p.head,
+    ]),
+  )
+  for (const x of files) {
+    if (done.get(x.id) === x.head) continue
+    const key = x.mount + ':' + x.id + ':' + x.head
+    await tx.job.upsert({
+      where: { type_key: { type: 'mount-index', key } },
+      create: { type: 'mount-index', key },
+      update: {},
+    })
+  }
+}
 /** Refreshes identity metadata after DevDrive itself changed an entry. */
 export async function refreshEntry(tx: Tx, item: string, st: Stat) {
   await tx.mountedEntry.update({ where: { item }, data: { ...entryData(st), missing: null } })
@@ -329,6 +356,10 @@ export async function reconcile(
     await tx.change.create({
       data: { actor: 'filesystem', action: 'external', item: folder.id, mount: m.id },
     })
+  // Each file changed on the host gets its own activity entry.
+  for (const id of changed.slice(0, 200))
+    await tx.change.create({ data: { actor: 'filesystem', action: 'external', item: id, mount: m.id } })
+  await queueIndex(tx, out)
   return out
 }
 /** True when the recorded location no longer holds this inode. */
@@ -410,7 +441,11 @@ export async function folders(m: Mount, base: string, rel: string, create = fals
 
 // Download ---------------------------------------------------------------------------------
 
-export async function download(x: Item, r: Request) {
+/**
+ * Streams a mounted file. With `exact`, the file must also still have the size and modification
+ * time recorded for its current version, so a public link never serves later content.
+ */
+export async function download(x: Item, r: Request, exact = false) {
   check(x.kind === 'file', 'Item unavailable', 404)
   const m = await mountOf(db, x)
   const base = await connect(m)
@@ -422,6 +457,12 @@ export async function download(x: Item, r: Request) {
     'This file changed on the host. Refresh to continue.',
     409,
   )
+  if (exact)
+    check(
+      entry.size === BigInt(st.size) && entry.mtime.getTime() === Math.floor(st.mtimeMs),
+      'This file changed after the link was created',
+      410,
+    )
   if (new URL(r.url).searchParams.has('archive')) return Response.json(await archive(loc.abs))
   return respond(x.name, st.size, r, (start, end) => fs().read(loc.abs, start, end))
 }
@@ -553,6 +594,8 @@ export async function relocate(
     await tx.change.create({
       data: { actor, action: op.kind, item: x.id, mount: m.id },
     })
+    // A rename can make a file indexable (for example notes → notes.md).
+    await queueIndex(tx, [moved])
     return moved
   })
 }
@@ -582,6 +625,7 @@ export async function copy(actor: string, m: Mount, base: string, x: Item, wante
     const created = await index(tx, m, x.parent!, name, st)
     await settle(op.id, 'done', undefined, tx)
     await tx.change.create({ data: { actor, action: 'copy', item: created.id, mount: m.id } })
+    await queueIndex(tx, [created])
     return created
   })
 }

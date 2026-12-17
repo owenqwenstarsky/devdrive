@@ -16,6 +16,7 @@ import {
   locate,
   mountOf,
   place,
+  queueIndex,
   refreshEntry,
   reconcile,
   safe,
@@ -192,6 +193,7 @@ async function finish(
     } else item = await index(tx, m, folder.id, name, st)
     await settle(op.id, 'done', undefined, tx)
     await tx.change.create({ data: { actor: user, action: 'upload', item: item.id, mount: m.id } })
+    await queueIndex(tx, [item])
     return tx.upload.update({ where: { id: upload.id }, data: { result: item.id } })
   })
 }

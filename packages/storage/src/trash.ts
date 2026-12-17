@@ -96,6 +96,8 @@ export async function finishTrash(
     },
   })
   await settle(op, 'done', undefined, tx)
+  // Public links end when a file goes to trash, as in My Drive.
+  await tx.shareLink.deleteMany({ where: { item: x.id } })
   await tx.change.create({ data: { actor, action: 'trash', item: target.id, mount: m.id } })
   await tx.job.upsert({
     where: { type_key: { type: 'mount-usage', key: m.id } },
@@ -216,6 +218,10 @@ export async function forget(tx: Tx, roots: string[]) {
     await tx.favorite.deleteMany({ where: { item: chunk } })
     await tx.draft.deleteMany({ where: { item: chunk } })
     await tx.comment.deleteMany({ where: { item: chunk } })
+    // These rows have no foreign key to Item, so they are removed explicitly.
+    await tx.notification.deleteMany({ where: { item: chunk } })
+    await tx.preview.deleteMany({ where: { item: chunk } })
+    await tx.shareLink.deleteMany({ where: { item: chunk } })
     await tx.item.deleteMany({ where: { id: chunk } })
   }
   return ids.length

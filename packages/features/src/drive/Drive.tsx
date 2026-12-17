@@ -32,6 +32,7 @@ import {
   ChevronDown,
   FolderPlus,
   LayoutTemplate,
+  CopyPlus,
 } from 'lucide-react'
 import type { DragEvent, ReactNode } from 'react'
 import {
@@ -44,9 +45,22 @@ import {
   type Conflict,
   type State,
   type Item,
+  type TransferInfo,
 } from '../../../contracts/src/client'
 import type { Props } from '../App'
-import { filter, trail, link, views, routes, select, destinations, collisions } from './model'
+import {
+  filter,
+  trail,
+  link,
+  views,
+  routes,
+  select,
+  collisions,
+  targets,
+  crossing,
+  type Target,
+} from './model'
+import { Transfers } from './Transfers'
 import { Dialog } from '../../../ui/src/Shell'
 import { day, when } from '../../../ui/src/Parts'
 import { readStored, writeStored } from '../../../ui/src/platform'
@@ -142,7 +156,8 @@ export function Drive({
     }>(),
     [expanded, expand] = useState<string[]>([]),
     [loadingMore, setLoadingMore] = useState(false),
-    [creating, setCreating] = useState(false)
+    [creating, setCreating] = useState(false),
+    [transfers, bump] = useState(0)
   const files = useRef<HTMLInputElement>(null),
     grid = useRef<HTMLDivElement>(null)
   const [hits, match] = useState<Item[]>([])
@@ -152,7 +167,9 @@ export function Drive({
     const abort = new AbortController()
     const timer = setTimeout(async () => {
       try {
-        const data = await request<State>('search?q=' + encodeURIComponent(q))
+        const data = await request<State>(
+          'search?q=' + encodeURIComponent(q) + (place ? '&location=' + encodeURIComponent(place) : ''),
+        )
         if (!abort.signal.aborted) match(data.items)
       } catch {}
     }, 250)
@@ -160,7 +177,7 @@ export function Drive({
       abort.abort()
       clearTimeout(timer)
     }
-  }, [q])
+  }, [q, place])
   const rows = filter(s.items, view, id, s.me.id, q, kind, sort)
   if (q)
     for (const t of hits)
@@ -170,8 +187,8 @@ export function Drive({
         !rows.some((r) => r.id === t.id)
       )
         rows.push(t)
-  // Trash lists My Drive and mounted entries together; the location filter narrows it.
-  if (view === 'trash' && place)
+  // Trash and search list My Drive and mounted entries together; the location filter narrows them.
+  if ((view === 'trash' || q) && place)
     rows.splice(
       0,
       rows.length,
@@ -263,23 +280,55 @@ export function Drive({
     })
   }
   const selectedOne = current[0]
+  /** Destinations for the open Move, Copy to or Restore to dialog. */
+  const choices: Target[] =
+    modal === 'Restore to'
+      ? targets(s.items, s.mounts || [], s.me.id, current, false).filter(
+          (t) => !!t.mount && t.mount === current[0]?.mount,
+        )
+      : modal === 'Move' || modal === 'Copy to'
+        ? targets(s.items, s.mounts || [], s.me.id, current, modal === 'Copy to')
+        : []
+  const copyable =
+    current.length > 0 &&
+    current.every((x) => ['file', 'folder'].includes(x.kind) && !x.trashed) &&
+    targets(s.items, s.mounts || [], s.me.id, current, true).length > 0
   const open = (x: Item) => {
     if (x.trashed) {
       set([x.id])
       show('Actions')
     } else go(link(x))
   }
-  /** Moves dragged mounted items into a folder of the same mount. */
+  /** Starts a verified background copy or move between storage locations. */
+  async function cross(op: 'copyTo' | 'moveTo', ids: string[], parent: string | null, value: Conflict) {
+    await action<TransferInfo>(op, { ids, parent, value })
+    bump((n) => n + 1)
+    set([])
+  }
+  /**
+   * Dropping items on a folder: within one writable mount it moves them; between My Drive and a
+   * mount, or between mounts, it copies them in the background, so originals are never removed
+   * by a drag. Read-only sources can only be copied.
+   */
   function dropOn(target: Item, ids: string[]) {
     const moving = s.items.filter(
       (t) => ids.includes(t.id) && t.id !== target.id && t.parent !== target.id,
     )
     void run(async () => {
       if (!moving.length) return
-      if (moving.some((t) => t.mount !== target.mount))
-        throw Error('Copying between storage locations isn’t available yet.')
-      if (target.level < 2 || !mountOf(target)?.available)
-        throw Error('You can’t move items into this folder.')
+      const into = mountOf(target)
+      if (target.mount ? target.level < 2 || !into?.writable || !into.available : target.level < 2)
+        throw Error('You can’t add items to this folder.')
+      if (crossing(moving, { mount: target.mount ?? null })) {
+        await cross(
+          'copyTo',
+          moving.map((t) => t.id),
+          target.id,
+          'keep',
+        )
+        return
+      }
+      if (!target.mount) throw Error('Use Move to… to move items within My Drive.')
       for (const t of moving)
         await action('move', { id: t.id, parent: target.id, edit: true, value: 'keep' })
       set([])
@@ -423,6 +472,7 @@ export function Drive({
         </aside>
       )}
       <main>
+        <Transfers version={transfers} refresh={refresh} run={run} />
         <div className="row drive-heading">
           <div className="row crumbs">
             {path.length > 0 && (
@@ -483,7 +533,7 @@ export function Drive({
               </option>
             ))}
           </select>
-          {view === 'trash' && !!s.mounts?.length && (
+          {(view === 'trash' || !!q) && !!s.mounts?.length && (
             <select aria-label="Location" value={place} onChange={(e) => placeSet(e.target.value)}>
               <option value="">All locations</option>
               <option value="drive">My Drive</option>
@@ -593,13 +643,15 @@ export function Drive({
                 tabIndex={0}
                 key={x.id}
                 className={selected.includes(x.id) ? 'chosen' : ''}
-                draggable={!!x.mount && x.level > 1 && !isRoot(x) && !x.trashed}
+                draggable={
+                  !x.trashed && ['file', 'folder'].includes(x.kind) && !!(x.mount || x.level === 3)
+                }
                 onDragStart={(e) => {
                   e.dataTransfer.setData(
                     DRAG,
                     JSON.stringify(selected.includes(x.id) ? selected : [x.id]),
                   )
-                  e.dataTransfer.effectAllowed = 'move'
+                  e.dataTransfer.effectAllowed = 'copyMove'
                 }}
                 {...dropTarget(x)}
                 onKeyDown={(e) => {
@@ -857,73 +909,77 @@ export function Drive({
                 </button>
               </div>
             </section>
-          ) : modal === 'Move' || modal === 'Restore to' ? (
+          ) : modal === 'Move' || modal === 'Restore to' || modal === 'Copy to' ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault()
                 const f = new FormData(e.currentTarget)
-                if (modal === 'Restore to') perform('restore', { parent: f.get('parent') })
-                else
-                  perform('move', {
-                    parent: f.get('parent'),
-                    edit: true,
-                    value: f.get('conflict') || '',
+                const parent = String(f.get('parent') || '') || null
+                const value = (f.get('conflict') || 'keep') as Conflict
+                const target = choices.find((t) => t.id === parent)
+                const ids = current.map((x) => x.id)
+                if (modal === 'Restore to') perform('restore', { parent })
+                else if (modal === 'Copy to' || (target && crossing(current, target)))
+                  void run(async () => {
+                    await cross(modal === 'Copy to' ? 'copyTo' : 'moveTo', ids, parent, value)
+                    show('')
                   })
+                else perform('move', { parent, edit: true, value })
               }}
             >
               <p className="muted">
-                {current[0]?.mount
-                  ? 'This changes the original files on the server. Moving between mounted folders and My Drive isn’t available yet.'
-                  : 'Moving ' +
-                    (current.length === 1 ? 'this item' : current.length + ' items') +
-                    ' can change who has access through shared folders.'}
+                {modal === 'Copy to'
+                  ? 'Copies run in the background. Each file is checked against the original.'
+                  : modal === 'Restore to'
+                    ? 'Choose a folder in the same mounted folder.'
+                    : current.some((x) => x.mount)
+                      ? 'This changes the original files on the server. Moving to another storage location copies and checks each file, then moves the originals to trash.'
+                      : 'Moving ' +
+                        (current.length === 1 ? 'this item' : current.length + ' items') +
+                        ' can change who has access through shared folders. Moving to a mounted folder copies and checks each file, then moves the originals to trash.'}
               </p>
               <label>
                 Destination
                 <select name="parent">
-                  {current[0]?.mount ? (
-                    destinations(s.items, current).map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {trail(s.items, f.id)
-                          .map((t) => t.name)
-                          .join(' / ')}
-                      </option>
-                    ))
-                  ) : (
-                    <>
-                      <option value="">All files</option>
-                      {folders.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {trail(folders, f.id)
-                            .map((t) => t.name)
-                            .join(' / ')}
-                        </option>
-                      ))}
-                    </>
-                  )}
+                  {[...new Set(choices.map((t) => t.group))].map((group) => (
+                    <optgroup key={group} label={group}>
+                      {choices
+                        .filter((t) => t.group === group)
+                        .map((t) => (
+                          <option key={t.id ?? ''} value={t.id ?? ''}>
+                            {t.label}
+                          </option>
+                        ))}
+                    </optgroup>
+                  ))}
                 </select>
-                {current[0]?.mount && (
-                  <small>Only folders you’ve opened in this mounted folder are listed.</small>
+                {choices.some((t) => t.mount) && (
+                  <small>Mounted folders list only the folders you’ve opened.</small>
                 )}
               </label>
-              {current[0]?.mount && modal === 'Move' && (
-                <label>
-                  If an item with the same name exists
-                  <select name="conflict" defaultValue="keep">
-                    {conflictChoices.map(([value, title]) => (
-                      <option key={value} value={value}>
-                        {title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+              {modal !== 'Restore to' &&
+                (current.some((x) => x.mount) || choices.some((t) => t.mount)) && (
+                  <label>
+                    If an item with the same name exists
+                    <select name="conflict" defaultValue="keep">
+                      {conflictChoices.map(([value, title]) => (
+                        <option key={value} value={value}>
+                          {title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               <div className="dialog-actions">
                 <button type="button" onClick={() => show('')}>
                   Cancel
                 </button>
-                <button className="primary">
-                  {modal === 'Restore to' ? 'Restore here' : 'Move here'}
+                <button className="primary" disabled={!choices.length}>
+                  {modal === 'Restore to'
+                    ? 'Restore here'
+                    : modal === 'Copy to'
+                      ? 'Copy here'
+                      : 'Move here'}
                 </button>
               </div>
             </form>
@@ -964,7 +1020,7 @@ export function Drive({
                             Download
                           </a>
                         )}
-                        {selectedOne.level === 3 && !selectedOne.mount && (
+                        {(selectedOne.mount ? true : selectedOne.level === 3) && (
                           <button
                             onClick={() => {
                               show('')
@@ -1001,6 +1057,12 @@ export function Drive({
                       <button onClick={() => go('/admin/storage')}>
                         <HardDrive />
                         Manage mount
+                      </button>
+                    )}
+                    {copyable && (
+                      <button onClick={() => show('Copy to')}>
+                        <CopyPlus />
+                        Copy to…
                       </button>
                     )}
                     {current.every((x) => (x.mount ? x.level > 1 && !isRoot(x) : x.level === 3)) && (

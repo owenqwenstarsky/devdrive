@@ -11,6 +11,7 @@ import { finishTrash, forget, purge } from '../../../packages/storage/src/trash'
 import { fs } from '../../../packages/storage/src/fs'
 import { Watchers } from '../../../packages/storage/src/watch'
 import { directory, measure, scan } from './reconciliation'
+import { indexMounted } from './indexing'
 
 const minute = 60000
 /** Delay before re-checking an unavailable mount: 15 s doubling up to one hour. */
@@ -101,6 +102,7 @@ export async function run(type: string, key: string) {
   if (type === 'mount-dir') await directory(mount, rest)
   else if (type === 'mount-usage') await measure(mount)
   else if (type === 'mount-unlink') await discard(mount, rest)
+  else if (type === 'mount-index') await indexMounted(mount, rest)
   else if (type === 'mount-purge') {
     const entry = await db.mountTrashEntry.findUnique({ where: { id: key } })
     if (!entry || entry.expires > new Date()) return false

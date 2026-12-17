@@ -8,6 +8,7 @@ import { db, write, type Tx } from '../../../packages/database/src/client'
 import { file } from '../../../packages/storage/src/local'
 import { rpc, complete } from '../../../packages/domain/src/git'
 import { expire, isMountJob, run, supervise, watchers } from './mounts'
+import { runTransfer } from '../../../packages/storage/src/crossing'
 const day = 86400000
 async function enqueue(tx: Tx, type: string, key: string) {
   await tx.job.upsert({ where: { type_key: { type, key } }, create: { type, key }, update: {} })
@@ -73,6 +74,8 @@ async function tick() {
   try {
     let again = false
     if (isMountJob(job.type)) again = await run(job.type, job.key)
+    // Transfers run in bounded slices and re-queue themselves until finished.
+    else if (job.type === 'transfer') again = await runTransfer(job.key)
     else if (job.type === 'index') await indexRevision(job.key)
     else if (job.type === 'unlink') {
       if (!(await db.revision.count({ where: { key: job.key } })))

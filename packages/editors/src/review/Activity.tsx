@@ -1,14 +1,14 @@
 // Review activity: unread notifications (mentions, replies to your discussions, assignments) and the
 // notification preference. Opening one goes to the file and its thread (?comment=<id>).
 import { useCallback, useEffect, useState } from 'react'
-import { AtSign, CornerDownRight, UserCheck } from 'lucide-react'
+import { AtSign, CornerDownRight, Share2, UserCheck } from 'lucide-react'
 import { action } from '../../../contracts/src/client'
 import { when } from '../../../ui/src/Parts'
 import type { EditorHost } from '../session/types'
 
 export type NotificationInfo = {
   id: string
-  kind: 'mention' | 'reply' | 'assign'
+  kind: 'mention' | 'reply' | 'assign' | 'share'
   item: string
   itemName: string
   comment: string
@@ -25,8 +25,13 @@ export const preferenceLabels: Record<Preference, string> = {
   none: 'Nothing',
 }
 
-const verbs = { mention: 'mentioned you', reply: 'replied', assign: 'assigned you a discussion' }
-const icons = { mention: AtSign, reply: CornerDownRight, assign: UserCheck }
+const verbs = {
+  mention: 'mentioned you',
+  reply: 'replied',
+  assign: 'assigned you a discussion',
+  share: 'sent you a file',
+}
+const icons = { mention: AtSign, reply: CornerDownRight, assign: UserCheck, share: Share2 }
 
 export type ActivityProps = {
   host: Pick<EditorHost, 'go'>
@@ -41,6 +46,8 @@ export function openThread(
 ) {
   const path = '/files/' + n.item
   go(path)
+  // Share notifications point at the item itself, not a discussion.
+  if (!(n.reply ?? n.comment)) return
   if (typeof history !== 'undefined')
     history.replaceState(
       history.state,
@@ -111,7 +118,16 @@ export function Activity({ host, open }: ActivityProps) {
                 >
                   <Icon size={16} aria-hidden />
                   <span>
-                    <strong>{n.author}</strong> {verbs[n.kind]} in <strong>{n.itemName}</strong>
+                    <strong>{n.author}</strong>{' '}
+                    {n.kind === 'share' ? (
+                      <>
+                        sent you <strong>{n.itemName}</strong>
+                      </>
+                    ) : (
+                      <>
+                        {verbs[n.kind]} in <strong>{n.itemName}</strong>
+                      </>
+                    )}
                     <span className="review-notification-text">{n.text}</span>
                   </span>
                   <time dateTime={n.created}>{when(n.created)}</time>

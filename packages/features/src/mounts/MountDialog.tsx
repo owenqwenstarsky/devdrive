@@ -16,6 +16,7 @@ type Settings = {
   hidden: boolean
   watch: boolean
   retention: number
+  links: boolean
 }
 const steps = ['Choose a directory', 'Configure access', 'Review and confirm']
 
@@ -196,6 +197,18 @@ function Options({ v, set }: { v: Settings; set: (v: Settings) => void }) {
         />
         Show hidden files
       </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={v.links}
+          onChange={(e) => set({ ...v, links: e.target.checked })}
+        />
+        Allow public links
+      </label>
+      <small className="muted">
+        Administrators and Editors can create 24-hour download links that work without signing in.
+        Turning this off revokes every link to files in this folder.
+      </small>
     </>
   )
 }
@@ -220,8 +233,9 @@ export function MountDialog({
             hidden: edit.hidden,
             watch: edit.watch,
             retention: edit.retention,
+            links: edit.links,
           }
-        : { name: '', writable: false, hidden: false, watch: true, retention: 30 },
+        : { name: '', writable: false, hidden: false, watch: true, retention: 30, links: false },
     ),
     [members, setMembers] = useState<MountMember[]>(edit?.members ?? []),
     [error, fail] = useState(''),
@@ -307,6 +321,8 @@ export function MountDialog({
                       )
                       .join(', ')}
               </dd>
+              <dt>Public links</dt>
+              <dd>{v.links ? 'Allowed for administrators and Editors' : 'Off'}</dd>
               {v.writable && (
                 <>
                   <dt>Trash</dt>

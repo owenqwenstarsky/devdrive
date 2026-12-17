@@ -106,6 +106,7 @@ export function MountSettings({
                     {m.writable ? 'Read and write' : 'Read-only'} ·{' '}
                     {m.members.length + (m.members.length === 1 ? ' person' : ' people')} plus
                     administrators · {m.indexed} indexed
+                    {m.links && ' · Public links allowed'}
                     {m.scanned && ' · Last full check ' + when(m.scanned)}
                   </small>
                   {m.error && !m.disabled && <small className="danger-text">{m.error}</small>}

@@ -8,6 +8,7 @@ import {
   canComment,
   mountLevel,
   mountedAccess,
+  mountedCapabilities,
   type NodeInfo,
 } from './policy'
 export async function path(tx: Tx, id: string) {
@@ -32,12 +33,14 @@ export async function need(tx: Tx, user: string, id: string, level = 1, trash = 
 }
 /**
  * Load an item and the caller's capabilities; 404 when the caller cannot view it. Mounted items
- * carry a reserved owner and no grants, so they never gain capabilities here; mounted commands
- * are routed to the mounts domain before reaching this check.
+ * take their capabilities from the caller's current mount role, so comments, activity and
+ * notifications follow mount membership and revocation applies at once.
  */
 export async function capable(tx: Tx, user: string, id: string, trash = false) {
   const rows = await path(tx, id)
-  const caps = capabilities(rows, user, trash)
+  const caps = rows[0].mount
+    ? mountedCapabilities(await mountedLevel(tx, user, rows, trash))
+    : capabilities(rows, user, trash)
   check(caps.view, 'Item unavailable', 404)
   return { item: rows[0], caps, path: rows }
 }
@@ -59,7 +62,7 @@ async function mountedLevel(
   if (entry?.missing) return 0
   return mountedAccess(rows, (await mountRole(tx, user, rows[0].mount!)).level, trash)
 }
-export async function visible(tx: Tx, user: string, q = '') {
+export async function visible(tx: Tx, user: string, q = '', hits: string[] = []) {
   const rows = await tx.item.findMany({
     where: { mount: null },
     include: { grants: true },
@@ -85,13 +88,19 @@ export async function visible(tx: Tx, user: string, q = '') {
       },
     ]
   })
-  return [...managed, ...(await mountedVisible(tx, user, stars, q))]
+  return [...managed, ...(await mountedVisible(tx, user, stars, q, hits))]
 }
 /**
  * Mounted content is browsed per folder, so the inventory only carries mount roots, starred
- * and recent mounted items, top-level mounted trash and name matches for a search.
+ * and recent mounted items, top-level mounted trash, and name and full-text matches for a search.
  */
-export async function mountedVisible(tx: Tx, user: string, stars: Set<string>, q = '') {
+export async function mountedVisible(
+  tx: Tx,
+  user: string,
+  stars: Set<string>,
+  q = '',
+  hits: string[] = [],
+) {
   const me = await tx.user.findUnique({ where: { id: user } })
   const mounts = await tx.mount.findMany({ where: { disabled: false } })
   const grants = await tx.mountGrant.findMany({ where: { user } })
@@ -124,6 +133,9 @@ export async function mountedVisible(tx: Tx, user: string, stars: Set<string>, q
           take: 100,
         })
       : [],
+    hits.length
+      ? tx.item.findMany({ where: { ...scope, trashed: null, id: { in: hits.slice(0, 500) } } })
+      : [],
   ])
   const seen = new Set<string>(),
     out = []
@@ -155,9 +167,33 @@ export function memberAccess(path: NodeInfo[]) {
     return caps.view ? [{ id, level: caps.level, comment: caps.comment }] : []
   })
 }
+/**
+ * People who can open an item. Mounted items list every administrator plus the mount's members,
+ * with their current mount level; everyone with access may comment.
+ */
+export async function accessList(tx: Tx, path: (NodeInfo & { mount?: string | null })[]) {
+  const mount = path[0]?.mount
+  if (!mount) return memberAccess(path)
+  const m = await tx.mount.findUnique({ where: { id: mount } })
+  if (!m || mountedAccess(path, 1, true) === 0) return []
+  const grants = await tx.mountGrant.findMany({ where: { mount } })
+  const admins = await tx.user.findMany({ where: { admin: true }, select: { id: true } })
+  const out = new Map<string, { id: string; level: number; comment: boolean }>()
+  for (const a of admins) out.set(a.id, { id: a.id, level: mountLevel(m, null, true), comment: true })
+  for (const g of grants)
+    if (!out.has(g.user)) {
+      const level = mountLevel(m, g, false)
+      if (level) out.set(g.user, { id: g.user, level, comment: true })
+    }
+  return [...out.values()].filter((x) => x.level > 0)
+}
 /** Resolve members to handles. Emails are shown only to people who can share (they manage access). */
-export async function members(tx: Tx, path: NodeInfo[], showEmail: boolean): Promise<Member[]> {
-  const list = memberAccess(path)
+export async function members(
+  tx: Tx,
+  path: (NodeInfo & { mount?: string | null })[],
+  showEmail: boolean,
+): Promise<Member[]> {
+  const list = await accessList(tx, path)
   const users = new Map(
     (
       await tx.user.findMany({
@@ -185,6 +221,6 @@ export async function quota(tx: Tx, owner: string, extra: bigint, except?: strin
   const max = user.quota ?? (await tx.instance.findFirstOrThrow()).quota
   return { used, pending, max, allowed: !max || used + pending + extra <= max }
 }
-export async function event(tx: Tx, actor: string, action: string, item?: string) {
-  await tx.change.create({ data: { action, actor, item } })
+export async function event(tx: Tx, actor: string, action: string, item?: string, mount?: string) {
+  await tx.change.create({ data: { action, actor, item, mount } })
 }

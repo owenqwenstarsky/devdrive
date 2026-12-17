@@ -51,9 +51,49 @@ const models: Record<string, Spec> = {
     unique: [['type', 'key']],
     defaults: () => ({ id: randomUUID(), attempts: 0, due: new Date(), lease: null, failed: false }),
   },
-  shareLink: { key: ['id'] },
+  shareLink: { key: ['id'], defaults: () => ({ created: new Date(), creator: null }) },
   preview: { key: ['item'] },
   comment: { key: ['id'], defaults: () => ({ id: randomUUID(), created: new Date() }) },
+  notification: {
+    key: ['id'],
+    defaults: () => ({ id: randomUUID(), created: new Date(), read: null, actor: null, note: null }),
+  },
+  preference: { key: ['user'], defaults: () => ({ notify: 'mentions' }) },
+  transfer: {
+    key: ['id'],
+    defaults: () => ({
+      id: randomUUID(),
+      destination: null,
+      conflict: 'keep',
+      state: 'planning',
+      files: 0,
+      folders: 0,
+      bytes: 0n,
+      doneFiles: 0,
+      doneBytes: 0n,
+      skipped: 0,
+      error: null,
+      created: new Date(),
+      updated: new Date(),
+    }),
+    updatedAt: 'updated',
+  },
+  transferEntry: {
+    key: ['transfer', 'seq'],
+    defaults: () => ({
+      parent: null,
+      item: null,
+      mount: null,
+      path: null,
+      device: null,
+      inode: null,
+      size: 0n,
+      expanded: false,
+      state: 'pending',
+      result: null,
+      staging: null,
+    }),
+  },
   mount: {
     key: ['id'],
     unique: [['item'], ['root', 'path']],
@@ -71,6 +111,7 @@ const models: Record<string, Spec> = {
       retries: 0,
       scanned: null,
       trashBytes: 0n,
+      links: false,
       created: new Date(),
     }),
   },
@@ -120,6 +161,8 @@ const bigints: Record<string, string[]> = {
   mount: ['trashBytes'],
   mountedEntry: ['size'],
   mountTrashEntry: ['size'],
+  transfer: ['bytes', 'doneBytes'],
+  transferEntry: ['size'],
 }
 function coerce(model: string, row: Row) {
   for (const k of bigints[model] || [])
@@ -130,6 +173,11 @@ const relations: Record<string, Record<string, { model: string; field: string }>
   item: { grants: { model: 'grant', field: 'item' } },
   mount: { grants: { model: 'mountGrant', field: 'mount' } },
 }
+// Many-to-one relations usable in filters, such as revision.target (the Item it belongs to).
+const parents: Record<string, Record<string, { model: string; field: string }>> = {
+  revision: { target: { model: 'item', field: 'item' } },
+}
+let lookup: (model: string, id: unknown) => Row | undefined = () => undefined
 const comparable = (v: unknown) => (v instanceof Date ? v.getTime() : v)
 const same = (a: unknown, b: unknown) => {
   if (a === undefined) a = null
@@ -199,6 +247,10 @@ function matches(model: string, row: Row, where: Row = {}): boolean {
       if (!(cond as Row[]).some((w) => matches(model, row, w))) return false
     } else if (k === 'NOT') {
       if ([cond].flat().some((w: Row) => matches(model, row, w))) return false
+    } else if (parents[model]?.[k]) {
+      const rel = parents[model][k]
+      const parent = lookup(rel.model, row[rel.field])
+      if (!parent || !matches(rel.model, parent, cond as Row)) return false
     } else if (!test(row[k], cond)) return false
   }
   return true
@@ -217,6 +269,7 @@ function apply(row: Row, data: Row) {
 }
 export function createMemoryDb() {
   const tables: Record<string, Row[]> = Object.fromEntries(Object.keys(models).map((m) => [m, []]))
+  lookup = (model, id) => tables[model].find((r) => r.id === id)
   let sequence = 0n
   const copy = (model: string, row: Row, include?: Row) => {
     const out = { ...row }
@@ -346,15 +399,29 @@ export function createMemoryDb() {
   function cascade(model: string, rows: Row[]) {
     if (!rows.length) return
     const ids = new Set(rows.map((r) => r.id))
+    // Only Grant and Revision reference Item with a foreign key; previews, links, comments and
+    // notifications must be deleted explicitly, exactly as in PostgreSQL.
     if (model === 'item')
-      for (const t of ['grant', 'revision', 'preview', 'shareLink'])
-        tables[t] = tables[t].filter((r) => !ids.has(r.item))
+      for (const t of ['grant', 'revision']) tables[t] = tables[t].filter((r) => !ids.has(r.item))
     if (model === 'mount') tables.mountGrant = tables.mountGrant.filter((r) => !ids.has(r.mount))
+    if (model === 'transfer')
+      tables.transferEntry = tables.transferEntry.filter((r) => !ids.has(r.transfer))
   }
   const db: Row = Object.fromEntries(Object.keys(models).map((m) => [m, delegate(m)]))
   db.$transaction = async (fn: (tx: Row) => Promise<unknown>) => fn(db)
   db.$executeRaw = async () => 0
-  db.$queryRaw = async () => []
+  // Supports the Preview full-text query used by search: every word must appear in current content.
+  db.$queryRaw = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    if (!strings.join('?').includes('"Preview"')) return []
+    const words = String(values[0] ?? '')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+    return tables.preview
+      .filter((p) => tables.item.some((i) => i.id === p.item && i.head === p.head))
+      .filter((p) => words.length && words.every((w) => String(p.content).toLowerCase().includes(w)))
+      .map((p) => ({ item: p.item }))
+  }
   db.$disconnect = async () => {}
   let queue: Promise<unknown> = Promise.resolve()
   // Serializes like the PostgreSQL advisory lock taken by write().

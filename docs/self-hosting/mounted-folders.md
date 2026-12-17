@@ -37,22 +37,56 @@ New files are created with mode 0644. Replaced files keep the original file's mo
 Open **Administration → Storage → Mounted folders → Add mount**, or use **Add mount** in the Drive sidebar.
 
 1. Choose a directory inside a configured root. The picker shows availability, free space and whether the location is writable.
-2. Set a display name, the access mode, hidden files, automatic updates and trash retention (30 days by default). DevDrive refuses **Read and write** when the container cannot write to the directory.
+2. Set a display name, the access mode, hidden files, automatic updates, trash retention (30 days by default) and **Allow public links** (off by default). DevDrive refuses **Read and write** when the container cannot write to the directory.
 3. Add members as Viewer or Editor. Editors require writable mode. Administrators always have access and are not listed.
 4. Review and confirm. The folder opens immediately while the worker indexes metadata in the background.
 
 | Capability                                                         | Administrator | Editor | Viewer |
 | ------------------------------------------------------------------ | ------------- | ------ | ------ |
-| Browse, preview, download and star                                 | Yes           | Yes    | Yes    |
+| Browse, search, preview, download and star                         | Yes           | Yes    | Yes    |
+| Comment, see activity and notify other members                     | Yes           | Yes    | Yes    |
+| Copy out to My Drive or another mount                              | Yes           | Yes    | Yes    |
 | Upload, create folders, rename, move, duplicate, trash and restore | Yes           | Yes    | No     |
+| Copy in, and move out to other storage                             | Yes           | Yes    | No     |
+| Create and revoke public links, where the mount allows them        | Yes           | Yes    | No     |
 | Permanently delete from trash                                      | Yes           | No     | No     |
 | Configure mounts and members                                       | Yes           | No     | No     |
 
 Read-only mode blocks writes for everyone, including administrators. Access is checked on every request, so a removed grant or disabled mount blocks the next browse, download or preview immediately. Files already downloaded stay on that device.
 
-Release 1 limitations: public links, internal sharing, documents, spreadsheets, slides and repositories are not available inside mounts. Moves and copies between mounts, or between My Drive and a mount, are refused. Desktop sync skips mounts. Search matches indexed mounted file names. Full-text search of mounted content is not available yet. Mounted content does not count toward personal quotas.
+Current limitations: documents, spreadsheets, slides and repositories cannot be stored inside mounts, and mounted files have no version history. Desktop sync skips mounts. Mounted content does not count toward personal quotas. Copies into My Drive count toward the quota of the person who owns the destination folder.
 
-**Unregistering never deletes host files.** It removes DevDrive metadata, grants, stars and trash records. The `.devdrive` directory, including any trashed files, remains on the host for the operator to inspect or remove.
+**Unregistering never deletes host files.** It removes DevDrive metadata, grants, stars, trash records, comments, notifications, search index entries and public links. The `.devdrive` directory, including any trashed files, remains on the host for the operator to inspect or remove.
+
+## Search, comments and activity
+
+Search covers My Drive and every mounted folder the person can open. Use the **Location** filter to narrow results to My Drive or one mount. The ⌘K palette uses the same server search. Results, suggestions, previews and downloads are checked against current access on every request, so a removed grant hides an item immediately.
+
+The worker indexes mounted files with the same formats as My Drive: the first 64 KB of text and code files and the names inside ZIP archives. It does not extract PDF or Office text. A file is indexed after an upload, a copy, or a change detected by the watcher or a rescan. The index is used only while it matches the current file. A changed file drops out of content results until it is indexed again.
+
+Viewers, Editors and administrators can comment on mounted files, reply, mention other members and resolve discussions. Mentions and replies notify people through the bell in the header. Comments belong to one item: a file replaced on the host, or through **Replace**, becomes a new item and starts without comments.
+
+The file viewer's **Activity** panel lists uploads, renames, moves, transfers, comments, links and other actions with the person who made them. Changes detected on disk read **Changed on the host**, because DevDrive cannot tell who made them.
+
+## Sharing and public links
+
+Administrators control who can open a mounted folder. **Share** never grants access to a mounted item. Instead it lists the people who can already open the item and their roles (email addresses are shown to administrators only), copies an internal link, and offers **Notify**. Notify sends an in-app notification, with an optional note, to someone who already has access.
+
+Public links are off for every mount until an administrator turns on **Allow public links** in the mount's settings. Then administrators and Editors can create 24-hour download links for files. The Share dialog lists active links with their creator and expiry, and each link can be revoked on its own. Every request through a link checks current policy. The link stops working when:
+
+- it expires or is revoked;
+- the mount is disabled, unregistered or has public links turned off (turning the setting off also deletes every link in that mount);
+- the person who created it is no longer an administrator or Editor;
+- the file or one of its folders is moved to trash;
+- the file changes on the host. A link serves one exact version and checks its size and modification time on every download.
+
+## Copying and moving between storage
+
+**Copy to…** and **Move to…** accept any writable destination: a My Drive folder or a mounted folder. Dragging an item onto a folder in another storage location starts a copy. Moves within one mount, or within My Drive, stay instant. Anything that crosses storage runs as a background transfer in the worker. Choose **Keep both**, **Replace** or **Skip** for name conflicts at the destination, as with uploads.
+
+A transfer first plans every file and folder, then checks free space on the destination mount or the destination owner's quota. It copies each file through staging (`.devdrive/uploads` on a mount), verifies the SHA-256 of the copy and confirms the source did not change, then places it. A move trashes the originals only after every file has been copied and verified. Originals go to DevDrive trash on their own storage, so a move can be undone by restoring them. Access is checked again for every slice of work. Progress appears at the top of Drive, where the person who started a transfer can cancel it. Canceling or a failure removes partial copies.
+
+Copying out of a read-only mount is allowed. Moving out of one, moving a mount's root folder and copying documents, spreadsheets, slides or repositories into a mount are refused. Folders that contain them are skipped for copies and refused for moves.
 
 ## Conflicts and trash
 

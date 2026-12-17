@@ -6,7 +6,7 @@ import { command, list } from '../../../../../../packages/domain/src/items'
 import { gitAction } from '../../../../../../packages/domain/src/git'
 import { limited } from '../../../../../../packages/storage/src/local'
 import { begin, download, transfer } from '../../../../../../packages/storage/src/backend'
-import { browse, manage } from '../../../../../../packages/domain/src/mounts'
+import { browse, manage, publicFile } from '../../../../../../packages/domain/src/mounts'
 
 // Uses node:fs, Prisma and per-request auth: never cache or prerender.
 export const dynamic = 'force-dynamic'
@@ -39,7 +39,8 @@ async function handle(r: Request) {
       const link = await db.shareLink.findFirst({ where: { id: hash(id), expires: { gt: new Date() } } })
       check(link, 'Link expired', 404)
       const file = await db.item.findUnique({ where: { id: link.item } })
-      check(file?.kind === 'file' && !file.mount, 'File unavailable', 404)
+      check(file?.kind === 'file', 'File unavailable', 404)
+      if (file.mount) return await publicFile(file, link, r)
       url.search = '?save&v=' + link.version
       return await download(file.owner, file.id, new Request(url, { headers: r.headers }))
     }

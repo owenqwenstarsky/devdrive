@@ -166,3 +166,26 @@ export function mountedAccess(path: { trashed: unknown }[], level: number, trash
   if (path[0].trashed && !trash) return 0
   return level
 }
+/**
+ * Capabilities on a mounted item. Every member can view and comment (comments live in DevDrive,
+ * never on the host). Editing needs Editor on a writable mount. Mount membership is managed by
+ * administrators, so nobody can grant access to a mounted item and nobody owns it.
+ */
+export function mountedCapabilities(level: number): Capabilities {
+  return {
+    level,
+    view: level >= 1,
+    comment: level >= 1,
+    suggest: false,
+    edit: level >= 2,
+    accept: level >= 2,
+    share: false,
+    owner: false,
+    copy: level >= 1,
+    download: level >= 1,
+    present: level >= 1,
+  }
+}
+/** File names whose content is extracted for full-text search: text, code and ZIP listings. */
+export const indexable = (name: string) =>
+  /\.(ts|tsx|rs|json|txt|md|js|css|html|py|go|csv|yaml|toml|zip)$/i.test(name)

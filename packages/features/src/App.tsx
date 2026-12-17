@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { FileQuestion, Link2, LoaderCircle, RotateCcw, UserPlus } from 'lucide-react'
+import { FileQuestion, LoaderCircle, RotateCcw, UserPlus } from 'lucide-react'
 import {
   action,
   browse,
@@ -10,13 +10,14 @@ import {
   type Listing,
   type State,
   type Item,
+  type Member,
 } from '../../contracts/src/client'
 import { Brand, Shell, Dialog } from '../../ui/src/Shell'
-import { Avatar, CopyField, Empty } from '../../ui/src/Parts'
-import { instanceOrigin } from '../../ui/src/platform'
+import { Avatar, Empty } from '../../ui/src/Parts'
 import { Drive } from './drive/Drive'
 import { driveViews, isEditorItem } from './drive/model'
 import { Viewer } from './preview/Viewer'
+import { MountedAccess, PublicLinks } from './drive/ShareParts'
 import { Repository } from './git/Repository'
 import { Editors } from '../../editors/src/Editors'
 import { Settings } from './Settings'
@@ -190,8 +191,11 @@ export default function App() {
     [tree, toggle] = useState(false),
     [error, fail] = useState(''),
     [shared, share] = useState<Item>(),
-    [members, membersSet] = useState<Grant[]>([])
-  const [publicURL, setPublic] = useState('')
+    [members, membersSet] = useState<Grant[]>([]),
+    [access, setAccess] = useState<{ members: Member[]; links: boolean }>({
+      members: [],
+      links: false,
+    })
   // Mounted folder entries are fetched per folder rather than in the inventory snapshot.
   const [extra, setExtra] = useState<Map<string, Item>>(new Map()),
     [listing, setListing] = useState<Omit<Listing, 'items'>>(),
@@ -307,8 +311,12 @@ export default function App() {
     return () => clearInterval(timer)
   }, [url, !!s, mode])
   async function grants(x: Item) {
-    setPublic('')
-    membersSet((await action<{ grants: Grant[] }>('detail', { id: x.id })).grants)
+    const d = await action<{ grants: Grant[]; members?: Member[]; links?: boolean }>('detail', {
+      id: x.id,
+    })
+    membersSet(d.grants)
+    // Mounted files allow public links only where an administrator turned them on.
+    setAccess({ members: d.members ?? [], links: x.mount ? !!d.links : x.kind === 'file' })
     share(x)
   }
   if (mode) return <Login mode={mode} refresh={refresh} />
@@ -421,108 +429,91 @@ export default function App() {
       )}
       {shared && (
         <Dialog title={'Share “' + shared.name + '”'} close={() => share(undefined)} wide>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              const f = new FormData(e.currentTarget)
-              const form = e.currentTarget
-              void run(async () => {
-                await grant(shared, String(f.get('email')), (f.get('role') as Role) || 'view')
-                form.reset()
-              })
-            }}
-          >
-            <label>
-              Invite by account email
-              <input type="email" name="email" required placeholder="name@example.com" />
-            </label>
-            <div className="row wrap">
-              <label className="role">
-                Access
-                <select name="role" defaultValue="view" aria-label="Access for new person">
-                  {(['view', 'comment', 'edit'] as Role[]).map((r) => (
-                    <option key={r} value={r}>
-                      {roleLabels[r]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button className="primary end">
-                <UserPlus /> Grant access
-              </button>
-            </div>
-            <small>
-              Commenters can view, comment and suggest changes. Editors can also change content.
-            </small>
-          </form>
-          <section className="dialog-section">
-            <h3>People with access</h3>
-            {members.length ? (
-              members.map((m) => (
-                <div className="member" key={m.email}>
-                  <Avatar name={m.email} />
-                  <div className="main">
-                    <span>{m.email}</span>
-                    <small>{roleLabels[roleOf(m)]}</small>
-                  </div>
-                  <select
-                    className="small"
-                    aria-label={'Access for ' + m.email}
-                    value={roleOf(m)}
-                    onChange={(e) => void run(() => grant(shared, m.email, e.target.value as Role))}
-                  >
-                    {(['view', 'comment', 'edit'] as Role[]).map((r) => (
-                      <option key={r} value={r}>
-                        {roleLabels[r]}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className="small"
-                    onClick={() =>
-                      run(async () => {
-                        await action('unshare', { id: shared.id, value: m.email })
-                        await grants(shared)
-                      })
-                    }
-                  >
-                    Remove
+          {shared.mount ? (
+            <MountedAccess x={shared} me={s.me.id} members={access.members} run={run} />
+          ) : (
+            <>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const f = new FormData(e.currentTarget)
+                  const form = e.currentTarget
+                  void run(async () => {
+                    await grant(shared, String(f.get('email')), (f.get('role') as Role) || 'view')
+                    form.reset()
+                  })
+                }}
+              >
+                <label>
+                  Invite by account email
+                  <input type="email" name="email" required placeholder="name@example.com" />
+                </label>
+                <div className="row wrap">
+                  <label className="role">
+                    Access
+                    <select name="role" defaultValue="view" aria-label="Access for new person">
+                      {(['view', 'comment', 'edit'] as Role[]).map((r) => (
+                        <option key={r} value={r}>
+                          {roleLabels[r]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button className="primary end">
+                    <UserPlus /> Grant access
                   </button>
                 </div>
-              ))
-            ) : (
-              <p>Only you can access this item.</p>
-            )}
-          </section>
-          {shared.kind === 'file' && (
-            <section className="dialog-section">
-              <h3>Download link</h3>
-              <p>Anyone with the link can download this version for 24 hours.</p>
-              {publicURL && <CopyField value={publicURL} label="download link" />}
-              <div className="row wrap">
-                <button
-                  onClick={() =>
-                    run(async () => {
-                      const { code } = await action<{ code: string }>('link', { id: shared.id })
-                      setPublic((await instanceOrigin()) + '/api/v1/public/' + code)
-                    })
-                  }
-                >
-                  <Link2 /> {publicURL ? 'Create another link' : 'Create link'}
-                </button>
-                <button
-                  className="flat danger end"
-                  onClick={() =>
-                    run(async () => {
-                      await action('unlink', { id: shared.id })
-                      setPublic('')
-                    })
-                  }
-                >
-                  Revoke all links
-                </button>
-              </div>
-            </section>
+                <small>
+                  Commenters can view, comment and suggest changes. Editors can also change content.
+                </small>
+              </form>
+              <section className="dialog-section">
+                <h3>People with access</h3>
+                {members.length ? (
+                  members.map((m) => (
+                    <div className="member" key={m.email}>
+                      <Avatar name={m.email} />
+                      <div className="main">
+                        <span>{m.email}</span>
+                        <small>{roleLabels[roleOf(m)]}</small>
+                      </div>
+                      <select
+                        className="small"
+                        aria-label={'Access for ' + m.email}
+                        value={roleOf(m)}
+                        onChange={(e) => void run(() => grant(shared, m.email, e.target.value as Role))}
+                      >
+                        {(['view', 'comment', 'edit'] as Role[]).map((r) => (
+                          <option key={r} value={r}>
+                            {roleLabels[r]}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="small"
+                        onClick={() =>
+                          run(async () => {
+                            await action('unshare', { id: shared.id, value: m.email })
+                            await grants(shared)
+                          })
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <p>Only you can access this item.</p>
+                )}
+              </section>
+            </>
+          )}
+          {shared.kind === 'file' && access.links && <PublicLinks x={shared} run={run} />}
+          {shared.mount && shared.kind === 'file' && !access.links && (
+            <p className="muted dialog-section">
+              Public links are off for this mounted folder, or only administrators and Editors can create
+              them.
+            </p>
           )}
         </Dialog>
       )}

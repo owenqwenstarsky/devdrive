@@ -2911,3 +2911,118 @@ main > .tools {
     animation: none !important;
   }
 }
+
+/* Release 2: cross-storage transfers, file discussions, activity history and public links. */
+.transfers {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.transfers:empty {
+  display: none;
+}
+.transfer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.transfer.failed {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+}
+.transfer.failed > svg {
+  color: var(--danger);
+}
+.transfer progress {
+  width: 140px;
+  accent-color: var(--accent);
+}
+.comments,
+.history {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.comments h3,
+.history h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.thread {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+.thread.resolved {
+  opacity: 0.65;
+}
+.comment + .comment {
+  padding-left: 12px;
+  border-left: 2px solid var(--line-strong);
+}
+.comment p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.comment time,
+.history time {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.composer {
+  display: grid;
+  gap: 8px;
+}
+.composer textarea {
+  width: 100%;
+  resize: vertical;
+}
+.composer .mention {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.history ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.history li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+.history li time {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.links {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.links li {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.links .main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}

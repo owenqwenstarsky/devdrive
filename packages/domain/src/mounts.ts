@@ -5,8 +5,10 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Item, Mount, User } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
-import { event, mountRole, need, path } from './access'
+import { capable, event, members as people, mountRole, need, path } from './access'
 import { check, Fault, mountLevel, mountOwner, name as validName } from './policy'
+import { hash, secret } from '../../auth/src/server'
+import { toCommentInfo, wants, type Preference } from './review'
 import { fs } from '../../storage/src/fs'
 import {
   hidden,
@@ -101,21 +103,76 @@ type Command = {
   value: string
   edit: boolean
   base: number
+  note?: string
 }
-const later = new Set([
-  'link',
-  'unlink',
-  'share',
-  'unshare',
-  'comment',
-  'draft',
-  'save',
-  'restoreVersion',
-])
+const later = new Set(['draft', 'save', 'restoreVersion', 'label'])
+/** Plain moves stay within one storage location; crossing locations is a verified transfer. */
+const CROSS = 'Moving between storage locations runs as a transfer. Use Move to… instead.'
+/** Public link lifetime, matching My Drive download links. */
+const LINK_TTL = 86400000
+/**
+ * Whether someone may create or manage public links in a mount: the mount must allow links and
+ * the person must be an administrator or an Editor. Re-checked whenever a link is used.
+ */
+export async function mayLink(tx: Tx, user: string | null, mount: string) {
+  if (!user) return false
+  const m = await tx.mount.findUnique({ where: { id: mount } })
+  if (!m || m.disabled || !m.links) return false
+  const me = await tx.user.findUnique({ where: { id: user } })
+  if (me?.admin) return true
+  return !!(await tx.mountGrant.findUnique({ where: { mount_user: { mount, user } } }))?.edit
+}
+/** Active public links for an item, newest first, without their secret codes. */
+export async function linksOf(tx: Tx, item: string) {
+  const rows = await tx.shareLink.findMany({
+    where: { item, expires: { gt: new Date() } },
+    orderBy: { created: 'desc' },
+  })
+  const handles = new Map(
+    (
+      await tx.user.findMany({
+        where: { id: { in: rows.flatMap((r) => (r.creator ? [r.creator] : [])) } },
+        select: { id: true, handle: true },
+      })
+    ).map((u) => [u.id, u.handle]),
+  )
+  return rows.map((r) => ({
+    id: r.id,
+    version: r.version,
+    created: r.created,
+    expires: r.expires,
+    creator: (r.creator && handles.get(r.creator)) || null,
+  }))
+}
+/**
+ * Serves a mounted file through a public link. Current policy applies on every request: the mount
+ * must allow links, the link's creator must still be an administrator or Editor, the file must not
+ * be in trash, and it must be exactly the version that was shared.
+ */
+export async function publicFile(
+  file: Item,
+  link: { version: number; creator: string | null },
+  r: Request,
+) {
+  check(await mayLink(db, link.creator, file.mount!), 'Link unavailable', 404)
+  const chain = await path(db, file.id)
+  check(!chain.some((n) => n.trashed), 'File unavailable', 404)
+  const entry = await db.mountedEntry.findUnique({ where: { item: file.id } })
+  check(entry && !entry.missing, 'File unavailable', 404)
+  check(link.version === file.head, 'This file changed after the link was created', 410)
+  const url = new URL(r.url)
+  url.search = '?save'
+  return mounted.download(file, new Request(url, { headers: r.headers }), true)
+}
 /** Handles item operations whose target or destination is inside a mounted folder. */
 export async function command(me: User, b: Command) {
   const user = me.id
   if (later.has(b.op)) throw new Fault('This isn’t available for mounted folders yet', 400)
+  if (b.op === 'share' || b.op === 'unshare')
+    throw new Fault(
+      'Administrators manage access to mounted folders. Use Notify to point a member to this item.',
+      400,
+    )
   if (b.op === 'create') {
     check(b.kind === 'folder', 'Only folders can be created in mounted folders for now', 400)
     const folder = await need(db, user, b.parent!, 2)
@@ -127,23 +184,96 @@ export async function command(me: User, b: Command) {
   check(target, 'Item unavailable', 404)
   if (!target.mount)
     // A managed item with a mounted destination.
-    throw new Fault('Moving between My Drive and mounted folders isn’t available yet', 409)
-  const level = ['detail', 'star'].includes(b.op) ? 1 : b.op === 'purge' ? 3 : 2
+    throw new Fault(CROSS, 409)
+  const linking = ['link', 'unlink', 'links'].includes(b.op)
+  const level = ['detail', 'star', 'notify'].includes(b.op) || linking ? 1 : b.op === 'purge' ? 3 : 2
   const x = await need(db, user, b.id, level, ['restore', 'purge'].includes(b.op))
   const m = await mounted.mountOf(db, x)
+  if (linking) {
+    check(x.kind === 'file', 'Only files can have public links', 400)
+    check(
+      await mayLink(db, user, m.id),
+      m.links
+        ? 'Only administrators and Editors can manage public links'
+        : 'Public links are turned off for this mounted folder',
+      403,
+    )
+  }
   switch (b.op) {
     case 'detail':
-      return {
-        revisions:
-          x.kind === 'file'
-            ? [{ number: x.head, created: x.updated, size: Number(x.size), author: '' }]
-            : [],
-        head: x.head,
-        body: undefined,
-        draft: null,
-        comments: [],
-        grants: [],
-      }
+      return db.$transaction(async (tx) => {
+        const { caps, path: rows } = await capable(tx, user, x.id)
+        const comments = await tx.comment.findMany({
+          where: { item: x.id },
+          orderBy: { created: 'asc' },
+        })
+        return {
+          revisions:
+            x.kind === 'file'
+              ? [{ number: x.head, created: x.updated, size: Number(x.size), author: '' }]
+              : [],
+          head: x.head,
+          body: undefined,
+          draft: null,
+          comments: comments.map(toCommentInfo),
+          grants: [],
+          caps,
+          members: await people(tx, rows, me.admin),
+          links: x.kind === 'file' && (await mayLink(tx, user, m.id)),
+        }
+      })
+    case 'links':
+      return linksOf(db, x.id)
+    case 'link': {
+      check(x.head > 0, 'File unavailable', 404)
+      // The link serves only this exact version; a later change on the host ends it.
+      const code = secret()
+      await write(async (tx) => {
+        await tx.shareLink.create({
+          data: {
+            id: hash(code),
+            item: x.id,
+            version: x.head,
+            expires: new Date(Date.now() + LINK_TTL),
+            creator: user,
+          },
+        })
+        await event(tx, user, 'link', x.id, m.id)
+      })
+      return { code }
+    }
+    case 'unlink':
+      return write(async (tx) => {
+        await event(tx, user, 'unlink', x.id, m.id)
+        return tx.shareLink.deleteMany({
+          where: { item: x.id, ...(b.value ? { id: b.value } : {}) },
+        })
+      })
+    case 'notify':
+      return write(async (tx) => {
+        const { path: rows } = await capable(tx, user, x.id)
+        const list = await people(tx, rows, false)
+        check(
+          b.value !== user && list.some((p) => p.id === b.value),
+          'Choose someone who can open this mounted folder',
+          400,
+        )
+        const pref = await tx.preference.findUnique({ where: { user: b.value } })
+        // A direct notice is treated like a mention: only "Nothing" turns it off.
+        if (wants(pref?.notify as Preference | undefined, 'share'))
+          await tx.notification.create({
+            data: {
+              user: b.value,
+              item: x.id,
+              comment: '',
+              kind: 'share',
+              actor: user,
+              note: b.note?.trim().slice(0, 500) || null,
+            },
+          })
+        await event(tx, user, 'notify', x.id, m.id)
+        return { ok: true }
+      })
     case 'star':
       return write(async (tx) => {
         await event(tx, user, 'star', x.id)
@@ -176,9 +306,9 @@ export async function command(me: User, b: Command) {
     case 'rename':
       return mounted.relocate(user, m, base, x, await parentOf(x), validName(b.name), 'fail')
     case 'move': {
-      check(b.parent, 'Moving between My Drive and mounted folders isn’t available yet', 409)
+      check(b.parent, CROSS, 409)
       const destination = await need(db, user, b.parent, 2)
-      check(destination.mount === m.id, 'Moving between storage locations isn’t available yet', 409)
+      check(destination.mount === m.id, CROSS, 409)
       check(
         destination.kind === 'folder' && !(await path(db, destination.id)).some((n) => n.id === x.id),
         'Invalid destination',
@@ -236,7 +366,20 @@ const settings = z.object({
   hidden: z.boolean().default(false),
   watch: z.boolean().default(true),
   retention: z.int().min(1).max(3650).default(30),
+  links: z.boolean().default(false),
 })
+/** Partial settings for update. No defaults, so omitted fields keep their current values. */
+const changes = z
+  .object({
+    name: z.string().min(1).max(80),
+    writable: z.boolean(),
+    hidden: z.boolean(),
+    watch: z.boolean(),
+    retention: z.int().min(1).max(3650),
+    links: z.boolean(),
+    disabled: z.boolean(),
+  })
+  .partial()
 const member = z.object({ user: z.string().min(1), edit: z.boolean().default(false) })
 async function realOrSelf(p: string) {
   return fs()
@@ -499,7 +642,7 @@ export async function manage(me: User, body: unknown) {
     }
     case 'update': {
       const m = await find()
-      const s = settings.partial().extend({ disabled: z.boolean().optional() }).parse(body)
+      const s = changes.parse(body)
       if (s.writable && !m.writable) {
         const p = await mounted.probe(m)
         check(p.ok, 'Bring the folder online before enabling writes', 409)
@@ -515,6 +658,16 @@ export async function manage(me: User, body: unknown) {
         if (s.writable === false)
           await tx.mountGrant.updateMany({ where: { mount: m.id }, data: { edit: false } })
         if (s.hidden !== undefined && s.hidden !== m.hidden) await enqueue(tx, 'mount-scan', m.id)
+        // Turning public links off revokes every existing link in this mount.
+        if (s.links === false && m.links) {
+          // Links are few; look them up first rather than listing every item in the mount.
+          const linked = [...new Set((await tx.shareLink.findMany()).map((l) => l.item))]
+          const ours = await tx.item.findMany({
+            where: { id: { in: linked }, mount: m.id },
+            select: { id: true },
+          })
+          await tx.shareLink.deleteMany({ where: { item: { in: ours.map((i) => i.id) } } })
+        }
         await audit(tx, me.id, 'mount-update', m.id)
         return tx.mount.update({
           where: { id: m.id },
@@ -566,6 +719,9 @@ export async function manage(me: User, body: unknown) {
           await tx.favorite.deleteMany({ where: { item: chunk } })
           await tx.draft.deleteMany({ where: { item: chunk } })
           await tx.comment.deleteMany({ where: { item: chunk } })
+          await tx.notification.deleteMany({ where: { item: chunk } })
+          await tx.preview.deleteMany({ where: { item: chunk } })
+          await tx.shareLink.deleteMany({ where: { item: chunk } })
         }
         const entries = (await tx.mountTrashEntry.findMany({ where: { mount: m.id } })).map((e) => e.id)
         await tx.job.deleteMany({

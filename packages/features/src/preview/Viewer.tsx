@@ -18,6 +18,7 @@ import { useEffect, useState } from 'react'
 import type { Open } from '../App'
 import { action, bytes, media, detail, upload, type Detail } from '../../../contracts/src/client'
 import { link } from '../drive/model'
+import { Comments, History } from './Discussion'
 const icons = {
   folder: Folder,
   file: File,
@@ -38,9 +39,10 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
       : /^(mp3|wav)$/.test(ext)
         ? 'audio'
         : ext
+  const reload = async () => set(await detail(x.id))
   useEffect(() => {
     void run(async () => {
-      set(await detail(x.id))
+      await reload()
       if (type === 'zip') show(((await (await fetch(url + '&archive')).json()) as string[]).join('\n'))
       else if (!['image', 'video', 'audio', 'pdf'].includes(type)) {
         const r = await fetch(url, { headers: { Range: 'bytes=0-262143' } })
@@ -77,7 +79,7 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
               <Lock /> Read-only
             </span>
           )}
-          {x.level === 3 && !x.mount && (
+          {(x.mount || x.level === 3) && (
             <button onClick={() => share(x)}>
               <Share2 /> Share
             </button>
@@ -174,6 +176,8 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
           {x.mount && x.level >= 2 && (
             <small className="muted">Uploading a new version moves the current file to trash.</small>
           )}
+          <Comments x={x} d={d} s={s} reload={reload} run={run} />
+          <History id={x.id} key={x.id + ':' + x.head + ':' + (d?.comments.length ?? 0)} />
         </aside>
       </div>
       {siblings.length > 1 && (

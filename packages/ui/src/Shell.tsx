@@ -20,7 +20,8 @@ import {
   HardDrive,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { State } from '../../contracts/src/client'
+import { request, type Item, type Listing, type State } from '../../contracts/src/client'
+import { Activity, openThread } from '../../editors/src/review/Activity'
 import { views, routes, link } from '../../features/src/drive/model'
 import { Avatar } from './Parts'
 const pageIcons = [Folder, GitBranch, Clock3, Star, Users, HardDrive, Trash2]
@@ -96,7 +97,25 @@ export function Shell({
   focused?: boolean
 }) {
   const [modal, set] = useState(''),
-    [q, query] = useState('')
+    [q, query] = useState(''),
+    [found, setFound] = useState<{ q: string; items: Item[] }>({ q: '', items: [] })
+  // Server search covers file contents and mounted folders that aren't loaded yet. The server
+  // applies current access to every suggestion.
+  useEffect(() => {
+    const term = q.trim()
+    if (modal !== 'Search' || term.length < 2) return
+    let live = true
+    const timer = setTimeout(() => {
+      request<Listing>('search?q=' + encodeURIComponent(term)).then(
+        (r) => live && setFound({ q: term, items: r.items.filter((x) => !x.trashed).slice(0, 15) }),
+        () => {},
+      )
+    }, 200)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [q, modal])
   useEffect(() => {
     function key(e: KeyboardEvent) {
       // An editor shortcut (for example ⌘K for links) already handled this key.
@@ -109,22 +128,28 @@ export function Shell({
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [])
+  const entry = (x: Item, content = false) => ({
+    name: x.name,
+    url: link(x),
+    Icon: x.kind === 'folder' ? Folder : x.kind === 'repo' ? GitBranch : File,
+    hint: content ? 'Matches contents' : kindNames[x.kind] || 'File',
+  })
+  const needle = q.toLowerCase()
+  const named = (x: { name: string }) => x.name.toLowerCase().includes(needle)
+  const remote = found.q && found.q === q.trim() ? found.items : []
   const results =
     modal !== 'Search'
       ? []
       : [
-          ...pages(s).map(({ name, route, Icon }) => ({ name, url: '/' + route, Icon, hint: 'Page' })),
-          { name: 'Security', url: '/settings/security', Icon: Shield, hint: 'Settings' },
-          ...s.items
-            .filter((x) => !x.trashed)
-            .map((x) => ({
-              name: x.name,
-              url: link(x),
-              Icon: x.kind === 'folder' ? Folder : x.kind === 'repo' ? GitBranch : File,
-              hint: kindNames[x.kind] || 'File',
-            })),
+          ...[
+            ...pages(s).map(({ name, route, Icon }) => ({ name, url: '/' + route, Icon, hint: 'Page' })),
+            { name: 'Security', url: '/settings/security', Icon: Shield, hint: 'Settings' },
+            ...s.items.filter((x) => !x.trashed).map((x) => entry(x)),
+          ].filter(named),
+          // Server results add content matches and items in mounted folders not loaded here.
+          ...remote.map((x) => entry(x, !named(x))),
         ]
-          .filter((x) => x.name.toLowerCase().includes(q.toLowerCase()))
+          .filter((x, i, all) => all.findIndex((y) => y.url === x.url) === i)
           .slice(0, 15)
   const entries =
     modal === 'Search'
@@ -239,6 +264,31 @@ export function Shell({
                 Sign out
               </button>
             </section>
+          ) : modal === 'Recent activity' ? (
+            <>
+              <Activity
+                host={{ go: open }}
+                open={(n) =>
+                  openThread((url) => {
+                    set('')
+                    go(url)
+                  }, n)
+                }
+              />
+              {!!entries.length && (
+                <section className="menu" aria-label="Recently changed">
+                  <h3>Recently changed</h3>
+                  {entries.map(({ name, url, Icon, hint }) => (
+                    <button key={url} onClick={() => open(url)}>
+                      <Icon />
+                      <span>{name}</span>
+                      <small>{hint}</small>
+                      <ChevronRight className="end" />
+                    </button>
+                  ))}
+                </section>
+              )}
+            </>
           ) : (
             <section
               className="menu"

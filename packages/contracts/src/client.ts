@@ -71,6 +71,7 @@ export type MountRow = {
   trashCount: number
   failed: number
   trashWarning: boolean
+  links: boolean
 }
 export type MountAdmin = {
   roots: string[]
@@ -197,6 +198,40 @@ export type Detail = {
   live?: boolean
   /** People with access, for mentions and assignment. */
   members?: Member[]
+  /** Mounted files: whether the caller may create public links (mount setting and role). */
+  links?: boolean
+}
+/** One entry in an item's activity history. `actor` is null for changes made on the host. */
+export type ActivityEntry = {
+  id: string
+  action: string
+  actor: string | null
+  host: boolean
+  created: string
+}
+/** An active public link. The secret code is only shown once, when the link is created. */
+export type LinkInfo = {
+  id: string
+  version: number
+  created: string
+  expires: string
+  creator: string | null
+}
+/** A cross-storage copy or move running in the background. */
+export type TransferInfo = {
+  id: string
+  kind: 'copy' | 'move'
+  state: 'planning' | 'copying' | 'finishing' | 'done' | 'failed' | 'canceling' | 'canceled'
+  files: number
+  folders: number
+  bytes: number
+  doneFiles: number
+  doneBytes: number
+  skipped: number
+  error: string | null
+  destination: string | null
+  created: string
+  updated: string
 }
 /** Draft write acknowledgement. `sequence` is the durable sequence for this session. */
 export type DraftAck = { session: string; sequence: number; updated: string }

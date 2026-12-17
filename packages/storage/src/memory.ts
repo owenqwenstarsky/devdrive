@@ -124,6 +124,13 @@ export class MemoryFs implements Fs {
     dir.children.set(name, n)
     return n
   }
+  /** Rewrites a file in place, keeping its inode, like an editor saving on the host. */
+  edit(p: string, content: string | Buffer) {
+    const n = this.get(p)
+    n.data = Buffer.from(content)
+    this.tick(n)
+    return n
+  }
   symlink(p: string, target: string) {
     const { dir, name } = this.parent(p)
     const n = this.node('link', dir.dev)
