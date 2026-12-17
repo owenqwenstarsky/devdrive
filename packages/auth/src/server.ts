@@ -1,7 +1,9 @@
 import { betterAuth } from 'better-auth'
 import { prismaAdapter } from 'better-auth/adapters/prisma'
 import { hashPassword } from 'better-auth/crypto'
-import { oauthProvider } from '@better-auth/oauth-provider'
+import { oauthProvider, type ClientMetadataResourceFetch } from '@better-auth/oauth-provider'
+import { cimd } from '@better-auth/cimd'
+import { fetchClientMetadataResource } from '@better-auth/cimd/node'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import { db, write } from '../../database/src/client'
@@ -9,6 +11,21 @@ import { check } from '../../domain/src/policy'
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 export const secret = () => randomBytes(32).toString('base64url')
 export const origin = () => new URL(process.env.PUBLIC_URL!).origin
+/** OAuth issuer: better-auth issues opaque tokens under its base path. */
+export const issuer = () => origin() + '/api/auth'
+/** The MCP endpoint agents call, and the RFC 8707 resource their tokens are issued for. */
+export const mcpResource = () => origin() + '/mcp'
+/**
+ * Scopes for AI agents (MCP clients). The desktop app's `drive` scope is separate: agent tokens never
+ * carry it, and `actor()` never accepts agent tokens. `sites.publish` lets an agent publish, unpublish
+ * and roll back the person's sites; drafting them needs only `drive.write`.
+ */
+export const AGENT_SCOPES = ['drive.read', 'drive.write', 'drive.share', 'sites.publish'] as const
+export type AgentScope = (typeof AGENT_SCOPES)[number]
+export const isAgentScope = (s: string): s is AgentScope =>
+  (AGENT_SCOPES as readonly string[]).includes(s)
+/** The only OAuth client that may call /api/v1 and /api/collab with a bearer token. */
+export const DESKTOP = 'desktop'
 function create() {
   check(
     process.env.BETTER_AUTH_SECRET && process.env.BETTER_AUTH_SECRET.length >= 32,
@@ -24,7 +41,7 @@ function create() {
     database: prismaAdapter(db, { provider: 'postgresql' }),
     emailAndPassword: { enabled: true, disableSignUp: true },
     rateLimit: { enabled: true, window: 60, max: 100 },
-    plugins: [provider()],
+    plugins: plugins(),
   })
 }
 // Next.js can load this module once per route bundle. Keep the auth instance (and its in-memory
@@ -57,7 +74,7 @@ export async function actor(r: Request) {
     const t = await db.oauthAccessToken.findUnique({ where: { token: hash(token.slice(7)) } })
     check(
       t?.userId &&
-        t.clientId === 'desktop' &&
+        t.clientId === DESKTOP &&
         t.scopes.includes('drive') &&
         !t.revoked &&
         t.expiresAt > new Date(),
@@ -133,18 +150,52 @@ export async function enroll(input: unknown) {
   })
 }
 
+/** Scopes an agent client may hold: the agent scopes, plus refresh tokens. */
+export const AGENT_CLIENT_SCOPES = ['offline_access', ...AGENT_SCOPES]
 export const provider = () =>
   oauthProvider({
     loginPage: '/login',
     consentPage: '/consent',
     disableJwtPlugin: true,
     storeTokens: { hash },
-    scopes: ['profile', 'offline_access', 'drive'],
+    scopes: ['profile', 'offline_access', 'drive', ...AGENT_SCOPES],
+    // Discovery lists what agents may ask for. `drive` and `profile` belong to the desktop client.
+    advertisedMetadata: { scopes_supported: AGENT_CLIENT_SCOPES },
     clientPrivileges: () => false,
+    // Agents identify themselves with a Client ID Metadata Document (the cimd plugin) or register
+    // themselves (RFC 7591). Either way they are public clients limited to the agent scopes, and
+    // only a person's consent grants them anything.
+    allowDynamicClientRegistration: true,
+    allowUnauthenticatedClientRegistration: true,
+    clientRegistrationDefaultScopes: AGENT_CLIENT_SCOPES,
+    clientRegistrationDefaultApplicationType: 'infer',
+    // Agent tokens are bound to the MCP endpoint (RFC 8707). Scopes outside allowedScopes are dropped
+    // from a token for this resource, so `drive` can never reach /mcp.
+    resources: [
+      { identifier: mcpResource(), name: 'DevDrive agents', allowedScopes: AGENT_CLIENT_SCOPES },
+    ],
+    resourceSeedMode: 'overwrite',
+    enforcePerClientResources: false,
   })
+/**
+ * Whether DevDrive fetches agents' Client ID Metadata Documents. On by default. Servers that can't
+ * reach the internet set DEVDRIVE_AGENT_DISCOVERY=0: discovery isn't advertised, so agents register
+ * themselves instead of failing to sign in.
+ */
+export const clientDiscovery = () => process.env.DEVDRIVE_AGENT_DISCOVERY !== '0'
+/**
+ * The oauth-provider plugin and Client ID Metadata Document discovery. `fetch` is the metadata
+ * transport: the default resolves DNS once, refuses private addresses and redirects.
+ */
+export const plugins = (fetch: ClientMetadataResourceFetch = fetchClientMetadataResource) => [
+  provider(),
+  ...(clientDiscovery()
+    ? [cimd({ fetchClientMetadataResource: fetch, metadataProfile: 'mcp-2026-07-28' })]
+    : []),
+]
 export const desktopClient = () => ({
   id: randomUUID(),
-  clientId: 'desktop',
+  clientId: DESKTOP,
   name: 'DevDrive Desktop',
   applicationType: 'native',
   tokenEndpointAuthMethod: 'none',

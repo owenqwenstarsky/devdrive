@@ -38,8 +38,13 @@ export const SAVE_DELAY = 1000
 /** How long typing must pause before the preview re-renders. */
 export const PREVIEW_DELAY = 300
 
-type Status = 'saved' | 'pending' | 'saving' | 'failed'
+type Status = 'saved' | 'pending' | 'saving' | 'failed' | 'stale'
 type Panel = 'versions' | 'settings' | 'delete' | 'unpublish'
+
+/** The server refused a change because the draft changed since this editor last loaded or saved it. */
+const isStale = (e: unknown): e is RequestError => e instanceof RequestError && e.code === 'stale_draft'
+/** Thrown once a conflict is shown in the callout, so callers stop without reporting an error. */
+const SHOWN = Symbol('shown')
 
 export function SiteEditor({ go, run, id }: Props & { id: string }) {
   const [site, siteSet] = useState<SiteDetail>(),
@@ -50,9 +55,16 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
     [preview, previewSet] = useState(''),
     [panel, open] = useState<Panel>(),
     [busy, busySet] = useState(false),
-    [notice, noticeSet] = useState<{ id: number; text: string }>()
+    [notice, noticeSet] = useState<{ id: number; text: string }>(),
+    // The draft changed elsewhere: autosave stops until the person chooses. Holds the server's digest.
+    [conflict, conflictSet] = useState<{ digest?: string }>()
   const draftRef = useRef(''),
     savedRef = useRef(''),
+    // Digest of the draft savedRef holds, sent as `base` so changes made elsewhere aren't overwritten.
+    // Absent from older servers, which don't check.
+    baseRef = useRef<string | undefined>(undefined),
+    conflictRef = useRef(false),
+    busyRef = useRef(false),
     chain = useRef<Promise<unknown>>(Promise.resolve()),
     timer = useRef<ReturnType<typeof setTimeout>>(undefined),
     saving = useRef(false),
@@ -60,6 +72,27 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
   draftRef.current = draft
   const note = (text: string) => noticeSet({ id: Date.now(), text })
   const merge = (sum: Partial<SiteDetail>) => siteSet((cur) => cur && { ...cur, ...sum })
+  /** Takes a draft the server holds as the saved one. */
+  const adopt = (d: SiteDetail) => {
+    clearTimeout(timer.current)
+    siteSet(d)
+    savedRef.current = d.draft
+    baseRef.current = d.digest
+    draftSet(d.draft)
+  }
+  /** Shows the conflict callout for a stale_draft failure. False for any other failure. */
+  const showConflict = (e: unknown) => {
+    if (!isStale(e)) return false
+    clearTimeout(timer.current)
+    conflictRef.current = true
+    conflictSet({ digest: e.details?.digest as string | undefined })
+    statusSet('stale')
+    return true
+  }
+  const resolved = () => {
+    conflictRef.current = false
+    conflictSet(undefined)
+  }
   const size = bytesOf(draft),
     over = size > SITE_LIMIT
 
@@ -67,9 +100,7 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
     void run(async () => {
       try {
         const d = await siteAction<SiteDetail>('get', { id })
-        siteSet(d)
-        savedRef.current = d.draft
-        draftSet(d.draft)
+        adopt(d)
       } catch (e) {
         if (e instanceof RequestError && e.status === 404) missingSet(true)
         else throw e
@@ -77,13 +108,17 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
     })
   }, [id])
 
-  /** Saves the current draft if it changed. Saves run one at a time, in order. */
-  const flush = () => {
+  /**
+   * Saves the current draft if it changed (or always, with `force`). Saves run one at a time, in
+   * order, and none while a conflict is shown.
+   */
+  const flush = (force = false) => {
     clearTimeout(timer.current)
     const next = chain.current.then(async () => {
       const text = draftRef.current
+      if (conflictRef.current) throw SHOWN
       if (bytesOf(text) > SITE_LIMIT) return
-      if (text === savedRef.current) {
+      if (text === savedRef.current && !force) {
         problemSet('')
         statusSet('saved')
         return
@@ -91,8 +126,10 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
       saving.current = true
       statusSet('saving')
       try {
-        merge(await siteAction<SiteSummary>('save', { id, source: text }))
+        const sum = await siteAction<SiteSummary>('save', { id, source: text, base: baseRef.current })
+        merge(sum)
         savedRef.current = text
+        baseRef.current = sum.digest
         problemSet('')
         // Typing during the save is saved next, after the usual pause.
         if (draftRef.current === text) statusSet('saved')
@@ -101,6 +138,7 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           timer.current = setTimeout(() => void flush().catch(() => {}), SAVE_DELAY)
         }
       } catch (e) {
+        if (showConflict(e)) throw SHOWN
         statusSet('failed')
         problemSet((e as Error).message)
         throw e
@@ -113,7 +151,7 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
   }
   // Autosave after a pause in typing. Typing back to the saved text needs no save.
   useEffect(() => {
-    if (!site) return
+    if (!site || conflictRef.current) return
     if (draft === savedRef.current) {
       clearTimeout(timer.current)
       if (!saving.current) {
@@ -137,10 +175,37 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
       window.removeEventListener('beforeunload', warn)
       clearTimeout(timer.current)
       const text = draftRef.current
-      if (text !== savedRef.current && bytesOf(text) <= SITE_LIMIT)
-        void siteAction('save', { id, source: text }).catch(() => {})
+      if (text !== savedRef.current && bytesOf(text) <= SITE_LIMIT && !conflictRef.current)
+        void siteAction('save', { id, source: text, base: baseRef.current }).catch(() => {})
     }
   }, [id])
+  // Show changes made elsewhere (by an agent, say) when the window comes back, if nothing is unsaved.
+  useEffect(() => {
+    if (!site) return
+    const quiet = (seen: string) =>
+      !conflictRef.current &&
+      !saving.current &&
+      !busyRef.current &&
+      draftRef.current === seen &&
+      savedRef.current === seen
+    const reload = () => {
+      const seen = savedRef.current
+      if (!quiet(seen)) return
+      siteAction<SiteDetail>('get', { id }).then(
+        (d) => {
+          // Typing or saving that started meanwhile wins.
+          if (!quiet(seen)) return
+          adopt(d)
+          if (d.draft !== seen) note('This draft was changed somewhere else. Showing the latest.')
+        },
+        (e) => {
+          if (e instanceof RequestError && e.status === 404) missingSet(true)
+        },
+      )
+    }
+    window.addEventListener('focus', reload)
+    return () => window.removeEventListener('focus', reload)
+  }, [id, !!site])
   // The preview uses the same renderer as publishing, after a short pause in typing.
   useEffect(() => {
     if (!site) return
@@ -168,14 +233,36 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
     )
 
   const st = siteStatus(site)
+  /** Runs an action, showing a conflict as the callout rather than as an error. */
   const act = (fn: () => Promise<unknown>) => {
     busySet(true)
-    return run(fn).finally(() => busySet(false))
+    busyRef.current = true
+    return run(() =>
+      fn().catch((e) => {
+        if (e !== SHOWN && !showConflict(e)) throw e
+      }),
+    ).finally(() => {
+      busySet(false)
+      busyRef.current = false
+    })
   }
+  /**
+   * Runs a dialog's action after saving pending typing. A failed save doesn't stop it, but a conflict
+   * does, and closes the dialog so the callout shows.
+   */
+  const actFromDialog = (fn: () => Promise<unknown>) =>
+    act(async () => {
+      await flush().catch((e) => {
+        if (e === SHOWN) throw e
+      })
+      await fn()
+    }).finally(() => {
+      if (conflictRef.current) open(undefined)
+    })
   const publish = () =>
     act(async () => {
       await flush()
-      const sum = await siteAction<SiteSummary>('publish', { id })
+      const sum = await siteAction<SiteSummary>('publish', { id, base: baseRef.current })
       merge({ ...sum, versions: site.versions + 1 })
       note('Published version ' + sum.live)
     })
@@ -184,10 +271,44 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
       const r = await readSource(f)
       if (r.format !== site.format) {
         await flush()
-        merge(await siteAction<SiteSummary>('settings', { id, format: r.format }))
+        const sum = await siteAction<SiteSummary>('settings', {
+          id,
+          format: r.format,
+          base: baseRef.current,
+        })
+        merge(sum)
+        baseRef.current = sum.digest
       }
       draftSet(r.text)
       note('Replaced the draft with ' + f.name + '. Publish to make it live.')
+    })
+  const ext = site.format === 'html' ? '.html' : '.md'
+  const type = site.format === 'html' ? 'text/html' : 'text/markdown'
+  /** Replaces the person's text with the server's, keeping a copy of theirs first. */
+  const loadLatest = () =>
+    act(async () => {
+      const mine = draftRef.current
+      let kept = 'Your version was copied to the clipboard.'
+      if (!(await copyText(mine))) {
+        if (!downloadBlob(new Blob([mine], { type }), site.slug + '-mine' + ext))
+          throw new Error(
+            'Couldn’t keep a copy of your version, so nothing was replaced. Select the text and copy it first.',
+          )
+        kept = 'Your version was downloaded as a file.'
+      }
+      const d = await siteAction<SiteDetail>('get', { id })
+      resolved()
+      adopt(d)
+      problemSet('')
+      statusSet('saved')
+      note('Loaded the latest draft. ' + kept)
+    })
+  /** Saves the person's text over the changes made elsewhere. */
+  const keepMine = () =>
+    act(async () => {
+      baseRef.current = conflict?.digest
+      resolved()
+      await flush(true)
     })
   return (
     <main className="site-editor">
@@ -211,7 +332,10 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           <button
             className="primary"
             disabled={
-              busy || over || (site.live !== null && !site.changed && draft === savedRef.current)
+              busy ||
+              over ||
+              !!conflict ||
+              (site.live !== null && !site.changed && draft === savedRef.current)
             }
             onClick={() => void publish()}
           >
@@ -257,12 +381,7 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
         />
         <button
           className="small"
-          onClick={() =>
-            downloadBlob(
-              new Blob([draft], { type: site.format === 'html' ? 'text/html' : 'text/markdown' }),
-              site.slug + (site.format === 'html' ? '.html' : '.md'),
-            )
-          }
+          onClick={() => downloadBlob(new Blob([draft], { type }), site.slug + ext)}
         >
           <Download /> Download source
         </button>
@@ -275,6 +394,26 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           <Trash2 /> Delete
         </button>
       </div>
+      {conflict && (
+        <div className="callout warn site-conflict" role="alert">
+          <TriangleAlert />
+          <div>
+            <strong>This draft was changed somewhere else, for example by an AI agent.</strong>
+            <span>
+              Your version isn’t saved. Load the latest to see the other changes (your version is copied
+              to the clipboard first), or keep yours to save it over them.
+            </span>
+            <div className="row wrap">
+              <button className="small primary" disabled={busy} onClick={() => void loadLatest()}>
+                Load the latest
+              </button>
+              <button className="small" disabled={busy} onClick={() => void keepMine()}>
+                Keep mine
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="site-panes">
         <label className="site-source">
           <span className="sr-only">{formatNames[site.format]} source</span>
@@ -299,6 +438,10 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           <span className="danger-text">
             <TriangleAlert /> {bytes(size)} is over the {bytes(SITE_LIMIT)} limit. Shorten the page to
             save it.
+          </span>
+        ) : status === 'stale' ? (
+          <span className="danger-text">
+            <TriangleAlert /> Not saved: the draft changed somewhere else
           </span>
         ) : status === 'failed' ? (
           <span className="danger-text">
@@ -328,28 +471,33 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           run={run}
           close={() => open(undefined)}
           changed={(sum) => merge(sum)}
-          restored={(d) => {
-            clearTimeout(timer.current)
-            siteSet(d)
-            savedRef.current = d.draft
-            draftSet(d.draft)
-            statusSet('saved')
-            note('Copied the version into the draft')
-          }}
-          flush={flush}
+          restore={(n) =>
+            actFromDialog(async () => {
+              adopt(await siteAction<SiteDetail>('restore', { id, number: n, base: baseRef.current }))
+              statusSet('saved')
+              open(undefined)
+              note('Copied the version into the draft')
+            })
+          }
         />
       )}
       {panel === 'settings' && (
         <SiteSettings
           site={site}
-          run={run}
           close={() => open(undefined)}
-          saved={(sum) => {
-            merge(sum)
-            open(undefined)
-            note('Settings saved')
-          }}
-          flush={flush}
+          save={(changes) =>
+            actFromDialog(async () => {
+              const sum = await siteAction<SiteSummary>('settings', {
+                id,
+                ...changes,
+                base: baseRef.current,
+              })
+              merge(sum)
+              baseRef.current = sum.digest
+              open(undefined)
+              note('Settings saved')
+            })
+          }
         />
       )}
       {panel === 'unpublish' && (
@@ -405,15 +553,14 @@ function Versions({
   run,
   close,
   changed,
-  restored,
-  flush,
+  restore,
 }: {
   site: SiteDetail
   run: Props['run']
   close: () => void
   changed: (sum: SiteSummary) => void
-  restored: (d: SiteDetail) => void
-  flush: () => Promise<unknown>
+  /** Copies a version into the draft, checking the draft the editor holds. */
+  restore: (n: number) => Promise<unknown>
 }) {
   const [list, set] = useState<SiteVersionInfo[]>(),
     [viewing, view] = useState<{ number: number; format: SiteFormat; source: string }>()
@@ -426,12 +573,6 @@ function Versions({
     run(async () => {
       changed(await siteAction<SiteSummary>('rollback', { id: site.id, number: n }))
       await load()
-    })
-  const restore = (n: number) =>
-    run(async () => {
-      await flush().catch(() => {})
-      restored(await siteAction<SiteDetail>('restore', { id: site.id, number: n }))
-      close()
     })
   return (
     <Dialog title={viewing ? 'Version ' + viewing.number : 'Versions'} close={close} wide>
@@ -461,7 +602,7 @@ function Versions({
                   <span>Version {v.number}</span>
                   <small>
                     {when(v.created)} · {formatNames[v.format]} · {bytes(v.bytes)}
-                    {v.author && ' · ' + v.author}
+                    {v.author && ' · ' + v.author + (v.via ? ' via ' + v.via : '')}
                   </small>
                 </div>
                 {v.live && <span className="badge ok">Live</span>}
@@ -496,16 +637,13 @@ function Versions({
 
 function SiteSettings({
   site,
-  run,
   close,
-  saved,
-  flush,
+  save,
 }: {
   site: SiteDetail
-  run: Props['run']
   close: () => void
-  saved: (sum: SiteSummary) => void
-  flush: () => Promise<unknown>
+  /** Saves the settings and closes the dialog, or leaves it open after a failure. */
+  save: (changes: { title: string; slug: string; format: FormDataEntryValue | null }) => Promise<unknown>
 }) {
   const [slug, slugSet] = useState(site.slug),
     [busy, busySet] = useState(false)
@@ -517,21 +655,9 @@ function SiteSettings({
           e.preventDefault()
           const f = new FormData(e.currentTarget)
           busySet(true)
-          void run(async () => {
-            try {
-              await flush().catch(() => {})
-              saved(
-                await siteAction<SiteSummary>('settings', {
-                  id: site.id,
-                  title: String(f.get('title')).trim(),
-                  slug,
-                  format: f.get('format'),
-                }),
-              )
-            } finally {
-              busySet(false)
-            }
-          })
+          void save({ title: String(f.get('title')).trim(), slug, format: f.get('format') }).finally(
+            () => busySet(false),
+          )
         }}
       >
         <label>

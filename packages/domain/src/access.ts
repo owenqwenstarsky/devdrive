@@ -1,5 +1,6 @@
 import type { Tx } from '../../database/src/client'
 import type { Member } from '../../contracts/src/client'
+import { stamp } from './attribution'
 import {
   check,
   access,
@@ -237,5 +238,5 @@ export async function quota(tx: Tx, owner: string, extra: bigint, except?: strin
   return { used, pending, max, allowed: !max || used + pending + extra <= max }
 }
 export async function event(tx: Tx, actor: string, action: string, item?: string, mount?: string) {
-  await tx.change.create({ data: { action, actor, item, mount } })
+  await tx.change.create({ data: stamp({ action, actor, item, mount }) })
 }

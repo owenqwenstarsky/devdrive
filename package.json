@@ -2,7 +2,6 @@
   "name": "devdrive",
   "version": "0.2.0",
   "private": true,
-  "version": "0.2.0",
   "packageManager": "pnpm@10.34.5",
   "type": "module",
   "scripts": {
@@ -21,7 +20,9 @@
     "desktop": "pnpm --filter @drive/desktop package"
   },
   "dependencies": {
+    "@better-auth/cimd": "1.7.30",
     "@better-auth/oauth-provider": "1.7.30",
+    "@modelcontextprotocol/server": "2.6.0",
     "@prisma/client": "6.19.3",
     "@tiptap/extension-table": "3.35.2",
     "@tiptap/markdown": "3.35.2",

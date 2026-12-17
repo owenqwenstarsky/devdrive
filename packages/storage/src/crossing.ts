@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import type { Item, Mount, Transfer, TransferEntry } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { event, need, quota } from '../../domain/src/access'
+import { actingVia, stamp } from '../../domain/src/attribution'
 import {
   check,
   Fault,
@@ -59,6 +60,11 @@ class Mounts {
 export async function runTransfer(id: string): Promise<boolean> {
   const t = await db.transfer.findUnique({ where: { id } })
   if (!t || !isActive(t.state)) return false
+  // A transfer an agent started is recorded as made through that agent, like its other changes.
+  return t.via ? actingVia(t.via, () => slice(t)) : slice(t)
+}
+
+async function slice(t: Transfer): Promise<boolean> {
   const mounts = new Mounts()
   try {
     if (t.state === 'canceling') {
@@ -359,7 +365,9 @@ async function copyEntry(t: Transfer, e: TransferEntry, mounts: Mounts) {
       const m = to.mount.m
       await write(async (tx) => {
         const x = await mounted.index(tx, m, to.item!.id, placed, st)
-        await tx.change.create({ data: { actor: t.actor, action: 'transfer', item: x.id, mount: m.id } })
+        await tx.change.create({
+          data: stamp({ actor: t.actor, action: 'transfer', item: x.id, mount: m.id }),
+        })
         await mounted.queueIndex(tx, [x])
         await record(tx, t, e, x.id, size)
       })

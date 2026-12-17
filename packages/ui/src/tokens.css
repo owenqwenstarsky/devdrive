@@ -2669,6 +2669,9 @@ main > .tools {
   flex-wrap: wrap;
   margin-bottom: 12px;
 }
+.site-conflict {
+  margin-bottom: 12px;
+}
 .site-panes {
   flex: 1;
   display: grid;

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import type { Upload } from '@prisma/client'
 import { db, write } from '../../database/src/client'
 import { need } from '../../domain/src/access'
+import { stamp } from '../../domain/src/attribution'
 import { check, fresh, mountOwner, nextOffset } from '../../domain/src/policy'
 import { fs, fsFault } from './fs'
 import {
@@ -204,7 +205,9 @@ async function finish(
     check(u && !u.result, 'Upload already finished', 409)
     const item = await index(tx, m, folder.id, name, st)
     await settle(op.id, 'done', undefined, tx)
-    await tx.change.create({ data: { actor: user, action: 'upload', item: item.id, mount: m.id } })
+    await tx.change.create({
+      data: stamp({ actor: user, action: 'upload', item: item.id, mount: m.id }),
+    })
     await queueIndex(tx, [item])
     return tx.upload.update({ where: { id: upload.id }, data: { result: item.id } })
   })

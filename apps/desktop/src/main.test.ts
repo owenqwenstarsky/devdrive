@@ -154,6 +154,15 @@ vi.mock('./filesystem', () => ({
   syncing: () => h.syncing,
   unwatch: vi.fn(),
 }))
+// Settings → Agents: the steps themselves are tested in agents.test.ts.
+const agentsMock = vi.hoisted(() => ({ deps: undefined as any, act: vi.fn() }))
+vi.mock('./agents', () => ({
+  systemAgents: () => ({ fake: 'system' }),
+  createAgents: (deps: unknown) => {
+    agentsMock.deps = deps
+    return { act: agentsMock.act }
+  },
+}))
 
 const missing = (path: string) => Object.assign(Error('ENOENT: ' + path), { code: 'ENOENT' })
 vi.mock('node:fs/promises', () => ({
@@ -453,6 +462,49 @@ describe('drive IPC', () => {
     expect(filesystem.sync).toHaveBeenCalledWith(undefined, undefined)
     await expect(call('sync', ['../etc'])).rejects.toThrow()
     await expect(call('sync', undefined, 'yes')).rejects.toThrow()
+  })
+})
+
+describe('agents IPC', () => {
+  const call = (...args: unknown[]) => h.ipc.drive({ senderFrame: contents.mainFrame }, ...args)
+
+  test('passes a known step and tool to the agents module', async () => {
+    agentsMock.act.mockResolvedValue({ url: null, tools: [] })
+    expect(await call('agents', 'setup', 'codex')).toEqual({ url: null, tools: [] })
+    expect(agentsMock.act).toHaveBeenCalledWith('setup', 'codex')
+    await call('agents', 'status')
+    expect(agentsMock.act).toHaveBeenLastCalledWith('status', undefined)
+  })
+
+  test('refuses unknown steps and tools', async () => {
+    await expect(call('agents', 'install', 'codex')).rejects.toThrow()
+    await expect(call('agents', 'setup', 'cursor')).rejects.toThrow()
+    await expect(call('agents', 'setup', '--help')).rejects.toThrow()
+    expect(agentsMock.act).not.toHaveBeenCalled()
+  })
+
+  test('uses the real system, the signed-in server and a native question', async () => {
+    const { system, origin, fetch, confirm } = agentsMock.deps
+    expect(system).toEqual({ fake: 'system' })
+    expect(origin()).toBe('https://drive.example')
+    h.origin = 'https://other.example'
+    expect(origin()).toBe('https://other.example')
+    const real = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'))
+    await fetch('https://other.example/x', { method: 'GET' })
+    expect(real).toHaveBeenCalledWith('https://other.example/x', { method: 'GET' })
+    const q = { message: 'Set up Codex?', detail: 'Adds a server.', button: 'Set up' }
+    dialog.showMessageBox.mockResolvedValueOnce({ response: 1 } as never)
+    expect(await confirm(q)).toBe(true)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(win, {
+      type: 'question',
+      message: 'Set up Codex?',
+      detail: 'Adds a server.',
+      buttons: ['Cancel', 'Set up'],
+      defaultId: 1,
+      cancelId: 0,
+    })
+    dialog.showMessageBox.mockResolvedValueOnce({ response: 0 } as never)
+    expect(await confirm(q)).toBe(false)
   })
 })
 

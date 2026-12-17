@@ -45,6 +45,10 @@ export async function activity(tx: Tx, me: User, id: string): Promise<ActivityEn
       })
     ).map((u) => [u.id, u.handle]),
   )
+  const agents = await agentNames(
+    tx,
+    rows.map((r) => r.via),
+  )
   return rows.map((r) => ({
     id: String(r.id),
     action: r.action,
@@ -54,5 +58,24 @@ export async function activity(tx: Tx, me: User, id: string): Promise<ActivityEn
         : (handles.get(r.actor) ?? (r.actor === 'worker' ? 'DevDrive' : 'Former member')),
     host: r.actor === 'filesystem',
     created: r.created.toISOString(),
+    via: agentName(agents, r.via),
   }))
 }
+
+/** Names of the agents (OAuth clients) behind `via` values, keyed by client id. */
+export async function agentNames(tx: Tx, via: (string | null | undefined)[]) {
+  const clients = [...new Set(via.filter((v): v is string => !!v))]
+  return new Map(
+    clients.length
+      ? (
+          await tx.oauthClient.findMany({
+            where: { clientId: { in: clients } },
+            select: { clientId: true, name: true },
+          })
+        ).map((c) => [c.clientId, c.name?.trim().slice(0, 60)])
+      : [],
+  )
+}
+/** The name to show for a `via` value. An agent removed since is still shown as an agent. */
+export const agentName = (names: Map<string, string | undefined>, via: string | null | undefined) =>
+  via ? names.get(via) || 'an agent' : null

@@ -37,3 +37,23 @@ The window only ever shows the app at drive://app. The decisions live in `apps/d
 - **Unsaved changes.** Quitting, signing out or opening another page while changes are not yet stored on the server or this Mac asks before leaving.
 - **Proxy.** Only `/api/v1/` and `/api/collab/` are forwarded to the signed-in instance, with the byte range, content type and accept headers. Responses are sandboxed, except inline PDFs so the preview can show them. When the instance can't be reached, requests fail the way they do in a browser that is offline, so the editors keep changes and retry. Only rejected credentials ask you to sign in again.
 - **Page policy.** Images may come from the app, `data:` and `blob:` URLs, and HTTPS addresses (images linked by URL in documents). Everything else is limited to the app itself.
+
+## AI agents
+
+Settings → AI agents sets up Claude Code and Codex on this Mac (see [AI agents](agents.md) for what agents can do). The main process does the work in `apps/desktop/src/agents.ts`. The pure rules are in `agentsPolicy.ts`, and the commands are shared with the web page in `packages/contracts/src/agents.ts`.
+
+- **Finding the agents.** Apps opened from the Finder don't get the `PATH` from your shell profile. So the app asks your login shell (`$SHELL -ilc`, 5-second limit) to print `PATH` between markers, and adds its own `PATH` and the usual install folders: `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.npm-global/bin`, `~/.bun/bin` and `~/.volta/bin`. It runs the first `claude` and `codex` executables it finds with that `PATH`, so scripts that start with `#!/usr/bin/env node` work. Press Check again after installing one.
+- **What it runs.** The programs are started directly with fixed arguments, never through a shell. The only value that varies is the server address, which the main process reads from the signed-in server's `/.well-known/oauth-protected-resource/mcp`. It accepts only plain http(s) addresses without credentials, a query or a fragment, and never takes the address from the page.
+
+  | Step | Claude Code | Codex |
+  | --- | --- | --- |
+  | Status | `claude --version`; reads `mcpServers.devdrive` from `~/.claude.json` (read only) | `codex --version`; `codex mcp get devdrive --json` |
+  | Set up | `claude mcp add --transport http --scope user devdrive <url>` | `codex mcp add devdrive --url <url>` |
+  | Sign in | `claude mcp login devdrive` | `codex mcp login devdrive` |
+  | Remove | `claude mcp logout devdrive`, then `claude mcp remove devdrive --scope user` | `codex mcp logout devdrive`, then `codex mcp remove devdrive` |
+
+  Set up removes an existing `devdrive` server first when it points elsewhere. Every other command may run for up to 20 seconds.
+- **Asking first.** Set up and Remove ask in a native dialog the page can't answer for you. Status and Cancel never change anything.
+- **One step at a time.** While a step runs, others are refused with "Wait for the current step to finish". Sign in waits up to five minutes for the browser. Cancel stops it, and only the sign-in on its own card.
+- **Sign-in status.** Codex reports whether it holds a DevDrive sign-in. Claude Code keeps its sign-in in the keychain and checking it would connect to the server, so the app never runs `claude mcp get`. Its card shows Connected when the server lists a connected agent named like Claude.
+- **Older servers.** When the server is older than AI agent support, the page isn't shown. When agents are turned off on it, the page says so.

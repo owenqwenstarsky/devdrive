@@ -197,6 +197,8 @@ model Instance {
   quota     BigInt  @default(53687091200)
   retention Int     @default(30)
   banner    String  @default("")
+  /// AI agents (MCP clients) may connect. Administrators can turn this off.
+  agents    Boolean @default(true)
   /// Sites are published only while this is on and SITES_URL is set.
   sites     Boolean @default(true)
 }
@@ -449,6 +451,8 @@ model Change {
   action  String
   item    String?
   mount   String?
+  /// OAuth client (an agent) the actor made this change through; null in DevDrive itself.
+  via     String?
   created DateTime @default(now())
 
   @@index([item, id])
@@ -629,6 +633,8 @@ model Transfer {
   doneBytes   BigInt          @default(0)
   skipped     Int             @default(0)
   error       String?
+  /// OAuth client (an agent) that started the transfer; its changes record it too.
+  via         String?
   created     DateTime        @default(now())
   updated     DateTime        @updatedAt
   entries     TransferEntry[]
@@ -705,6 +711,8 @@ model SiteVersion {
   /// SHA-256 of format and source, as in Site.digest.
   digest  String
   author  String
+  /// The agent (OAuth client id) that published it on the author's behalf, if any.
+  via     String?
   created DateTime @default(now())
   target  Site     @relation(fields: [site], references: [id], onDelete: Cascade)
 

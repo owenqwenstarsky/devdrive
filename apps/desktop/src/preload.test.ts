@@ -31,6 +31,7 @@ test('desktop calls go through the drive channel', async () => {
   await desktop.connect('https://drive.example')
   await desktop.logout()
   await desktop.sync(['f1'], true)
+  await desktop.agents!('setup', 'codex')
   await desktop.update!()
   await desktop.update!('install')
   expect(invoke.mock.calls).toEqual([
@@ -38,6 +39,7 @@ test('desktop calls go through the drive channel', async () => {
     ['drive', 'connect', 'https://drive.example'],
     ['drive', 'logout'],
     ['drive', 'sync', ['f1'], true],
+    ['drive', 'agents', 'setup', 'codex'],
     ['drive', 'update', undefined],
     ['drive', 'update', 'install'],
   ])

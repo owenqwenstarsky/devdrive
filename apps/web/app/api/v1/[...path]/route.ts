@@ -1,4 +1,5 @@
 import { actor, enroll, sameOrigin, hash } from '../../../../../../packages/auth/src/server'
+import { consentClient } from '../../../../../../packages/auth/src/agents'
 import { db } from '../../../../../../packages/database/src/client'
 import { Fault, check } from '../../../../../../packages/domain/src/policy'
 import { toResponse } from '../../../../../../packages/domain/src/errors'
@@ -9,6 +10,7 @@ import { begin, download, transfer } from '../../../../../../packages/storage/sr
 import { browse, manage, publicFile } from '../../../../../../packages/domain/src/mounts'
 import { serverVersion, updateChecker } from '../../../../../../packages/domain/src/updates'
 import { siteCommand } from '../../../../../../packages/domain/src/sites'
+import { sitesUrl } from '../../../../../../packages/domain/src/sitesConfig'
 
 // Uses node:fs, Prisma and per-request auth: never cache or prerender.
 export const dynamic = 'force-dynamic'
@@ -61,6 +63,13 @@ async function handle(r: Request) {
         return json(await updates())
       }
       if (route === 'download') return await download(user.id, id, r)
+      // The app asking for access on the consent screen (shown only after signing in).
+      if (route === 'consent') {
+        const client = url.searchParams.get('client_id') ?? ''
+        check(client && client.length <= 2048, 'Unknown app', 404)
+        // Publish sites is offered only where there are sites to publish.
+        return json({ ...(await consentClient(client)), sites: sitesUrl() !== null })
+      }
       if (route === 'browse' && id) return json(await browse(user, id, url.searchParams))
       if (['items', 'search', 'changes'].includes(route)) return json(await list(user, url.searchParams))
     }

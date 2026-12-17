@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Item, Mount, MountedEntry } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { path } from '../../domain/src/access'
+import { stamp } from '../../domain/src/attribution'
 import {
   check,
   Fault,
@@ -646,7 +647,7 @@ export async function mkdir(actor: string, m: Mount, base: string, parent: Item,
   return write(async (tx) => {
     const x = await index(tx, m, parent.id, name, st)
     await settle(op.id, 'done', undefined, tx)
-    await tx.change.create({ data: { actor, action: 'create', item: x.id, mount: m.id } })
+    await tx.change.create({ data: stamp({ actor, action: 'create', item: x.id, mount: m.id }) })
     return x
   })
 }
@@ -704,7 +705,7 @@ export async function relocate(
     const moved = await tx.item.update({ where: { id: x.id }, data: { parent: destination.id, name } })
     await settle(op.id, 'done', undefined, tx)
     await tx.change.create({
-      data: { actor, action: op.kind, item: x.id, mount: m.id },
+      data: stamp({ actor, action: op.kind, item: x.id, mount: m.id }),
     })
     // A rename can make a file indexable (for example notes → notes.md).
     await queueIndex(tx, [moved])
@@ -744,7 +745,7 @@ export async function copy(actor: string, m: Mount, base: string, x: Item, wante
   return write(async (tx) => {
     const created = await index(tx, m, x.parent!, name, st)
     await settle(op.id, 'done', undefined, tx)
-    await tx.change.create({ data: { actor, action: 'copy', item: created.id, mount: m.id } })
+    await tx.change.create({ data: stamp({ actor, action: 'copy', item: created.id, mount: m.id }) })
     await queueIndex(tx, [created])
     return created
   })
@@ -787,7 +788,7 @@ export async function createNative(
   return write(async (tx) => {
     const x = await index(tx, m, parent.id, name, st)
     await settle(op.id, 'done', undefined, tx)
-    await tx.change.create({ data: { actor, action: 'create', item: x.id, mount: m.id } })
+    await tx.change.create({ data: stamp({ actor, action: 'create', item: x.id, mount: m.id }) })
     return x
   })
 }

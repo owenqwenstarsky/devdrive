@@ -6,6 +6,7 @@ const desktop: Desktop = {
   connect: (url) => ipcRenderer.invoke('drive', 'connect', url),
   logout: () => ipcRenderer.invoke('drive', 'logout'),
   sync: (folders, paused) => ipcRenderer.invoke('drive', 'sync', folders, paused),
+  agents: (action, tool) => ipcRenderer.invoke('drive', 'agents', action, tool),
   update: (op) => ipcRenderer.invoke('drive', 'update', op),
   onUpdate(listener) {
     // Only the update itself crosses the bridge, never the IPC event.

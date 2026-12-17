@@ -9,12 +9,13 @@ import { file } from '../../../packages/storage/src/local'
 import { rpc, complete } from '../../../packages/domain/src/git'
 import { expire, isMountJob, run as runMount, supervise, watchers } from './mounts'
 import { runTransfer } from '../../../packages/storage/src/crossing'
+import { pruneAgentClients } from '../../../packages/auth/src/agents'
 const day = 86400000
 async function enqueue(tx: Tx, type: string, key: string) {
   await tx.job.upsert({ where: { type_key: { type, key } }, create: { type, key }, update: {} })
 }
 // Periodic housekeeping: expired uploads, share links and invitations, mounted trash and versions,
-// items past the trash retention period, and old draft tombstones.
+// items past the trash retention period, old draft tombstones and unused agent clients.
 export async function cleanup() {
   await write(async (tx) => {
     const instance = await tx.instance.findFirst()
@@ -57,6 +58,7 @@ export async function cleanup() {
     await tx.draft.deleteMany({
       where: { body: TOMBSTONE, updated: { lt: new Date(Date.now() - 7 * day) } },
     })
+    await pruneAgentClients(tx)
   })
 }
 // Lease and run the next due job. Returns false when no job is due. Failed jobs retry with

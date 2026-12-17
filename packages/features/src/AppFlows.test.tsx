@@ -120,6 +120,120 @@ it('explains a failed authorization', async () => {
   )
 })
 
+const AGENT = 'https://agent-example.com/oauth/client.json'
+const agentQuery = (scope = 'offline_access drive.read drive.write drive.share') =>
+  '?' + new URLSearchParams({ client_id: AGENT, scope, state: 's' })
+
+it('lets a person choose what a verified agent may do', async () => {
+  const search = agentQuery()
+  const loc = fakeLocation('/consent', search)
+  answer = (call) => {
+    if (call.url.startsWith('/api/v1/consent'))
+      return {
+        clientId: AGENT,
+        name: 'Example Agent',
+        kind: 'agent',
+        verified: 'agent-example.com',
+        uri: 'https://agent-example.com/docs',
+      }
+    if (call.url === '/api/auth/oauth2/consent') return { url: 'http://127.0.0.1/callback?code=1' }
+    return signedIn()
+  }
+  await ui.render(<App />)
+  expect(api.calls.some((c) => c.url === '/api/v1/consent?client_id=' + encodeURIComponent(AGENT))).toBe(
+    true,
+  )
+  expect(ui.$('h1')!.textContent).toBe('Allow Example Agent to use your DevDrive?')
+  expect(ui.$('form')!.textContent).toContain('Published by agent-example.com.')
+  expect(ui.$<HTMLAnchorElement>('form a')!.href).toBe('https://agent-example.com/docs')
+  const boxes = ui.$$<HTMLInputElement>('input[name=scope]')
+  expect(boxes.map((b) => [b.value, b.checked, b.disabled])).toEqual([
+    ['drive.read', true, true],
+    ['drive.write', true, false],
+    ['drive.share', false, false],
+  ])
+  // Untick changing files, tick sharing.
+  await ui.click(boxes[1])
+  await ui.click(boxes[2])
+  await ui.click(ui.byText('Allow access'))
+  expect(api.calls.at(-1)!.body).toEqual({
+    accept: true,
+    scope: 'offline_access drive.read drive.share',
+    oauth_query: search.slice(1),
+  })
+  expect(loc.assign).toHaveBeenCalledWith('http://127.0.0.1/callback?code=1')
+  await ui.click(ui.byText('Deny'))
+  expect(api.calls.at(-1)!.body).toEqual({ accept: false, oauth_query: search.slice(1) })
+})
+
+it('says when an agent registered itself, and offers only the scopes it asked for', async () => {
+  fakeLocation('/consent', agentQuery('drive.read'))
+  answer = (call) => {
+    if (call.url.startsWith('/api/v1/consent'))
+      return { clientId: AGENT, name: 'Codex', kind: 'agent', verified: null, uri: null }
+    return signedIn()
+  }
+  await ui.render(<App />)
+  expect(ui.$('h1')!.textContent).toBe('Allow Codex to use your DevDrive?')
+  expect(ui.$('form')!.textContent).toContain('registered itself, so DevDrive can’t confirm its name')
+  expect(ui.$('form a')).toBeNull()
+  expect(ui.$$<HTMLInputElement>('input[name=scope]').map((b) => b.value)).toEqual(['drive.read'])
+})
+
+it('offers Publish sites, unticked, only where Sites are set up', async () => {
+  const search = agentQuery('offline_access drive.read drive.write sites.publish')
+  fakeLocation('/consent', search)
+  let sites = true
+  answer = (call) => {
+    if (call.url.startsWith('/api/v1/consent'))
+      return { clientId: AGENT, name: 'Claude Code', kind: 'agent', verified: null, uri: null, sites }
+    if (call.url === '/api/auth/oauth2/consent') return { url: 'http://127.0.0.1/callback?code=1' }
+    return signedIn()
+  }
+  await ui.render(<App />)
+  const boxes = ui.$$<HTMLInputElement>('input[name=scope]')
+  expect(boxes.map((b) => [b.value, b.checked])).toEqual([
+    ['drive.read', true],
+    ['drive.write', true],
+    ['sites.publish', false],
+  ])
+  expect(ui.$('form')!.textContent).toContain('Publish your sites to everyone who can open sites')
+  await ui.click(ui.byText('Allow access'))
+  expect(api.calls.at(-1)!.body.scope).toBe('offline_access drive.read drive.write')
+  await ui.click(boxes[2])
+  await ui.click(ui.byText('Allow access'))
+  expect(api.calls.at(-1)!.body.scope).toBe('offline_access drive.read drive.write sites.publish')
+
+  // Without Sites (or on an older server that doesn't say), the choice isn't shown or granted.
+  for (const value of [false, undefined]) {
+    sites = value as boolean
+    await ui.unmount()
+    ui = mount()
+    fakeLocation('/consent', search)
+    await ui.render(<App />)
+    expect(ui.$$<HTMLInputElement>('input[name=scope]').map((b) => b.value)).toEqual([
+      'drive.read',
+      'drive.write',
+    ])
+    await ui.click(ui.byText('Allow access'))
+    expect(api.calls.at(-1)!.body.scope).toBe('offline_access drive.read drive.write')
+  }
+})
+
+it('explains an unknown agent and keeps the buttons off', async () => {
+  fakeLocation('/consent', agentQuery())
+  answer = (call) =>
+    call.url.startsWith('/api/v1/consent')
+      ? Response.json({ error: 'Unknown app' }, { status: 404 })
+      : signedIn()
+  await ui.render(<App />)
+  expect(ui.$('[role=alert]')!.textContent).toBe(
+    'This app isn’t registered with DevDrive. Start connecting it again.',
+  )
+  expect(ui.byText('Allow access')!.disabled).toBe(true)
+  expect(ui.byText('Deny')!.disabled).toBe(true)
+})
+
 it('switches between signing in and creating an account, and reveals the password', async () => {
   history.replaceState({}, '', '/login')
   answer = (call) => {

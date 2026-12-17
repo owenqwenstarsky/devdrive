@@ -157,6 +157,9 @@ describe('file discussions', () => {
     expect(sentence({ id: '3', action: 'mystery', actor: null, host: false, created: '' })).toBe(
       'Someone mystery',
     )
+    expect(
+      sentence({ id: '4', action: 'rename', actor: 'ann', host: false, created: '', via: 'Codex' }),
+    ).toBe('ann via Codex renamed this')
   })
 })
 

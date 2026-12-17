@@ -3,7 +3,8 @@ import type { User } from '@prisma/client'
 import { write, db, type Tx } from '../../database/src/client'
 import { capable, event, members, need, path, quota, visible } from './access'
 import { check, Fault, name, page, permits, type Capabilities } from './policy'
-import { hash, secret } from '../../auth/src/server'
+import { DESKTOP, hash, mcpResource, secret } from '../../auth/src/server'
+import { connectedAgents, disconnectAgent } from '../../auth/src/agents'
 import { command as mountedCommand, linksOf, mountsFor, targetsMount } from './mounts'
 import { activity } from './activity'
 import { transferCommand, transferOps } from './crossing'
@@ -158,6 +159,8 @@ async function mutate(me: User, body: unknown) {
             .string()
             .max(2000000)
             .regex(/^(data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+)?$/),
+          // Optional so older admin screens that don't send it leave the setting alone.
+          agents: z.boolean().optional(),
         })
         .parse(body)
       await event(tx, user, op)
@@ -188,26 +191,42 @@ async function mutate(me: User, body: unknown) {
           where: { userId: user },
           select: { id: true, userAgent: true, expiresAt: true },
         }),
+        // Desktop apps only: agents (other OAuth clients) are listed and disconnected separately.
         devices: await tx.oauthRefreshToken.findMany({
-          where: { userId: user, revoked: null, expiresAt: { gt: new Date() } },
+          where: { userId: user, clientId: DESKTOP, revoked: null, expiresAt: { gt: new Date() } },
           select: { id: true, createdAt: true },
         }),
       }
     if (op === 'revoke') {
       await tx.credential.deleteMany({ where: { user, id } })
       await tx.session.deleteMany({ where: { id, userId: user } })
-      const device = await tx.oauthRefreshToken.findFirst({ where: { id, userId: user } })
+      const device = await tx.oauthRefreshToken.findFirst({
+        where: { id, userId: user, clientId: DESKTOP },
+      })
       if (device) {
         await tx.oauthRefreshToken.updateMany({
-          where: { userId: user, clientId: 'desktop' },
+          where: { userId: user, clientId: DESKTOP },
           data: { revoked: new Date() },
         })
         await tx.oauthAccessToken.updateMany({
-          where: { userId: user, clientId: 'desktop' },
+          where: { userId: user, clientId: DESKTOP },
           data: { revoked: new Date() },
         })
       }
       return { ok: true }
+    }
+    if (op === 'agents') {
+      const instance = await tx.instance.findFirstOrThrow({ select: { agents: true } })
+      return {
+        enabled: instance.agents,
+        url: mcpResource(),
+        agents: await connectedAgents(tx, user),
+      }
+    }
+    if (op === 'disconnectAgent') {
+      const result = await disconnectAgent(tx, user, value)
+      await event(tx, user, op)
+      return result
     }
     if (op === 'token' || op === 'ssh') {
       if (op === 'ssh')
