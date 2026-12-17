@@ -5,6 +5,8 @@
 // periodic sync. Files live in an in-memory map; nothing touches the disk or the network.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { MIN_SERVER } from '../../../packages/contracts/src/version'
+import { siteHeaders } from '../../../packages/sites/src/headers'
+import { PREVIEW_PAGE, PREVIEW_PATH } from '../../../packages/sites/src/preview'
 
 type Handler = (...args: any[]) => any
 type Contents = ReturnType<typeof makeContents>
@@ -388,6 +390,15 @@ describe('drive:// protocol', () => {
       expect(res.status).toBe(404)
       expect(await res.json()).toEqual({ error: 'Not available in the desktop app' })
     }
+    expect(authorized).not.toHaveBeenCalled()
+  })
+
+  test('the site preview page is served with a published site’s headers', async () => {
+    const res = await request(PREVIEW_PATH)
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe(PREVIEW_PAGE)
+    expect(Object.fromEntries(res.headers)).toEqual(siteHeaders())
+    expect(electron.net.fetch).not.toHaveBeenCalled()
     expect(authorized).not.toHaveBeenCalled()
   })
 
