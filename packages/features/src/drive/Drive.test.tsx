@@ -154,3 +154,122 @@ it('creates a file from a template and opens it', async () => {
   expect(saved).toMatchObject({ version: 2, kind: 'doc' })
   expect(go).toHaveBeenCalledWith('/docs/n1')
 })
+
+const folder = (over: Partial<State['items'][number]>) => ({ ...s.items[0], ...over })
+/** Remounts the Drive with other items or another view. */
+async function mount(items: State['items'], parts = ['files'], refresh = vi.fn(async () => {})) {
+  const state = { ...s, instance: { ...s.instance, retention: 30 }, items }
+  await act(() =>
+    root.render(
+      <Drive
+        key={Math.random()}
+        s={state}
+        go={go}
+        parts={parts}
+        tree={false}
+        refresh={refresh}
+        run={run}
+        share={vi.fn()}
+      />,
+    ),
+  )
+}
+function modalDialogs() {
+  const original = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  onTestFinished(() => {
+    if (original) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', original)
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+  })
+}
+function recordPosts() {
+  const posts: Record<string, unknown>[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      posts.push(body)
+      return Response.json({
+        ...s.items[0],
+        id: 'n1',
+        name: body.name ?? 'x',
+        kind: body.kind ?? 'folder',
+      })
+    }),
+  )
+  return posts
+}
+const key = (target: HTMLElement, init: KeyboardEventInit) =>
+  act(async () => {
+    target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init }))
+  })
+const byText = (text: string) =>
+  [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(text))!
+
+it('moves the focused item to trash with Delete and offers Undo', async () => {
+  const posts = recordPosts()
+  await click('article')
+  await key(find('article'), { key: 'Delete' })
+  expect(posts).toEqual([{ op: 'trash', id: 'a' }])
+  expect(find('.notice').textContent).toContain('“Project files” moved to trash')
+  await act(async () => byText('Undo').click())
+  expect(posts.at(-1)).toEqual({ op: 'restore', id: 'a' })
+  expect(find('.notice').textContent).toContain('“Project files” restored')
+})
+
+it('selects everything with Ctrl+A and clears the selection with Escape', async () => {
+  await mount([folder({ id: 'a', name: 'One' }), folder({ id: 'b', name: 'Two' })])
+  await key(find('article'), { key: 'a', ctrlKey: true })
+  expect(host.querySelectorAll('article.chosen').length).toBe(2)
+  expect(find('.selection').textContent).toContain('2 selected')
+  await key(find('article'), { key: 'Escape' })
+  expect(host.querySelectorAll('article.chosen').length).toBe(0)
+})
+
+it('refuses files dropped on Trash instead of uploading them to All files', async () => {
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  await mount([folder({ trashed: '2026-01-02' })], ['trash'])
+  expect(find('.trash-note').textContent).toContain('deleted permanently after 30 days')
+  const drop = new Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, 'dataTransfer', {
+    value: { files: [new File(['hi'], 'a.txt')], types: ['Files'] },
+  })
+  await act(async () => find('.drive').dispatchEvent(drop))
+  // Drive also checks for background transfers; nothing may be uploaded.
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes('uploads'))).toEqual([])
+  expect(find('.notice').textContent).toContain('can’t be uploaded to Trash')
+})
+
+it('names untitled items by kind and explains repository names', async () => {
+  modalDialogs()
+  const posts = recordPosts()
+  await act(async () => byText('New').click())
+  await act(async () => find('input[value=repo]').click())
+  const repoName = find('dialog input[name=name]') as HTMLInputElement
+  expect(repoName.pattern).toBe('[a-z0-9][a-z0-9._\\-]{0,80}')
+  expect(find('dialog form').textContent).toContain('test/name.git')
+  await act(async () => find('input[value=doc]').click())
+  expect((find('dialog input[name=name]') as HTMLInputElement).placeholder).toBe('Untitled document')
+  await act(async () => {
+    find('dialog form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  })
+  expect(posts[0]).toMatchObject({ op: 'create', kind: 'doc', name: 'Untitled document', parent: null })
+})
+
+it('offers only valid Move destinations: never the folder itself or anything inside it', async () => {
+  modalDialogs()
+  await mount([
+    folder({ id: 'a', name: 'Alpha' }),
+    folder({ id: 'b', name: 'Beta', parent: 'a' }),
+    folder({ id: 'c', name: 'Gamma' }),
+  ])
+  await click('[aria-label="Actions for Alpha"]')
+  await act(async () => byText('Move').click())
+  const options = [...host.querySelectorAll('dialog select[name=parent] option')].map(
+    (o) => o.textContent,
+  )
+  expect(options).toEqual(['All files', 'Gamma'])
+})

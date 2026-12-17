@@ -33,6 +33,7 @@ import {
   FolderPlus,
   LayoutTemplate,
   CopyPlus,
+  Info,
 } from 'lucide-react'
 import type { DragEvent, ReactNode } from 'react'
 import {
@@ -62,7 +63,7 @@ import {
 } from './model'
 import { Transfers } from './Transfers'
 import { Dialog } from '../../../ui/src/Shell'
-import { day, when } from '../../../ui/src/Parts'
+import { day, Notice, when } from '../../../ui/src/Parts'
 import { readStored, writeStored } from '../../../ui/src/platform'
 import { extractText } from '../../../editors/src/model/extractText'
 import { TemplatePicker, createFromTemplate, createWithBody } from '../../../editors/src/shell/Templates'
@@ -157,7 +158,11 @@ export function Drive({
     [expanded, expand] = useState<string[]>([]),
     [loadingMore, setLoadingMore] = useState(false),
     [creating, setCreating] = useState(false),
+    [newKind, newKindSet] = useState('folder'),
+    [dropping, dropSet] = useState(false),
+    [notice, noticeSet] = useState<{ id: number; text: string; undo?: () => void }>(),
     [transfers, bump] = useState(0)
+  const note = (text: string, undo?: () => void) => noticeSet({ id: Date.now(), text, undo })
   const files = useRef<HTMLInputElement>(null),
     grid = useRef<HTMLDivElement>(null)
   const [hits, match] = useState<Item[]>([])
@@ -224,7 +229,8 @@ export function Drive({
       }),
     )
   async function send(input: FileList | null) {
-    if (!input?.length) return
+    const list = Array.from(input ?? [])
+    if (!list.length) return
     if (mount && !canCreate)
       throw Error(
         offline
@@ -238,13 +244,14 @@ export function Drive({
         ? collisions(
             s.items,
             destination,
-            Array.from(input).map((f) => f.name),
+            list.map((f) => f.name),
           ).map((n) => n.normalize('NFC').toLowerCase())
         : [],
     )
     let always: Conflict | '' = ''
+    const sent: string[] = []
     try {
-      for (const f of Array.from(input)) {
+      for (const [i, f] of list.entries()) {
         let conflict: Conflict | '' = ''
         if (clashes.has(f.name.normalize('NFC').toLowerCase())) {
           conflict = always
@@ -255,29 +262,65 @@ export function Drive({
           }
           if (conflict === 'skip') continue
         }
-        report(f.name)
+        const count = list.length > 1 ? ' (' + (i + 1) + ' of ' + list.length + ')' : ''
+        report(f.name + count)
         await upload(
           f,
           destination,
-          (n) => report(f.name + ' · ' + Math.floor(n * 100) + '%'),
+          (n) => report(f.name + count + ' · ' + Math.floor(n * 100) + '%'),
           undefined,
           s.me.id,
           conflict,
         )
+        sent.push(f.name)
         await refresh()
       }
+      if (sent.length)
+        note(
+          (sent.length === 1 ? '“' + sent[0] + '”' : sent.length + ' files') +
+            ' uploaded to ' +
+            (destination ? folder?.name || 'this folder' : 'All files'),
+        )
     } finally {
       report('')
       if (files.current) files.current.value = ''
     }
   }
+  /** Names one item in quotes, or counts several, for notices. */
+  const describe = (list: Item[]) =>
+    list.length === 1 ? '“' + list[0].name + '”' : list.length + ' items'
   function perform(op: string, extra: object = {}) {
+    const chosen = current.slice()
     void run(async () => {
-      for (const x of current) await action(op, { id: x.id, ...extra })
-      show('')
-      set([])
-      await refresh()
+      try {
+        for (const x of chosen) await action(op, { id: x.id, ...extra })
+      } finally {
+        show('')
+        set([])
+        await refresh()
+      }
+      if (op === 'trash')
+        note(describe(chosen) + ' moved to trash', () =>
+          run(async () => {
+            try {
+              for (const x of chosen) await action('restore', { id: x.id })
+            } finally {
+              await refresh()
+            }
+            note(describe(chosen) + ' restored')
+          }),
+        )
+      else if (op === 'restore') note(describe(chosen) + ' restored')
+      else if (op === 'move') {
+        const to = s.items.find((f) => f.id === (extra as { parent?: string }).parent)
+        note(describe(chosen) + ' moved to ' + (to?.name ?? 'All files'))
+      }
     })
+  }
+  const trashable = current.length > 0 && view !== 'trash' && current.every((x) => x.level === 3)
+  function openNew() {
+    newKindSet(view === 'repositories' ? 'repo' : 'folder')
+    show('New')
   }
   const selectedOne = current[0]
   /** Destinations for the open Move, Copy to or Restore to dialog. */
@@ -388,13 +431,20 @@ export function Drive({
       </>
     )
   }
+  // Repositories live in the creator's own drive; the server rejects them in others' folders.
+  const repoAllowed = !folder || folder.owner === s.me.id
   const empty = (
     {
       repositories: ['No repositories yet', 'Use New to create a repository.'],
       starred: ['No starred items', 'Star a file or folder from its actions menu to find it here.'],
       shared: ['Nothing shared yet', 'Items shared with you will appear here.'],
       recent: ['No recent items', 'Your recent files will appear here.'],
-      trash: ['Trash is empty', 'Items you move to trash will appear here.'],
+      trash: [
+        'Trash is empty',
+        'Items you move to trash stay here for ' +
+          s.instance.retention +
+          ' days, then are deleted permanently.',
+      ],
       mounts: [
         'No mounted folders',
         s.me.admin
@@ -408,11 +458,27 @@ export function Drive({
   ]
   return (
     <div
-      className="split drive"
-      onDragOver={(e) => e.preventDefault()}
+      className={'split drive' + (dropping ? ' dropping' : '')}
+      onDragOver={(e) => {
+        e.preventDefault()
+        if (canCreate && e.dataTransfer.types.includes('Files')) dropSet(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dropSet(false)
+      }}
       onDrop={(e) => {
         e.preventDefault()
+        dropSet(false)
         if (e.dataTransfer.types.includes(DRAG)) return
+        if (!e.dataTransfer.files.length) return
+        if (!canCreate) {
+          note(
+            view === 'trash'
+              ? 'Files can’t be uploaded to Trash. Open a folder first.'
+              : 'You can view this folder but not add files to it.',
+          )
+          return
+        }
         void run(() => send(e.dataTransfer.files))
       }}
     >
@@ -518,7 +584,7 @@ export function Drive({
               <button onClick={() => files.current?.click()}>
                 <Upload /> Upload
               </button>
-              <button className="primary" onClick={() => show('New')}>
+              <button className="primary" onClick={openNew}>
                 <Plus /> New
               </button>
             </>
@@ -599,6 +665,16 @@ export function Drive({
             <LoaderCircle className="spin" /> Uploading {progress}
           </p>
         )}
+        {view === 'trash' && rows.length > 0 && (
+          <div className="callout trash-note">
+            <Info />
+            <div>
+              Items in trash are deleted permanently after {s.instance.retention} days
+              {rows.some((x) => x.mount) && ', or after their mounted folder’s retention period'}. Open
+              an item’s actions to restore it.
+            </div>
+          </div>
+        )}
         {offline && view === 'files' ? (
           <div className="empty" role="status">
             <CloudOff />
@@ -633,7 +709,13 @@ export function Drive({
             </div>
           )
         )}
-        <div className={layout} ref={grid}>
+        <div
+          className={layout}
+          ref={grid}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) set([])
+          }}
+        >
           {rows.map((x, i) => {
             const Icon = icons[x.kind as keyof typeof icons]
             return (
@@ -656,6 +738,18 @@ export function Drive({
                 {...dropTarget(x)}
                 onKeyDown={(e) => {
                   if (e.target !== e.currentTarget) return
+                  if (e.key === 'Escape' && selected.length) {
+                    e.preventDefault()
+                    set([])
+                  }
+                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+                    e.preventDefault()
+                    set(rows.map((r) => r.id))
+                  }
+                  if ((e.key === 'Delete' || e.key === 'Backspace') && trashable) {
+                    e.preventDefault()
+                    perform('trash')
+                  }
                   if (e.key === 'Enter') open(x)
                   if (e.key === ' ') {
                     e.preventDefault()
@@ -794,6 +888,12 @@ export function Drive({
                 <input
                   autoFocus
                   name="value"
+                  onFocus={(e) => {
+                    // Rename selects the name without its extension, as file managers do.
+                    if (modal !== 'Rename' || selectedOne.kind !== 'file') return
+                    const dot = e.target.value.lastIndexOf('.')
+                    if (dot > 0) e.target.setSelectionRange(0, dot)
+                  }}
                   required={modal !== 'Edit tags'}
                   placeholder={modal === 'Edit tags' ? 'design, q3, draft' : undefined}
                   defaultValue={
@@ -839,7 +939,7 @@ export function Drive({
                 }
               />
               <div className="dialog-actions">
-                <button type="button" onClick={() => show('New')}>
+                <button type="button" onClick={openNew}>
                   Back
                 </button>
               </div>
@@ -849,8 +949,12 @@ export function Drive({
               onSubmit={(e) => {
                 e.preventDefault()
                 const values = Object.fromEntries(new FormData(e.currentTarget))
+                const kind = String(values.kind)
+                const name =
+                  String(values.name ?? '').trim() ||
+                  'Untitled ' + kinds[kind as keyof typeof kinds].toLowerCase()
                 void run(async () => {
-                  const x = await action('create', { ...values, parent: destination })
+                  const x = await action('create', { ...values, name, parent: destination })
                   await refresh()
                   go(link(x))
                 })
@@ -860,7 +964,10 @@ export function Drive({
                 <legend>Type</legend>
                 <div className="kinds">
                   {Object.entries(kinds)
-                    .filter(([k]) => k !== 'file' && (!mount || k === 'folder'))
+                    .filter(
+                      ([k]) =>
+                        k !== 'file' && (!mount || k === 'folder') && (k !== 'repo' || repoAllowed),
+                    )
                     .map(([k, v]) => {
                       const Icon = icons[k as keyof typeof icons]
                       return (
@@ -869,7 +976,8 @@ export function Drive({
                             type="radio"
                             name="kind"
                             value={k}
-                            defaultChecked={k === (view === 'repositories' ? 'repo' : 'folder')}
+                            checked={k === newKind}
+                            onChange={() => newKindSet(k)}
                           />
                           <Icon />
                           {v}
@@ -878,10 +986,32 @@ export function Drive({
                     })}
                 </div>
               </fieldset>
-              <label>
-                Name
-                <input name="name" required autoFocus placeholder="Untitled" />
-              </label>
+              {newKind === 'repo' ? (
+                <label key="repo">
+                  Repository name
+                  <input
+                    name="name"
+                    required
+                    autoFocus
+                    placeholder="my-project"
+                    pattern="[a-z0-9][a-z0-9._\-]{0,80}"
+                    title="Lowercase letters, numbers, dots, dashes and underscores"
+                  />
+                  <small>
+                    Lowercase letters, numbers, dots, dashes and underscores. It becomes part of the
+                    clone URL: {s.me.handle}/<em>name</em>.git
+                  </small>
+                </label>
+              ) : (
+                <label key="name">
+                  Name
+                  <input
+                    name="name"
+                    autoFocus
+                    placeholder={'Untitled ' + kinds[newKind as keyof typeof kinds].toLowerCase()}
+                  />
+                </label>
+              )}
               <div className="dialog-actions">
                 <button type="button" className="flat" onClick={() => show('From template')}>
                   <LayoutTemplate /> From template…
@@ -924,6 +1054,8 @@ export function Drive({
                     await cross(modal === 'Copy to' ? 'copyTo' : 'moveTo', ids, parent, value)
                     show('')
                   })
+                // Moving items to the folder they are already in changes nothing.
+                else if (current.every((x) => x.parent === parent)) show('')
                 else perform('move', { parent, edit: true, value })
               }}
             >
@@ -940,7 +1072,10 @@ export function Drive({
               </p>
               <label>
                 Destination
-                <select name="parent">
+                <select
+                  name="parent"
+                  defaultValue={modal === 'Move' ? (selectedOne?.parent ?? '') : undefined}
+                >
                   {[...new Set(choices.map((t) => t.group))].map((group) => (
                     <optgroup key={group} label={group}>
                       {choices
@@ -1083,6 +1218,15 @@ export function Drive({
             )
           )}
         </Dialog>
+      )}
+      {notice && (
+        <Notice
+          key={notice.id}
+          close={() => noticeSet(undefined)}
+          action={notice.undo && { label: 'Undo', run: notice.undo }}
+        >
+          {notice.text}
+        </Notice>
       )}
     </div>
   )

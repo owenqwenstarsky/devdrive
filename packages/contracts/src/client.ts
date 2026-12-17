@@ -323,13 +323,18 @@ export async function request<T>(path: string, b?: object, method = b ? 'POST' :
   } catch {
     data = undefined
   }
-  if (!res.ok)
-    throw new RequestError(
-      typeof data?.error === 'string' && data.error ? data.error : failure(res.status),
-      res.status,
-      data?.code,
-      data?.details,
+  if (!res.ok) {
+    let message = typeof data?.error === 'string' && data.error ? data.error : failure(res.status)
+    // Generic validation failures name the first field that was rejected, so people know what to fix.
+    const issues = data?.details?.issues
+    if (
+      message === 'Check the supplied fields' &&
+      Array.isArray(issues) &&
+      typeof issues[0] === 'string'
     )
+      message += ' (' + issues[0] + ')'
+    throw new RequestError(message, res.status, data?.code, data?.details)
+  }
   if (data === undefined) throw new RequestError('Unexpected response from server', res.status)
   return data as T
 }

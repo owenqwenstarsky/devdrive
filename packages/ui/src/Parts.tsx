@@ -1,4 +1,4 @@
-import { Check, Copy, LoaderCircle, type LucideIcon } from 'lucide-react'
+import { Check, Copy, LoaderCircle, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { COPY_FAILED, copyText, initialInstanceOrigin, instanceOrigin, selectText } from './platform'
 
@@ -93,6 +93,123 @@ export function when(value: string | number | Date) {
   return Number.isNaN(date.getTime())
     ? String(value)
     : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/** Storage units offered by SizeInput, in the same binary steps as `bytes()`. */
+export const sizeUnits = [
+  ['MB', 1024 ** 2],
+  ['GB', 1024 ** 3],
+  ['TB', 1024 ** 4],
+] as const
+export type SizeUnit = (typeof sizeUnits)[number][0]
+const unitBytes = (unit: SizeUnit) => sizeUnits.find(([u]) => u === unit)![1]
+
+/** Splits a byte count into an amount and the largest unit it fills, e.g. 53687091200 → 50 GB. */
+export function splitBytes(n: number | null | undefined): { amount: string; unit: SizeUnit } {
+  if (n == null) return { amount: '', unit: 'GB' }
+  if (n === 0) return { amount: '0', unit: 'GB' }
+  const [unit, size] = [...sizeUnits].reverse().find(([, size]) => n >= size) ?? sizeUnits[0]
+  return { amount: String(+(n / size).toFixed(2)), unit }
+}
+
+/** Converts an amount in a unit to whole bytes; '' stays '' (blank means "use the default"). */
+export function toBytes(amount: string, unit: SizeUnit): string {
+  if (amount.trim() === '') return ''
+  const value = Number(amount)
+  return Number.isFinite(value) && value >= 0 ? String(Math.round(value * unitBytes(unit))) : ''
+}
+
+/**
+ * A storage size field: an amount plus a MB/GB/TB unit. Submits whole bytes under `name` through
+ * a hidden input, so forms keep sending the byte values the server expects.
+ */
+export function SizeInput({
+  name,
+  defaultValue,
+  label,
+  placeholder,
+  required,
+  onChange,
+}: {
+  name: string
+  defaultValue: number | null
+  label: string
+  placeholder?: string
+  required?: boolean
+  onChange?: () => void
+}) {
+  const [value, set] = useState(() => splitBytes(defaultValue))
+  const update = (next: Partial<typeof value>) => {
+    set({ ...value, ...next })
+    onChange?.()
+  }
+  return (
+    <span className="size-input">
+      <input
+        type="number"
+        min={0}
+        step="any"
+        inputMode="decimal"
+        required={required}
+        aria-label={label}
+        placeholder={placeholder}
+        value={value.amount}
+        onChange={(e) => update({ amount: e.target.value })}
+      />
+      <select
+        aria-label={label + ' unit'}
+        value={value.unit}
+        onChange={(e) => update({ unit: e.target.value as SizeUnit })}
+      >
+        {sizeUnits.map(([u]) => (
+          <option key={u}>{u}</option>
+        ))}
+      </select>
+      <input type="hidden" name={name} value={toBytes(value.amount, value.unit)} />
+    </span>
+  )
+}
+
+/**
+ * A short-lived status message at the bottom of the window, with an optional action such as Undo.
+ * Dismisses itself after `timeout` milliseconds. Give each new message a new `key` to restart the timer.
+ */
+export function Notice({
+  children,
+  close,
+  action,
+  timeout = 8000,
+}: {
+  children: ReactNode
+  close: () => void
+  action?: { label: string; run: () => void }
+  timeout?: number
+}) {
+  const done = useRef(close)
+  done.current = close
+  useEffect(() => {
+    const timer = setTimeout(() => done.current(), timeout)
+    return () => clearTimeout(timer)
+  }, [timeout])
+  return (
+    <div className="notice" role="status">
+      <span>{children}</span>
+      {action && (
+        <button
+          className="flat"
+          onClick={() => {
+            action.run()
+            close()
+          }}
+        >
+          {action.label}
+        </button>
+      )}
+      <button className="flat" aria-label="Dismiss" onClick={close}>
+        <X />
+      </button>
+    </div>
+  )
 }
 
 /** Short, locale-aware date, e.g. "Dec 16, 2026". */

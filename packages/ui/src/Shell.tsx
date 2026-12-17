@@ -77,6 +77,65 @@ export function Dialog({
     </dialog>
   )
 }
+/** Asks before an action that is hard to undo. The confirm button closes the dialog first. */
+export function Confirm({
+  title,
+  children,
+  confirm,
+  danger,
+  close,
+  onConfirm,
+}: {
+  title: string
+  children: ReactNode
+  confirm: string
+  danger?: boolean
+  close: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <Dialog title={title} close={close}>
+      <section className="stack">
+        {children}
+        <div className="dialog-actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={danger ? 'primary danger' : 'primary'}
+            onClick={() => {
+              close()
+              onConfirm()
+            }}
+          >
+            {confirm}
+          </button>
+        </div>
+      </section>
+    </Dialog>
+  )
+}
+/** Settings and administration pages offered by the ⌘K palette. */
+function settingsPages(admin: boolean) {
+  const pages = [
+    { name: 'Security & devices', url: '/settings/security', Icon: Shield, hint: 'Settings' },
+    ...(typeof window !== 'undefined' && window.desktop
+      ? [{ name: 'Sync', url: '/settings/sync', Icon: Monitor, hint: 'Settings' }]
+      : []),
+  ]
+  if (admin)
+    for (const [page, name] of [
+      ['instance', 'Instance'],
+      ['users', 'Users and invitations'],
+      ['storage', 'Storage and quotas'],
+      ['git', 'Git access'],
+      ['backups', 'Backups'],
+      ['logs', 'Logs and activity'],
+    ])
+      pages.push({ name, url: '/admin/' + page, Icon: Settings, hint: 'Administration' })
+  return pages
+}
 export type Go = (path: string) => void
 export function Shell({
   s,
@@ -143,7 +202,7 @@ export function Shell({
       : [
           ...[
             ...pages(s).map(({ name, route, Icon }) => ({ name, url: '/' + route, Icon, hint: 'Page' })),
-            { name: 'Security', url: '/settings/security', Icon: Shield, hint: 'Settings' },
+            ...settingsPages(s.me.admin),
             ...s.items.filter((x) => !x.trashed).map((x) => entry(x)),
           ].filter(named),
           // Server results add content matches and items in mounted folders not loaded here.
@@ -154,10 +213,11 @@ export function Shell({
   const entries =
     modal === 'Search'
       ? results
-      : modal !== 'Recent activity'
+      : modal !== 'Notifications'
         ? []
         : s.items
             .filter((x) => !x.trashed)
+            .sort((a, b) => b.updated.localeCompare(a.updated))
             .slice(0, 10)
             .map((x) => ({
               name: x.name,
@@ -190,9 +250,9 @@ export function Shell({
           </button>
           <button
             className="flat"
-            aria-label="Recent activity"
-            title="Recent activity"
-            onClick={() => set('Recent activity')}
+            aria-label="Notifications"
+            title="Notifications and recent updates"
+            onClick={() => set('Notifications')}
           >
             <Bell />
           </button>
@@ -264,7 +324,7 @@ export function Shell({
                 Sign out
               </button>
             </section>
-          ) : modal === 'Recent activity' ? (
+          ) : modal === 'Notifications' ? (
             <>
               <Activity
                 host={{ go: open }}
@@ -276,8 +336,8 @@ export function Shell({
                 }
               />
               {!!entries.length && (
-                <section className="menu" aria-label="Recently changed">
-                  <h3>Recently changed</h3>
+                <section className="menu" aria-label="Recently updated">
+                  <h3>Recently updated</h3>
                   {entries.map(({ name, url, Icon, hint }) => (
                     <button key={url} onClick={() => open(url)}>
                       <Icon />
@@ -316,7 +376,7 @@ export function Shell({
               )}
               {!entries.length && (
                 <p role="status">
-                  {modal === 'Search' ? 'No matching files or pages' : 'No recent activity'}
+                  {modal === 'Search' ? 'No matching files or pages' : 'Nothing has been updated yet'}
                 </p>
               )}
               {entries.map(({ name, url, Icon, hint }, i) => (

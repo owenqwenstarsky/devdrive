@@ -13,6 +13,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 - [Troubleshooting](docs/self-hosting/troubleshooting.md)
 - [Desktop packaging](docs/desktop.md)
 - [Implementation plan](docs/implementation-plan.md)
+- [Mounted folders plan](docs/mounted-folders-plan.md)
 - [Coverage and remaining work](docs/status.md)
 
 ## Source map

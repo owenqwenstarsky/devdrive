@@ -3,7 +3,7 @@ import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { Item } from '../../contracts/src/client'
-import App, { type Open, type Props } from './App'
+import App, { afterSignIn, readInvite, signInFailure, type Open, type Props } from './App'
 
 const seen = vi.hoisted(() => ({
   focused: [] as (boolean | undefined)[],
@@ -159,6 +159,122 @@ it('opens editors focused, remembers the folder for Back, and shares with view, 
     })
   } finally {
     await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it('returns to the requested page after sign-in, but never to the sign-in pages themselves', () => {
+  expect(afterSignIn('/docs/d1')).toBe('/docs/d1')
+  expect(afterSignIn('/settings/security')).toBe('/settings/security')
+  for (const p of ['/', '/login', '/join', '/join/', '/consent', '/setup'])
+    expect(afterSignIn(p)).toBe('/files')
+  expect(readInvite('#code=abc%2B1&email=a%40b.example')).toEqual({
+    code: 'abc+1',
+    email: 'a@b.example',
+  })
+  expect(readInvite('')).toEqual({ code: '', email: '' })
+  expect(signInFailure(401)).toBe('Email or password is incorrect.')
+  expect(signInFailure(429)).toMatch(/Too many attempts/)
+  expect(signInFailure(502)).toMatch(/couldn’t complete sign-in/)
+})
+
+/** Renders the app signed out: the inventory answers 401 and setup reports `ready`. */
+async function signedOut(ready: boolean, signIn = vi.fn(async () => Response.json({}))) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const calls: { url: string; body?: unknown }[] = []
+  let signedIn = false
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body && JSON.parse(String(init.body)) })
+      if (url === '/api/v1/setup') return Response.json(init?.body ? { ok: true } : { ready })
+      if (url === '/api/auth/sign-in/email') {
+        const r = await signIn()
+        signedIn = r.ok
+        return r
+      }
+      if (url === '/api/v1/items' && !signedIn)
+        return Response.json({ error: 'Sign in' }, { status: 401 })
+      return Response.json({
+        instance: { name: 'DevDrive', banner: '', quota: 0, retention: 30 },
+        me: { id: 'me', handle: 'me', email: 'me@example.com', admin: false },
+        items: [],
+        cursor: 0,
+        next: null,
+        usage: { max: 0, used: 0 },
+      })
+    }),
+  )
+  vi.stubGlobal('scrollTo', () => {})
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  await act(async () => root.render(<App />))
+  return { container, root, calls }
+}
+const field = (c: HTMLElement, name: string) => c.querySelector<HTMLInputElement>(`input[name=${name}]`)!
+
+it('opens an invitation link as a filled-in sign-up form and lands in the drive', async () => {
+  history.replaceState({}, '', '/join#code=secret-code&email=new%40example.com')
+  const { container, root, calls } = await signedOut(true)
+  try {
+    expect(container.querySelector('h1')!.textContent).toBe('Create your account')
+    expect(field(container, 'code').value).toBe('secret-code')
+    expect(field(container, 'email').value).toBe('new@example.com')
+    expect(container.textContent).toContain('Filled in from your invitation link.')
+    field(container, 'handle').value = 'newbie'
+    field(container, 'password').value = 'correct horse battery'
+    await act(async () => {
+      container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(calls.find((c) => c.url === '/api/v1/setup' && c.body)?.body).toMatchObject({
+      code: 'secret-code',
+      email: 'new@example.com',
+      handle: 'newbie',
+    })
+    expect(location.pathname).toBe('/files')
+    expect(location.hash).toBe('')
+    expect(container.textContent).toContain('My files')
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it('names first-run setup and says why a sign-in failed', async () => {
+  history.replaceState({}, '', '/')
+  const setup = await signedOut(false)
+  try {
+    expect(setup.container.querySelector('h1')!.textContent).toBe('Set up DevDrive')
+    expect(setup.container.textContent).toContain('Setup code')
+    expect(setup.container.textContent).toContain('BOOTSTRAP_SECRET')
+    // Nobody has an account yet, so there is nothing to switch to.
+    expect(setup.container.textContent).not.toContain('Sign in')
+  } finally {
+    await act(async () => setup.root.unmount())
+    vi.unstubAllGlobals()
+  }
+  history.replaceState({}, '', '/docs/d1')
+  const login = await signedOut(
+    true,
+    vi.fn(async () => Response.json({}, { status: 401 })),
+  )
+  try {
+    expect(login.container.querySelector('h1')!.textContent).toBe('Welcome back')
+    field(login.container, 'email').value = 'me@example.com'
+    field(login.container, 'password').value = 'wrong password!'
+    await act(async () => {
+      login.container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(login.container.querySelector('[role=alert]')!.textContent).toBe(
+      'Email or password is incorrect.',
+    )
+    expect(location.pathname).toBe('/docs/d1')
+  } finally {
+    await act(async () => login.root.unmount())
     vi.unstubAllGlobals()
   }
 })

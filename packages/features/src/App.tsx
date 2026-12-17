@@ -14,6 +14,7 @@ import {
 } from '../../contracts/src/client'
 import { Brand, Shell, Dialog } from '../../ui/src/Shell'
 import { Avatar, Empty } from '../../ui/src/Parts'
+import { readStored, writeStored } from '../../ui/src/platform'
 import { Drive } from './drive/Drive'
 import { driveViews, isEditorItem } from './drive/model'
 import { Viewer } from './preview/Viewer'
@@ -48,10 +49,33 @@ export const roleLabels: Record<Role, string> = {
   edit: 'Can edit',
 }
 export type Open = Props & { x: Item }
+/**
+ * Reads an invitation link (`/join#code=…&email=…`). The code travels in the fragment, which
+ * browsers never send to the server or write to its logs.
+ */
+export function readInvite(hash: string) {
+  const p = new URLSearchParams(hash.replace(/^#/, ''))
+  return { code: p.get('code') || '', email: p.get('email') || '' }
+}
+/** Where to go after signing in: the page the person was trying to open, or All files. */
+export function afterSignIn(pathname: string) {
+  return /^\/(login|join|consent|setup)?\/?$/.test(pathname) ? '/files' : pathname
+}
+/** Message for a failed sign-in or consent request. */
+export function signInFailure(status: number, consent = false) {
+  if (status === 429) return 'Too many attempts. Wait a minute, then try again.'
+  if (status >= 500) return 'The server couldn’t complete sign-in. Try again shortly.'
+  return consent ? 'Couldn’t complete authorization. Try again.' : 'Email or password is incorrect.'
+}
 function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }) {
-  const [join, toggle] = useState(mode === 'setup'),
+  const setup = mode === 'setup'
+  const [invite] = useState(() =>
+    mode === 'login' ? readInvite(location.hash) : { code: '', email: '' },
+  )
+  const [join, toggle] = useState(setup || !!invite.code),
     [error, fail] = useState(''),
-    [busy, set] = useState(false)
+    [busy, set] = useState(false),
+    [reveal, revealSet] = useState(false)
   const desktop = mode === 'connect',
     consent = mode === 'consent'
   async function submit(form: HTMLFormElement, accept = true) {
@@ -74,13 +98,13 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
           oauth_query: query || undefined,
         }),
       })
-      if (!r.ok) throw Error('Sign-in failed. Check credentials and try again.')
+      if (!r.ok) throw Error(signInFailure(r.status, consent))
       const result = await r.json()
       if (result.url && query) {
         location.assign(result.url)
         return
       }
-      history.replaceState({}, '', '/files')
+      history.replaceState({}, '', afterSignIn(location.pathname))
       await refresh()
     } catch (e) {
       fail((e as Error).message)
@@ -103,9 +127,11 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
             ? 'Connect to DevDrive'
             : consent
               ? 'Authorize DevDrive Desktop?'
-              : join
-                ? 'Create your account'
-                : 'Welcome back'}
+              : setup
+                ? 'Set up DevDrive'
+                : join
+                  ? 'Create your account'
+                  : 'Welcome back'}
         </h1>
         {desktop ? (
           <>
@@ -113,6 +139,7 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
             <label>
               Instance URL
               <input required name="url" type="url" placeholder="https://drive.example.com" />
+              <small>Your browser opens to finish signing in, then you return here.</small>
             </label>
           </>
         ) : consent ? (
@@ -122,6 +149,11 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
           </p>
         ) : (
           <>
+            {setup ? (
+              <p>Create the first account. It becomes this server’s administrator.</p>
+            ) : (
+              join && <p>Use the invitation an administrator sent you. The email must match it.</p>
+            )}
             {join && (
               <>
                 <label>
@@ -131,29 +163,47 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
                     name="handle"
                     autoComplete="username"
                     pattern="[a-z][a-z0-9\-]{1,38}"
+                    title="2–39 lowercase letters, numbers and dashes, starting with a letter"
                   />
-                  <small>Lowercase letters, numbers and dashes.</small>
+                  <small>Lowercase letters, numbers and dashes. Used in your Git URLs.</small>
                 </label>
                 <label>
-                  Setup or invitation code
-                  <input required name="code" type="password" />
+                  {setup ? 'Setup code' : 'Invitation code'}
+                  <input required name="code" type="password" defaultValue={invite.code} />
+                  <small>
+                    {setup
+                      ? 'The BOOTSTRAP_SECRET value from the server configuration.'
+                      : invite.code
+                        ? 'Filled in from your invitation link.'
+                        : 'Single-use and valid for 24 hours.'}
+                  </small>
                 </label>
               </>
             )}
             <label>
               Email
-              <input required type="email" name="email" autoComplete="email" />
+              <input
+                required
+                type="email"
+                name="email"
+                autoComplete="email"
+                defaultValue={invite.email}
+              />
             </label>
             <label>
               Password
               <input
                 name="password"
-                type="password"
+                type={reveal ? 'text' : 'password'}
                 minLength={12}
                 required
                 autoComplete={join ? 'new-password' : 'current-password'}
               />
               {join && <small>At least 12 characters.</small>}
+            </label>
+            <label className="check password-toggle">
+              <input type="checkbox" checked={reveal} onChange={(e) => revealSet(e.target.checked)} />
+              Show password
             </label>
           </>
         )}
@@ -166,17 +216,29 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
             : consent
               ? 'Allow access'
               : join
-                ? 'Create account'
-                : 'Sign in'}
+                ? busy
+                  ? 'Creating account…'
+                  : 'Create account'
+                : busy
+                  ? 'Signing in…'
+                  : 'Sign in'}
         </button>
         {consent ? (
           <button type="button" disabled={busy} onClick={(e) => submit(e.currentTarget.form!, false)}>
             Deny
           </button>
         ) : (
-          !desktop && (
-            <button className="flat" type="button" onClick={() => toggle(!join)}>
-              {join ? 'Back to sign in' : 'Use invitation'}
+          !desktop &&
+          !setup && (
+            <button
+              className="flat"
+              type="button"
+              onClick={() => {
+                fail('')
+                toggle(!join)
+              }}
+            >
+              {join ? 'Already have an account? Sign in' : 'Have an invitation? Create an account'}
             </button>
           )
         )}
@@ -188,7 +250,7 @@ export default function App() {
   const [s, set] = useState<State>(),
     [url, path] = useState(''),
     [mode, show] = useState(''),
-    [tree, toggle] = useState(false),
+    [tree, toggle] = useState(() => readStored('tree') === 'open'),
     [error, fail] = useState(''),
     [shared, share] = useState<Item>(),
     [members, membersSet] = useState<Grant[]>([]),
@@ -278,6 +340,11 @@ export default function App() {
     try {
       await fn()
     } catch (e) {
+      // An expired session returns to sign-in; the current address is kept so sign-in comes back here.
+      if (e instanceof RequestError && e.status === 401 && s) {
+        await refresh().catch(() => fail((e as Error).message))
+        return
+      }
       fail((e as Error).message)
     }
   }
@@ -319,7 +386,7 @@ export default function App() {
     setAccess({ members: d.members ?? [], links: x.mount ? !!d.links : x.kind === 'file' })
     share(x)
   }
-  if (mode) return <Login mode={mode} refresh={refresh} />
+  if (mode) return <Login key={mode} mode={mode} refresh={refresh} />
   if (!s)
     return (
       <main className="center">
@@ -378,6 +445,7 @@ export default function App() {
       s={s}
       tree={() => {
         if (!['files', 'shared', 'recent', 'starred', 'mounts', 'trash'].includes(view)) go('/files')
+        writeStored('tree', tree ? 'closed' : 'open')
         toggle(!tree)
       }}
       logout={() =>
@@ -415,7 +483,7 @@ export default function App() {
         x.kind === 'repo' ? (
           <Repository {...props} x={x} key={x.id} />
         ) : x.kind === 'file' ? (
-          <Viewer {...props} x={x} key={x.id + x.head} />
+          <Viewer {...props} back={lastDrive.current} x={x} key={x.id + x.head} />
         ) : (
           <Editors {...props} back={lastDrive.current} x={x} key={x.id} />
         )
@@ -469,6 +537,15 @@ export default function App() {
               </form>
               <section className="dialog-section">
                 <h3>People with access</h3>
+                {shared.owner === s.me.id && (
+                  <div className="member">
+                    <Avatar name={s.me.handle} />
+                    <div className="main">
+                      <span>{s.me.handle} (you)</span>
+                      <small>Owner</small>
+                    </div>
+                  </div>
+                )}
                 {members.length ? (
                   members.map((m) => (
                     <div className="member" key={m.email}>
@@ -503,7 +580,9 @@ export default function App() {
                     </div>
                   ))
                 ) : (
-                  <p>Only you can access this item.</p>
+                  <p className="muted">
+                    No one else has access yet. Folders share everything inside them.
+                  </p>
                 )}
               </section>
             </>

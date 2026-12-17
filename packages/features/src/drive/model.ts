@@ -111,10 +111,10 @@ export function targets(
       .join(' / ')
   const out: Target[] = []
   if (!(copy && moving.every((x) => !x.mount))) {
-    out.push({ id: null, label: 'My Drive', mount: null, group: 'My Drive' })
+    out.push({ id: null, label: 'All files', mount: null, group: 'My Drive' })
     for (const f of items)
       if (f.kind === 'folder' && !f.mount && !f.trashed && f.owner === me && !inside(f))
-        out.push({ id: f.id, label: 'My Drive / ' + label(f), mount: null, group: 'My Drive' })
+        out.push({ id: f.id, label: label(f), mount: null, group: 'My Drive' })
   }
   for (const m of mounts) {
     if (m.level < 2 || !m.writable || !m.available) continue

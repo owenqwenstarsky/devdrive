@@ -24,6 +24,7 @@ import {
   TriangleAlert,
   CircleCheck,
   Terminal,
+  KeyRound,
 } from 'lucide-react'
 import type { Open } from '../App'
 import { request, detail, action, type Detail } from '../../../contracts/src/client'
@@ -444,7 +445,10 @@ export function Repository({ x, go, run, parts, share }: Open) {
               <Terminal />
               <div>
                 <h3>Clone over HTTPS</h3>
-                <p>Use a Git token from Security settings as the password.</p>
+                <p>
+                  When Git asks for a password, use an access token from Security & devices. Any username
+                  works.
+                </p>
               </div>
             </div>
             <CopyField value={clone} label="clone URL" />
@@ -547,15 +551,20 @@ export function Repository({ x, go, run, parts, share }: Open) {
             <Terminal />
             <div>
               <h3>Push your first commit</h3>
-              <p>This repository is empty. Add it as a remote and push an existing project.</p>
+              <p>
+                This repository is empty. From an existing project folder, add it as a remote and push.
+                When Git asks for a password, use an access token. Any username works.
+              </p>
             </div>
           </div>
           <pre>
             git remote add origin {clone}
             {'\n'}git push -u origin main
           </pre>
+          <p className="muted">Starting from nothing? Clone it instead, then commit and push:</p>
+          <pre>git clone {clone}</pre>
           <button style={{ alignSelf: 'flex-start' }} onClick={() => go('/settings/security')}>
-            Create a Git token
+            <KeyRound /> Create an access token
           </button>
         </section>
       ) : (
