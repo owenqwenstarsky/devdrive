@@ -3,7 +3,7 @@
 // the commands; everything here is tested without spawning anything.
 import { posix } from 'node:path'
 import type { AgentTool } from '../../../packages/contracts/src/client'
-import { AGENT_NAMES as NAMES, SERVER } from '../../../packages/contracts/src/agents'
+import { agentCommands, AGENT_NAMES as NAMES, SERVER } from '../../../packages/contracts/src/agents'
 
 export {
   AGENT_INSTALL as INSTALL,
@@ -19,6 +19,20 @@ export const COMMAND_TIMEOUT = 20000
 export const SIGN_IN_TIMEOUT = 5 * 60 * 1000
 
 export const CODEX_GET = ['mcp', 'get', SERVER, '--json']
+
+/**
+ * Claude Code signs in only in a terminal: without one, `claude mcp login` quits at once with "this
+ * isn't an interactive terminal". So its sign-in runs in a pseudo-terminal from macOS's `script`,
+ * which passes on the exit code and ends the sign-in when it is stopped. The browser finishes the
+ * sign-in, so nothing is typed into the terminal.
+ */
+export const SCRIPT = '/usr/bin/script'
+export function loginCommand(tool: AgentTool, bin: string, url: string) {
+  const args = agentCommands(tool, url).login
+  return tool === 'claude'
+    ? { file: SCRIPT, args: ['-q', '/dev/null', bin, ...args] }
+    : { file: bin, args }
+}
 
 /**
  * The login shell prints PATH between markers, so anything else a profile prints is ignored. Apps
@@ -89,11 +103,16 @@ export const notFound = (output: string) => /No MCP server named/i.test(output)
 /** The first line of `--version`, such as "2.1.351 (Claude Code)". */
 export const versionOf = (stdout: string) => stdout.trim().split('\n')[0]?.slice(0, 100) || null
 
-/** The last line a CLI printed, without terminal colors, for an error message. */
+/**
+ * The last line a CLI printed, for an error message. Colors and links are left out. In a terminal a
+ * CLI may start a line by moving the cursor rather than with a line break, so a cursor move or a lone
+ * carriage return also ends a line.
+ */
 export function lastLine(output: string) {
   const lines = output
-    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
-    .split('\n')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, (code) => (code.endsWith('m') ? '' : '\n'))
+    .split(/\r?\n|\r/)
     .map((l) => l.trim())
     .filter(Boolean)
   return (lines.at(-1) ?? '').slice(0, 300)

@@ -341,6 +341,26 @@ describe('sign-in', () => {
     await expect(again).rejects.toThrow('Codex couldn’t sign in: exit 7.')
   })
 
+  test('Claude Code signs in inside a terminal, and its own error comes through', async () => {
+    os.files.set(HOME + '/.claude.json', claudeJson())
+    const a = agents()
+    const signing = a.act('signIn', 'claude')
+    await vi.waitFor(() => expect(os.logins).toHaveLength(1))
+    expect(changes()).toEqual([`script -q /dev/null ${CLAUDE} mcp login devdrive`])
+    // What the terminal shows when the browser's answer is refused, colors and link included.
+    os.logins[0].resolve({
+      code: 1,
+      output:
+        '^DStarting authentication for "devdrive"…\r\nIf the browser didn\'t open, visit:\r\n' +
+        '  \x1b]8;;https://drive.example.test/authorize\x07https://drive.example.test/authorize\x1b]8;;\x07\r\n\r\n' +
+        'Waiting for authorization… (^C to cancel)\r\n\x1b[1G\x1b[0JOr paste the redirect URL here: \x1b[33G' +
+        '\x1b[0m\x1b[31mCouldn\'t complete authentication for "devdrive": HTTP 400: invalid_grant\x1b[0m\r\n\r\n',
+    })
+    await expect(signing).rejects.toThrow(
+      'Claude Code couldn’t sign in: Couldn\'t complete authentication for "devdrive": HTTP 400: invalid_grant. You can also sign in from Claude Code itself.',
+    )
+  })
+
   test('gives up after five minutes', async () => {
     vi.useFakeTimers()
     const a = agents()
