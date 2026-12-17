@@ -6,5 +6,11 @@ directories:
 files:
   - dist/**/*
 mac:
-  target: dmg
+  # dmg is the first install; zip is the in-place update the app downloads (keeps symlinks).
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+  artifactName: DevDrive-${version}-${arch}.${ext}
   hardenedRuntime: true

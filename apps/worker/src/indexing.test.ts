@@ -30,6 +30,19 @@ vi.mock('../../../packages/database/src/client', () => {
     write: (fn: (t: typeof tx) => unknown) => fn(tx),
   }
 })
+const disk = vi.hoisted(() => ({ files: new Map<string, Buffer>(), opened: [] as string[], closed: 0 }))
+vi.mock('node:fs/promises', () => ({
+  open: async (path: string, mode: string) => {
+    expect(mode).toBe('r')
+    disk.opened.push(path)
+    const data = disk.files.get(path)
+    if (!data) throw Error('ENOENT')
+    return {
+      read: async (buffer: Buffer) => ({ bytesRead: data.copy(buffer, 0, 0, buffer.length) }),
+      close: async () => void disk.closed++,
+    }
+  },
+}))
 vi.mock('../../../packages/storage/src/local', () => ({
   entries: async () => ['a.txt', 'b/c.md'],
   file: (key: string) => '/nonexistent/' + key,
@@ -98,6 +111,37 @@ test('archives still index their entry names', async () =>
 
 test('superseded revisions are skipped', async () => {
   state.rev = { body: '{}', key: null, target: { head: 2, name: 'x' } }
+  await indexRevision('item:1')
+  expect(state.upserts).toEqual([])
+})
+
+test('text and code files index their first 64 KiB with NUL bytes blanked', async () => {
+  disk.files.set(
+    '/nonexistent/k',
+    Buffer.concat([Buffer.from('const a\u0000= 1\n'), Buffer.alloc(70000, 'x')]),
+  )
+  disk.closed = 0
+  const text = await index(null, 'k', 'Main.TS')
+  expect(text.startsWith('const a = 1\n')).toBe(true)
+  expect(text).toHaveLength(65536)
+  expect(disk.closed).toBe(1)
+})
+
+test('a file that cannot be read fails the job', async () => {
+  state.rev = { body: null, key: 'missing', target: { head: 1, name: 'notes.md' } }
+  await expect(indexRevision('item:1')).rejects.toThrow('ENOENT')
+  expect(state.upserts).toEqual([])
+})
+
+test('other binary files index as empty without being read', async () => {
+  disk.opened = []
+  expect(await index(null, 'k', 'photo.png')).toBe('')
+  expect(disk.opened).toEqual([])
+})
+
+test('an item that moved past the revision during indexing keeps its preview', async () => {
+  state.head = 2
+  state.rev = { body: '{}', key: null, target: { head: 1, name: 'x' } }
   await indexRevision('item:1')
   expect(state.upserts).toEqual([])
 })

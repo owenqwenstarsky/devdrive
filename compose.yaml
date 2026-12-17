@@ -21,7 +21,7 @@ services:
     volumes:
       - database:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL","pg_isready -U drive -d drive"]
+      test: ['CMD-SHELL', 'pg_isready -U drive -d drive']
       interval: 5s
       timeout: 4s
       retries: 30
@@ -34,7 +34,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    command: ["pnpm","migrate"]
+    command: ['pnpm', 'migrate']
   git:
     build:
       <<: *build
@@ -65,7 +65,7 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
     depends_on: *deps
     ports:
-      - "127.0.0.1:${PORT:-3000}:3000"
+      - '127.0.0.1:${PORT:-3000}:3000'
     volumes:
       - blobs:/data/files
     restart: unless-stopped

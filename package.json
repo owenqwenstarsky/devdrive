@@ -1,5 +1,6 @@
 {
   "name": "devdrive",
+  "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@10.34.5",
   "type": "module",
@@ -9,7 +10,10 @@
     "generate": "prisma generate --schema packages/database/prisma",
     "migrate": "prisma migrate deploy --schema packages/database/prisma",
     "check": "tsc --noEmit",
+    "lint": "eslint .",
+    "format:check": "prettier --check .",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "git-service": "tsx apps/git/src/server.ts",
     "worker": "tsx apps/worker/src/main.ts",
     "desktop": "pnpm --filter @drive/desktop package"
@@ -43,6 +47,7 @@
     "@types/react-dom": "19.3.0",
     "@types/ssh2": "1.15.6",
     "@types/yauzl": "3.4.0",
+    "@vitest/coverage-v8": "5.1.2",
     "electron": "45.7.0",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
