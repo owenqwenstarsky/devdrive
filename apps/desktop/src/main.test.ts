@@ -819,6 +819,7 @@ describe('updates', () => {
   let latest: ReturnType<typeof manifest>
   let timers: (() => void)[]
   const execPath = process.execPath
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
   const tray = () => h.menus.at(-1).template[3]
   const messages = () =>
     dialog.showMessageBox.mock.calls.map((c) => (c[0] as { message: string }).message)
@@ -830,6 +831,8 @@ describe('updates', () => {
   /** Boots as an installed release build, with GitHub and the signed-in server stubbed. */
   async function release() {
     h.packaged = true
+    // Installing only happens on macOS; act as an installed copy there, whatever runs the tests.
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
     process.execPath = '/Applications/DevDrive.app/Contents/MacOS/DevDrive'
     vi.stubGlobal(
       'fetch',
@@ -851,6 +854,7 @@ describe('updates', () => {
   })
   afterEach(() => {
     h.packaged = false
+    Object.defineProperty(process, 'platform', platform)
     process.execPath = execPath
     vi.unstubAllGlobals()
   })
