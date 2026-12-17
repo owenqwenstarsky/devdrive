@@ -308,6 +308,17 @@ describe('updating from Settings', () => {
     updater.quitting()
     expect(deps.install).toHaveBeenCalledWith('/tmp/updates/0.1.60/unpacked/DevDrive.app', true)
   })
+  it('checks again while an update waits, and moves to a newer release', async () => {
+    let version = '0.1.60'
+    const { deps, updater } = harness({ fetch: vi.fn(async () => Response.json(manifest(version))) })
+    await updater.refresh()
+    expect(updater.snapshot().latest).toBe('0.1.60')
+    version = '0.1.61'
+    await updater.refresh()
+    expect(updater.snapshot()).toMatchObject({ state: 'available', latest: '0.1.61' })
+    await updater.install()
+    expect(deps.prepare).toHaveBeenCalledWith(manifest('0.1.61'), expect.any(Function))
+  })
   it('says the app is current by the check time alone', async () => {
     const { deps, updater } = harness({ fetch: vi.fn(async () => Response.json(manifest('0.1.57'))) })
     await updater.refresh()

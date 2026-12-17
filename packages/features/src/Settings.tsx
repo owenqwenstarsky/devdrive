@@ -249,11 +249,20 @@ export function AppUpdateCard({
             {update.checked ? 'Last checked ' + when(update.checked) : 'Installed on this computer.'}
           </p>
         </div>
-        {(update.state === 'idle' || checking) && (
-          <button disabled={checking} onClick={send('check')}>
-            <RefreshCw /> {checking ? 'Checking…' : 'Check for Updates'}
-          </button>
-        )}
+        {/* Always offered; it waits while a check or download runs or an update waits to install. */}
+        <button
+          disabled={checking || update.state === 'downloading' || update.state === 'ready'}
+          title={
+            update.state === 'downloading'
+              ? 'Wait for the download to finish'
+              : update.state === 'ready'
+                ? 'Restart to install the downloaded update first'
+                : undefined
+          }
+          onClick={send('check')}
+        >
+          <RefreshCw /> {checking ? 'Checking…' : 'Check for Updates'}
+        </button>
       </div>
       <div className="stack">
         {current && (
