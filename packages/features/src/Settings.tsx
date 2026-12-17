@@ -25,7 +25,7 @@ import {
 } from 'lucide-react'
 import type { Props } from './App'
 import { action, bytes, type Desktop } from '../../contracts/src/client'
-import { Avatar, CopyField, Empty, Loading, when } from '../../ui/src/Parts'
+import { Avatar, CopyField, Empty, Loading, useInstanceOrigin, when } from '../../ui/src/Parts'
 import { MountSettings } from './mounts/MountSettings'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null }[]
@@ -103,7 +103,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
     [security, keys] = useState<Security>(),
     [code, out] = useState(''),
     [saved, save] = useState(false),
-    [sync, update] = useState<Awaited<ReturnType<Desktop['sync']>>>()
+    [sync, update] = useState<Awaited<ReturnType<Desktop['sync']>>>(),
+    origin = useInstanceOrigin()
   const load = async () => {
     if (admin) set(await action('admin'))
     else if (tab === 'sync') update(await window.desktop!.sync())
@@ -312,7 +313,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                     <p>Repositories are available at this address pattern.</p>
                   </div>
                 </div>
-                <CopyField value={location.origin + '/git/owner/project.git'} label="URL pattern" />
+                <CopyField value={origin + '/git/owner/project.git'} label="URL pattern" />
                 <p className="muted">
                   SSH access is configured on the server. People manage their own tokens and keys under
                   Security.
@@ -387,7 +388,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                       </label>
                       <dl className="kv" style={{ gridTemplateColumns: 'auto 1fr' }}>
                         <dt>Public URL</dt>
-                        <dd>{location.origin}</dd>
+                        <dd>{origin}</dd>
                         <dt>Registration</dt>
                         <dd>Invite only</dd>
                       </dl>

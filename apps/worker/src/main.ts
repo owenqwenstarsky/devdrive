@@ -1,4 +1,6 @@
 import { indexRevision } from './indexing'
+import { purgeItem } from './purge'
+import { TOMBSTONE } from '../../../packages/domain/src/drafts'
 import { randomUUID } from 'node:crypto'
 import { unlink } from 'node:fs/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -45,15 +47,13 @@ async function cleanup() {
         continue
       }
       if (await tx.upload.count({ where: { item: x.id, result: null } })) continue
-      const item = x.id
-      for (const r of await tx.revision.findMany({ where: { item } }))
-        if (r.key) await enqueue(tx, 'unlink', r.key)
-      await tx.comment.deleteMany({ where: { item } })
-      await tx.favorite.deleteMany({ where: { item } })
-      await tx.draft.deleteMany({ where: { item } })
-      await tx.item.delete({ where: { id: item } })
-      await tx.change.create({ data: { action: 'purge', actor: 'worker', item } })
+      await purgeItem(tx, x.id, (key) => enqueue(tx, 'unlink', key))
     }
+    // Saved and discarded drafts leave empty tombstones that block delayed writes; after a week no
+    // in-flight request can still arrive, so they are only clutter.
+    await tx.draft.deleteMany({
+      where: { body: TOMBSTONE, updated: { lt: new Date(Date.now() - 7 * day) } },
+    })
   })
 }
 async function tick() {

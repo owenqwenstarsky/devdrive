@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Desktop } from '../../../packages/contracts/src/client'
+import type { DesktopEditorCache } from '../../../packages/editors/src/collab/offline'
 const desktop: Desktop = {
   instance: () => ipcRenderer.invoke('drive', 'instance'),
   connect: (url) => ipcRenderer.invoke('drive', 'connect', url),
@@ -7,3 +8,13 @@ const desktop: Desktop = {
   sync: (folders, paused) => ipcRenderer.invoke('drive', 'sync', folders, paused),
 }
 contextBridge.exposeInMainWorld('desktop', desktop)
+// Native editor offline cache (drafts and pending live edits), validated in the main process.
+const editorCache: DesktopEditorCache = {
+  get: (account, item) => ipcRenderer.invoke('editor-cache', 'get', account, item),
+  put: (account, item, entry) => ipcRenderer.invoke('editor-cache', 'put', account, item, entry),
+  delete: (account, item, session) =>
+    ipcRenderer.invoke('editor-cache', 'delete', account, item, session),
+  list: (account) => ipcRenderer.invoke('editor-cache', 'list', account),
+  clear: (account) => ipcRenderer.invoke('editor-cache', 'clear', account),
+}
+contextBridge.exposeInMainWorld('desktopEditorCache', editorCache)

@@ -1,0 +1,1821 @@
+/* Slides editor styles.
+   Editor chrome is scoped under .editor-root[data-kind='slides']. The presentation overlay
+   (.sl-present), the presenter window body (.sl-presenter-doc) and print pages (.sl-print-root) are
+   portaled outside the editor root and carry their own scopes. Slide content is drawn in logical
+   1920×1080 units inside .sl-scene, scaled with a CSS transform. */
+
+/* ───────────────────────── Scene (shared renderer) ───────────────────────── */
+
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-scene-box {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-scene {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  transform-origin: 0 0;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  color: #000;
+  font-family: system-ui, sans-serif;
+  font-kerning: normal;
+  line-height: 1.2;
+  text-align: left;
+  isolation: isolate;
+  user-select: none;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-obj {
+  position: absolute;
+  box-sizing: border-box;
+  transform-origin: center;
+}
+/* Sized here as well as by its attributes: the app's `button svg` rule (17px icons) would otherwise
+   shrink shapes in thumbnails that sit inside buttons (layout list, layout rail). */
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-shape {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  stroke-width: 1;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-flow {
+  width: 100%;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-p {
+  position: relative;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-p a {
+  color: inherit;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-marker {
+  position: absolute;
+  top: 0;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-hint {
+  opacity: 0.5;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-hint-only {
+  align-items: center;
+  justify-content: center;
+  color: #666;
+  font-size: 28px;
+  text-transform: capitalize;
+  opacity: 0.7;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-img {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-img img {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
+  user-select: none;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-missing {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: repeating-linear-gradient(45deg, #e9e9ec 0 16px, #f4f4f6 16px 32px);
+  color: #555;
+  font-size: 24px;
+  text-align: center;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-line {
+  position: absolute;
+  overflow: visible;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-table {
+  width: 100%;
+  height: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root)
+  .sl-table
+  :is(td, th) {
+  padding: 0.2em 0.45em;
+  overflow: hidden;
+  border: 1px solid;
+  text-align: left;
+  vertical-align: middle;
+  overflow-wrap: break-word;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-chart {
+  position: absolute;
+  inset: 0;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc, .sl-print-root) .sl-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-laser {
+  position: absolute;
+  z-index: 10;
+  width: 30px;
+  height: 30px;
+  margin: -15px 0 0 -15px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ff3b30 0 35%, #ff3b3066 55%, #ff3b3000 72%);
+  box-shadow: 0 0 18px 6px #ff3b3055;
+  pointer-events: none;
+}
+
+/* ───────────────────────── Editor layout ───────────────────────── */
+
+.editor-root[data-kind='slides'] .sl-editor {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.editor-root[data-kind='slides'] .sl-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.editor-root[data-kind='slides'] .sl-viewport {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+  background: var(--sunken);
+}
+.editor-root[data-kind='slides'] .sl-stage-wrap {
+  position: relative;
+  flex: none;
+  margin: auto;
+}
+
+/* Stage */
+.editor-root[data-kind='slides'] .sl-stage {
+  position: relative;
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 6px 24px #0008;
+  outline: none;
+  cursor: default;
+  touch-action: none;
+  user-select: none;
+}
+.editor-root[data-kind='slides'] .sl-stage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+.editor-root[data-kind='slides'] .sl-stage.sl-dragging {
+  cursor: grabbing;
+}
+/* Objects can sit partly off the slide while editing; show them over the pasteboard. */
+.editor-root[data-kind='slides'] .sl-stage .sl-scene-box,
+.editor-root[data-kind='slides'] .sl-stage .sl-scene {
+  overflow: visible;
+}
+/* Hit-testing is geometric: scene content never takes pointer events (links don't navigate while editing). */
+.editor-root[data-kind='slides'] .sl-stage .sl-obj {
+  pointer-events: none;
+}
+.editor-root[data-kind='slides'] .sl-editor:not([data-readonly]) .sl-stage .sl-obj:not(.sl-empty) {
+  cursor: move;
+}
+.editor-root[data-kind='slides'] .sl-stage .sl-empty {
+  outline: calc(1.5px / var(--z, 1)) dashed #8a8d96;
+  outline-offset: calc(-1.5px / var(--z, 1));
+}
+
+/* Selection frame and handles (sizes are set inline in logical units). */
+.editor-root[data-kind='slides'] .sl-handles {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.editor-root[data-kind='slides'] .sl-frame {
+  position: absolute;
+  box-sizing: border-box;
+  outline-style: solid;
+  outline-color: var(--accent);
+  transform-origin: center;
+}
+.editor-root[data-kind='slides'] .sl-frame-multi {
+  outline-style: dashed;
+}
+.editor-root[data-kind='slides'] .sl-frame-locked {
+  outline-style: dashed;
+  outline-color: var(--muted);
+}
+.editor-root[data-kind='slides'] .sl-frame-crop {
+  outline-color: #fff;
+}
+.editor-root[data-kind='slides'] .sl-handle {
+  position: absolute;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: var(--accent);
+  border-radius: 18%;
+  background: #fff;
+  pointer-events: auto;
+}
+.editor-root[data-kind='slides'] .sl-handle-rotate {
+  border-radius: 50%;
+  cursor: grab;
+}
+.editor-root[data-kind='slides'] .sl-handle-end {
+  border-radius: 50%;
+  cursor: crosshair;
+}
+.editor-root[data-kind='slides'] .sl-rotate-stem {
+  position: absolute;
+  background: var(--accent);
+}
+.editor-root[data-kind='slides'] .sl-line-frame {
+  position: absolute;
+  overflow: visible;
+}
+.editor-root[data-kind='slides'] .sl-line-frame line {
+  stroke: var(--accent);
+  stroke-dasharray: 6 4;
+}
+.editor-root[data-kind='slides'] .sl-crop-ghost {
+  position: absolute;
+  box-sizing: border-box;
+  border-style: dashed;
+  border-color: #fff;
+  background: #ffffff14;
+  box-shadow: 0 0 0 1px #0006;
+  pointer-events: none;
+}
+.editor-root[data-kind='slides'] .sl-crop-bar {
+  position: absolute;
+  box-sizing: border-box;
+  border: calc(1px / var(--z, 1)) solid #fff;
+  border-radius: calc(2px / var(--z, 1));
+  background: #111;
+  pointer-events: auto;
+}
+.editor-root[data-kind='slides'] .sl-guides {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  overflow: visible;
+  pointer-events: none;
+}
+.editor-root[data-kind='slides'] .sl-guides line {
+  stroke: #ff3da5;
+}
+.editor-root[data-kind='slides'] .sl-guides .sl-gap line {
+  stroke: #24b3ff;
+}
+.editor-root[data-kind='slides'] .sl-marquee {
+  position: absolute;
+  z-index: 4;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+.editor-root[data-kind='slides'] .sl-drop-target {
+  position: absolute;
+  z-index: 2;
+  outline: calc(3px / var(--z, 1)) solid var(--info);
+  pointer-events: none;
+}
+
+/* Overlays: comments, find, overflow and collaborators. */
+.editor-root[data-kind='slides'] .sl-badge {
+  position: absolute;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 0;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--warning);
+  color: #1a1a1a;
+  font:
+    600 12px/1.4 system-ui,
+    sans-serif;
+  box-shadow: var(--shadow-sm);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.editor-root[data-kind='slides'] .sl-badge.is-active {
+  outline: 2px solid #fff;
+}
+/* Compact pills: keep their icons at the size they ask for rather than the app's 17px button icons. */
+.editor-root[data-kind='slides'] .sl-badge svg {
+  width: 12px;
+  height: 12px;
+}
+.editor-root[data-kind='slides'] .sl-slide-badge svg {
+  width: 13px;
+  height: 13px;
+}
+.editor-root[data-kind='slides'] .sl-slide-badge {
+  position: absolute;
+  top: -12px;
+  right: -12px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--warning);
+  color: #1a1a1a;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.editor-root[data-kind='slides'] .sl-slide-badge.is-active {
+  outline: 2px solid #fff;
+}
+.editor-root[data-kind='slides'] .sl-find-hit {
+  position: absolute;
+  z-index: 4;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: var(--warning);
+  border-radius: calc(4px / var(--z, 1));
+  background: #f5c26b22;
+  pointer-events: none;
+}
+.editor-root[data-kind='slides'] .sl-overflow-badge {
+  position: absolute;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--warning);
+  color: #1a1a1a;
+  box-shadow: var(--shadow-sm);
+  pointer-events: auto;
+}
+.editor-root[data-kind='slides'] .sl-peer {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  border-style: solid;
+  pointer-events: none;
+}
+.editor-root[data-kind='slides'] .sl-peer > span {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  padding: 1px 6px;
+  border-radius: 4px 4px 4px 0;
+  color: #fff;
+  font:
+    600 12px/1.4 system-ui,
+    sans-serif;
+  white-space: nowrap;
+  transform-origin: left bottom;
+}
+
+/* Inline text and table editing */
+.editor-root[data-kind='slides'] .sl-inline {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  outline: calc(1.5px / var(--z, 1)) solid var(--accent-line);
+  transform-origin: center;
+  pointer-events: auto;
+  cursor: text;
+  user-select: text;
+}
+.editor-root[data-kind='slides'] .sl-inline-edit {
+  min-height: 1em;
+  outline: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  caret-color: var(--accent);
+}
+.editor-root[data-kind='slides'] .sl-inline-edit ::selection {
+  background: #ff762f55;
+}
+.editor-root[data-kind='slides'] .sl-inline-edit .sl-p[data-marker]::before {
+  content: attr(data-marker);
+  position: absolute;
+  left: var(--mx, 0);
+}
+.editor-root[data-kind='slides'] .sl-table-edit {
+  background: #fff;
+}
+.editor-root[data-kind='slides'] .sl-table-edit table {
+  width: 100%;
+  height: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  color: #111;
+}
+.editor-root[data-kind='slides'] .sl-table-edit td {
+  padding: 0;
+  border: 1px solid #c8c9ce;
+}
+.editor-root[data-kind='slides'] .sl-table-edit input {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 0 0.45em;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.editor-root[data-kind='slides'] .sl-table-edit input:focus {
+  outline: calc(2px / var(--z, 1)) solid var(--accent);
+  outline-offset: calc(-2px / var(--z, 1));
+  box-shadow: none;
+}
+
+/* Animation preview on the stage */
+.editor-root[data-kind='slides'] .sl-motion-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  cursor: pointer;
+}
+.editor-root[data-kind='slides'] .sl-motion-stop {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  box-shadow: var(--shadow);
+}
+
+/* ───────────────────────── Filmstrip and layout rail ───────────────────────── */
+
+.editor-root[data-kind='slides'] .sl-filmstrip {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 222px;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+}
+.editor-root[data-kind='slides'] .sl-film-list {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+.editor-root[data-kind='slides'] .sl-film-inner {
+  position: relative;
+}
+.editor-root[data-kind='slides'] .sl-film-item {
+  position: absolute;
+  right: 10px;
+  left: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 3px 0;
+  outline: none;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+.editor-root[data-kind='slides'] .sl-film-num {
+  flex: none;
+  width: 22px;
+  padding-top: 2px;
+  color: var(--faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.editor-root[data-kind='slides'] .sl-film-item.is-active .sl-film-num {
+  color: var(--accent-text);
+}
+.editor-root[data-kind='slides'] .sl-film-thumb {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  border-radius: 4px;
+  outline: 1px solid var(--line-strong);
+  background: #fff;
+}
+.editor-root[data-kind='slides'] .sl-film-item:hover .sl-film-thumb {
+  outline-color: var(--muted);
+}
+.editor-root[data-kind='slides'] .sl-film-item.is-selected .sl-film-thumb {
+  outline: 2px solid var(--accent-line);
+}
+.editor-root[data-kind='slides'] .sl-film-item.is-active .sl-film-thumb {
+  outline: 2px solid var(--accent);
+}
+.editor-root[data-kind='slides'] .sl-film-item:focus-visible .sl-film-thumb {
+  box-shadow:
+    0 0 0 4px var(--accent-soft),
+    0 0 0 5px var(--accent);
+}
+.editor-root[data-kind='slides'] .sl-film-item.is-skipped .sl-scene-box {
+  opacity: 0.4;
+}
+.editor-root[data-kind='slides'] .sl-film-section {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #000b;
+  color: #fff;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-root[data-kind='slides'] .sl-film-skip {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  border-radius: 4px;
+  background: #000b;
+  color: #fff;
+}
+.editor-root[data-kind='slides'] .sl-film-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--warning);
+  color: #1a1a1a;
+  font-size: 11px;
+  font-weight: 600;
+}
+.editor-root[data-kind='slides'] .sl-film-badge.is-active {
+  outline: 2px solid #fff;
+}
+.editor-root[data-kind='slides'] .sl-film-peers {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  display: flex;
+  gap: 2px;
+}
+.editor-root[data-kind='slides'] .sl-film-peers > span {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid #fff;
+  border-radius: 50%;
+}
+.editor-root[data-kind='slides'] .sl-film-marker {
+  position: absolute;
+  right: 10px;
+  left: 28px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.editor-root[data-kind='slides'] .sl-film-new {
+  justify-content: center;
+  margin: 8px 10px 10px;
+}
+.editor-root[data-kind='slides'] .sl-master-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.editor-root[data-kind='slides'] .sl-master-rail ul {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  list-style: none;
+}
+.editor-root[data-kind='slides'] .sl-master-rail li > button {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  height: auto;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  text-align: left;
+}
+.editor-root[data-kind='slides'] .sl-master-rail li > button:hover {
+  background: var(--hover);
+}
+.editor-root[data-kind='slides'] .sl-master-rail li > button.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.editor-root[data-kind='slides'] .sl-master-rail li > button > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+.editor-root[data-kind='slides'] .sl-master-rail small {
+  color: var(--faint);
+}
+
+/* ───────────────────────── Speaker notes ───────────────────────── */
+
+/* A <section>: the app's `section` rule adds 16px block margins. */
+.editor-root[data-kind='slides'] .sl-notes {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.editor-root[data-kind='slides'] .sl-notes-split {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 8px;
+  outline: none;
+  cursor: row-resize;
+  touch-action: none;
+}
+.editor-root[data-kind='slides'] .sl-notes-split:hover,
+.editor-root[data-kind='slides'] .sl-notes-split:focus-visible {
+  background: linear-gradient(var(--accent-line), var(--accent-line)) center / 100% 2px no-repeat;
+}
+.editor-root[data-kind='slides'] .sl-notes-text {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 18px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+  resize: none;
+  outline: none;
+}
+.editor-root[data-kind='slides'] .sl-notes-text:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent-line);
+}
+.editor-root[data-kind='slides'] .sl-notes-text::placeholder {
+  color: var(--faint);
+}
+
+/* ───────────────────────── Status bar ───────────────────────── */
+
+.editor-root[data-kind='slides'] .sl-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.editor-root[data-kind='slides'] .sl-status-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warning);
+}
+.editor-root[data-kind='slides'] .sl-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ───────────────────────── Panels ───────────────────────── */
+
+.editor-root[data-kind='slides'] .sl-panel {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+}
+.editor-root[data-kind='slides'] .sl-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 14px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.editor-root[data-kind='slides'] .sl-section:last-child {
+  border-bottom: 0;
+}
+.editor-root[data-kind='slides'] .sl-section > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+.editor-root[data-kind='slides'] .sl-section h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.editor-root[data-kind='slides'] .sl-section > small {
+  color: var(--faint);
+  font-size: 12px;
+}
+.editor-root[data-kind='slides'] .sl-row {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 8px;
+}
+.editor-root[data-kind='slides'] .sl-row > small {
+  grid-column: 2;
+  color: var(--faint);
+  font-size: 12px;
+}
+.editor-root[data-kind='slides'] .sl-row-label {
+  color: var(--text-2);
+}
+.editor-root[data-kind='slides'] .sl-row-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+/* The app gives controls inside a <label> a 6px top margin (stacked form fields); these labels lay
+   their controls out in rows, where the margin pushes each control below its label. */
+.editor-root[data-kind='slides'] label :is(input, select, textarea) {
+  margin-top: 0;
+}
+.editor-root[data-kind='slides'] .sl-row-control > select,
+.editor-root[data-kind='slides'] .sl-row-control > input:not([type='checkbox'], [type='color']) {
+  flex: 1;
+  min-width: 0;
+}
+.editor-root[data-kind='slides'] .sl-grid2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 12px;
+}
+.editor-root[data-kind='slides'] .sl-grid2 .sl-row {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.editor-root[data-kind='slides'] .sl-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.editor-root[data-kind='slides'] .sl-number input {
+  width: 100%;
+  min-width: 48px;
+  max-width: 96px;
+  font-variant-numeric: tabular-nums;
+}
+.editor-root[data-kind='slides'] .sl-suffix {
+  color: var(--faint);
+  font-size: 12px;
+}
+.editor-root[data-kind='slides'] .sl-color {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.editor-root[data-kind='slides'] .sl-color input[type='color'] {
+  width: 36px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  cursor: pointer;
+}
+.editor-root[data-kind='slides'] .sl-color .is-on,
+.editor-root[data-kind='slides'] .sl-panel button[aria-pressed='true']:not(.primary) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.editor-root[data-kind='slides'] .sl-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.editor-root[data-kind='slides'] .sl-check input {
+  accent-color: var(--accent);
+}
+.editor-root[data-kind='slides'] .sl-inline-fields {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.editor-root[data-kind='slides'] .sl-toolrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+.editor-root[data-kind='slides'] .sl-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--line);
+}
+.editor-root[data-kind='slides'] .sl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.editor-root[data-kind='slides'] .sl-warn {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 12px;
+}
+.editor-root[data-kind='slides'] .sl-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: 12px;
+}
+.editor-root[data-kind='slides'] .sl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.editor-root[data-kind='slides'] .sl-field textarea {
+  width: 100%;
+  min-height: 64px;
+  box-sizing: border-box;
+  resize: vertical;
+}
+.editor-root[data-kind='slides'] .sl-mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.editor-root[data-kind='slides'] .sl-issues {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  margin: 0;
+  padding-left: 18px;
+  overflow: auto;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.editor-root[data-kind='slides'] .sl-issues button {
+  height: auto;
+  padding: 2px 4px;
+  text-align: left;
+  white-space: normal;
+}
+.editor-root[data-kind='slides'] .sl-empty-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Theme list */
+.editor-root[data-kind='slides'] .sl-theme-list,
+.editor-root[data-kind='slides'] .sl-layout-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.editor-root[data-kind='slides'] .sl-theme-list button,
+.editor-root[data-kind='slides'] .sl-layout-list li > button:first-child {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  height: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  font-size: 12px;
+  text-align: left;
+}
+.editor-root[data-kind='slides'] .sl-theme-list button[aria-pressed='true'],
+.editor-root[data-kind='slides'] .sl-layout-list li > button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.editor-root[data-kind='slides'] .sl-theme-list button > svg {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  color: var(--accent);
+}
+.editor-root[data-kind='slides'] .sl-theme-swatch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 52px;
+  padding: 0 10px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px #0002;
+}
+.editor-root[data-kind='slides'] .sl-theme-swatch b {
+  font-size: 20px;
+}
+.editor-root[data-kind='slides'] .sl-theme-swatch > span {
+  display: flex;
+  gap: 3px;
+}
+.editor-root[data-kind='slides'] .sl-theme-swatch i {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.editor-root[data-kind='slides'] .sl-layout-list li {
+  position: relative;
+}
+/* Layout thumbnails (Layouts panel and layout rail) are measured and scaled to this box's width. */
+.editor-root[data-kind='slides'] .sl-layout-thumb {
+  min-width: 0;
+  max-width: 100%;
+}
+.editor-root[data-kind='slides'] .sl-layout-list .sl-scene-box {
+  max-width: 100%;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.editor-root[data-kind='slides'] .sl-layout-add {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: var(--raised);
+  box-shadow: var(--shadow-sm);
+  opacity: 0;
+}
+.editor-root[data-kind='slides'] .sl-layout-list li:is(:hover, :focus-within) .sl-layout-add {
+  opacity: 1;
+}
+
+/* Animations */
+.editor-root[data-kind='slides'] .sl-anim-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.editor-root[data-kind='slides'] .sl-anim-add select {
+  flex: 1;
+  min-width: 0;
+}
+.editor-root[data-kind='slides'] .sl-anim-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.editor-root[data-kind='slides'] .sl-anim-list > li {
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+}
+.editor-root[data-kind='slides'] .sl-anim-list > li.is-selected {
+  border-color: var(--accent-line);
+}
+.editor-root[data-kind='slides'] .sl-anim-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.editor-root[data-kind='slides'] .sl-anim-step {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.editor-root[data-kind='slides'] .sl-anim-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-root[data-kind='slides'] .sl-anim-tools {
+  display: flex;
+}
+.editor-root[data-kind='slides'] .sl-anim-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* ───────────────────────── Dialogs ───────────────────────── */
+
+.editor-root[data-kind='slides'] .sl-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #0009;
+}
+.editor-root[data-kind='slides'] .sl-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(420px, 100%);
+  max-height: calc(100vh - 48px);
+  box-sizing: border-box;
+  padding: 16px 18px 18px;
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  box-shadow: var(--shadow-lg);
+}
+.editor-root[data-kind='slides'] .sl-dialog.is-wide {
+  width: min(780px, 100%);
+}
+.editor-root[data-kind='slides'] .sl-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.editor-root[data-kind='slides'] .sl-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.editor-root[data-kind='slides'] .sl-dialog p {
+  margin: 0;
+  color: var(--text-2);
+}
+.editor-root[data-kind='slides'] .sl-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.editor-root[data-kind='slides'] .sl-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: none;
+  margin: 0;
+}
+.editor-root[data-kind='slides'] .sl-form > label:not(.sl-check) {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.editor-root[data-kind='slides'] .sl-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--sunken);
+  color: var(--muted);
+}
+.editor-root[data-kind='slides'] .sl-search input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+}
+.editor-root[data-kind='slides'] .sl-search:focus-within {
+  border-color: var(--accent-line);
+}
+.editor-root[data-kind='slides'] .sl-image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.editor-root[data-kind='slides'] .sl-image-grid button {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  height: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+}
+.editor-root[data-kind='slides'] .sl-image-grid button:hover {
+  border-color: var(--accent-line);
+}
+.editor-root[data-kind='slides'] .sl-image-grid img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 4px;
+  background: repeating-conic-gradient(#ffffff10 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+  object-fit: contain;
+}
+.editor-root[data-kind='slides'] .sl-image-grid span {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ───────────────────────── Presentation (portaled to <body>) ───────────────────────── */
+
+.sl-present {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+  font: 14px/1.5 var(--font-geist-sans, system-ui, sans-serif);
+  user-select: none;
+}
+.sl-present:not(.show-controls),
+.sl-present.is-laser {
+  cursor: none;
+}
+.sl-present .sl-present-stage {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+}
+.sl-present .sl-audience,
+.sl-presenter-doc .sl-audience {
+  position: relative;
+  overflow: hidden;
+}
+:where(.sl-present, .sl-presenter-doc) .sl-audience-layer {
+  position: relative;
+}
+:where(.sl-present, .sl-presenter-doc) .sl-audience-layer.sl-tr-from {
+  position: absolute;
+  inset: 0;
+}
+.sl-present .sl-blank {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+.sl-present .sl-blank-black {
+  background: #000;
+}
+.sl-present .sl-blank-white {
+  background: #fff;
+}
+.sl-present .sl-present-end {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: #bbb;
+  font-size: 18px;
+}
+.sl-present .sl-present-end p {
+  margin: 0;
+}
+.sl-present .sl-present-controls {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid #ffffff26;
+  border-radius: 10px;
+  background: #000000d0;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 0.2s;
+  cursor: default;
+}
+.sl-present.show-controls .sl-present-controls,
+.sl-present .sl-present-controls:focus-within {
+  opacity: 1;
+}
+.sl-present .sl-present-controls button {
+  color: inherit;
+}
+.sl-present .sl-present-controls > span {
+  padding: 0 6px;
+}
+.sl-present .sl-present-time {
+  color: #ccc;
+}
+.sl-present .sl-present-note {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  z-index: 30;
+  max-width: min(640px, 90vw);
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: #000000d0;
+  color: #eee;
+  font-size: 13px;
+  translate: -50% 0;
+}
+.sl-present .sl-rehearse {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 30;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: #000000d0;
+  color: #eee;
+  font-variant-numeric: tabular-nums;
+}
+.sl-present .sl-present-notes {
+  position: absolute;
+  right: 16px;
+  bottom: 72px;
+  z-index: 30;
+  width: min(440px, 42vw);
+  max-height: 45vh;
+  box-sizing: border-box;
+  padding: 10px 14px 14px;
+  overflow: auto;
+  border: 1px solid #ffffff26;
+  border-radius: 10px;
+  background: #141517f2;
+  color: #f2f2f3;
+  cursor: auto;
+  user-select: text;
+}
+.sl-present .sl-present-notes header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: #a3a5ab;
+  font-size: 12px;
+}
+.sl-present .sl-present-notes button {
+  color: inherit;
+}
+.sl-present .sl-present-notes p {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+/* Presenter window (its <body> carries .sl-presenter-doc) */
+.sl-presenter-doc {
+  height: 100vh;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg, #0c0d0f);
+  color: var(--text, #f2f2f3);
+}
+.sl-presenter-doc .sl-presenter {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+.sl-presenter-doc .sl-presenter-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line, #2a2b2e);
+}
+.sl-presenter-doc .sl-presenter-timer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.sl-presenter-doc .sl-presenter-timer small {
+  color: var(--muted, #a3a5ab);
+  font-size: 14px;
+}
+.sl-presenter-doc .sl-presenter-main {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  min-height: 0;
+  padding: 16px;
+}
+/* Sections and the jump form: the app's `section` and `form` rules add 16px block margins (and make
+   forms stacked flex columns). */
+.sl-presenter-doc .sl-presenter-main section,
+.sl-presenter-doc .sl-jump {
+  margin: 0;
+}
+.sl-presenter-doc .sl-presenter-current {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+.sl-presenter-doc .sl-presenter-frame {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+}
+.sl-presenter-doc .sl-presenter-frame .sl-scene-box {
+  box-shadow: 0 0 0 1px var(--line, #2a2b2e);
+}
+.sl-presenter-doc .sl-presenter-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sl-presenter-doc .sl-presenter-nav button[aria-pressed='true'] {
+  border-color: var(--accent-line, #ff762f8c);
+  background: var(--accent-soft, #ff762f17);
+  color: var(--accent-text, #ff9a63);
+}
+.sl-presenter-doc .sl-jump {
+  display: flex;
+}
+.sl-presenter-doc .sl-jump input {
+  width: 96px;
+}
+.sl-presenter-doc .sl-presenter-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+}
+.sl-presenter-doc .sl-presenter-side h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 8px;
+  color: var(--muted, #a3a5ab);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.sl-presenter-doc .sl-presenter-side .sl-scene-box {
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--line, #2a2b2e);
+}
+/* Measured for the next-slide preview's width; its content must not widen it. */
+.sl-presenter-doc .sl-presenter-next,
+.sl-presenter-doc .sl-presenter-next-frame {
+  min-width: 0;
+}
+.sl-presenter-doc .sl-presenter-notes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* Narrow presenter windows (down to about 480px): the next slide and notes move below the current
+   slide, side by side. The previews are sized from the space they get (PresenterView). */
+@media (max-width: 760px) {
+  .sl-presenter-doc .sl-presenter-bar {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 8px 12px;
+  }
+  .sl-presenter-doc .sl-presenter-timer {
+    font-size: 18px;
+  }
+  .sl-presenter-doc .sl-presenter-main {
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+  }
+  .sl-presenter-doc .sl-presenter-side {
+    flex-direction: row;
+    gap: 12px;
+    min-width: 0;
+  }
+  .sl-presenter-doc .sl-presenter-next {
+    flex: 0 0 40%;
+  }
+}
+.sl-presenter-doc .sl-presenter-notes-text {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border-radius: var(--radius, 9px);
+  background: var(--panel, #141517);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.sl-presenter-doc .sl-empty-note {
+  color: var(--muted, #a3a5ab);
+}
+
+/* ───────────────────────── Motion ───────────────────────── */
+/* Individual transform properties (translate/scale/rotate) compose with an object's inline rotation. */
+
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim {
+  --fly: 0 1300px;
+  --wipe: inset(0 100% 0 0);
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+  animation-fill-mode: both;
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-dir-left {
+  --fly: -2100px 0;
+  --wipe: inset(0 100% 0 0);
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-dir-right {
+  --fly: 2100px 0;
+  --wipe: inset(0 0 0 100%);
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-dir-up {
+  --fly: 0 -1300px;
+  --wipe: inset(0 0 100% 0);
+}
+:is(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-dir-down {
+  --fly: 0 1300px;
+  --wipe: inset(100% 0 0 0);
+}
+
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-in-appear {
+  animation-name: sl-appear-in;
+  animation-timing-function: step-start;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-in-fade {
+  animation-name: sl-fade-in;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-in-fly {
+  animation-name: sl-fly-in;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-in-zoom {
+  animation-name: sl-zoom-in;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-in-spin {
+  animation-name: sl-spin-in;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-in-wipe {
+  animation-name: sl-wipe-in;
+  animation-timing-function: ease-out;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-in-pulse {
+  animation-name: sl-fade-in;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-out-appear {
+  animation-name: sl-appear-out;
+  animation-timing-function: step-end;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-out-fade {
+  animation-name: sl-fade-out;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-out-fly {
+  animation-name: sl-fly-out;
+  animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.3);
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-out-zoom {
+  animation-name: sl-zoom-out;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-out-spin {
+  animation-name: sl-spin-out;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-out-wipe {
+  animation-name: sl-wipe-out;
+  animation-timing-function: ease-in;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-out-pulse {
+  animation-name: sl-fade-out;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc)
+  .sl-anim:is(.sl-em-pulse, .sl-em-zoom) {
+  animation-name: sl-pulse;
+  animation-timing-function: ease-in-out;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim.sl-em-spin {
+  animation-name: sl-spin;
+  animation-timing-function: ease-in-out;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc)
+  .sl-anim:is(.sl-em-fade, .sl-em-appear, .sl-em-wipe, .sl-em-fly) {
+  animation-name: sl-blink;
+  animation-timing-function: ease-in-out;
+}
+
+@keyframes sl-appear-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes sl-appear-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes sl-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sl-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes sl-fly-in {
+  from {
+    translate: var(--fly);
+  }
+}
+@keyframes sl-fly-out {
+  to {
+    translate: var(--fly);
+  }
+}
+@keyframes sl-zoom-in {
+  from {
+    opacity: 0;
+    scale: 0.3;
+  }
+}
+@keyframes sl-zoom-out {
+  to {
+    opacity: 0;
+    scale: 0.3;
+  }
+}
+@keyframes sl-spin-in {
+  from {
+    opacity: 0;
+    rotate: -360deg;
+    scale: 0.2;
+  }
+}
+@keyframes sl-spin-out {
+  to {
+    opacity: 0;
+    rotate: 360deg;
+    scale: 0.2;
+  }
+}
+@keyframes sl-wipe-in {
+  from {
+    clip-path: var(--wipe);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@keyframes sl-wipe-out {
+  from {
+    clip-path: inset(0);
+  }
+  to {
+    clip-path: var(--wipe);
+  }
+}
+@keyframes sl-pulse {
+  50% {
+    scale: 1.12;
+  }
+}
+@keyframes sl-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+@keyframes sl-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* Slide transitions. Duration comes from the slide (inline animation-duration). */
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-tr {
+  animation-duration: 500ms;
+  animation-timing-function: cubic-bezier(0.25, 0.7, 0.25, 1);
+  animation-fill-mode: both;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-tr-fade {
+  animation-name: sl-fade-in;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-tr-slide,
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-tr-push {
+  animation-name: sl-tr-enter;
+}
+:where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-tr-zoom {
+  animation-name: sl-tr-zoom;
+}
+:where(.sl-present, .sl-presenter-doc) .sl-audience-layer.sl-tr-from {
+  animation-duration: 500ms;
+  animation-timing-function: cubic-bezier(0.25, 0.7, 0.25, 1);
+  animation-fill-mode: both;
+}
+:where(.sl-present, .sl-presenter-doc) .sl-audience-layer.sl-tr-from-push {
+  animation-name: sl-tr-leave;
+}
+/* In the editor the preview reveals in place so the work area doesn't scroll during the effect. */
+.editor-root[data-kind='slides'] .sl-stage-wrap:is(.sl-tr-slide, .sl-tr-push) {
+  animation-name: sl-tr-reveal;
+}
+@keyframes sl-tr-enter {
+  from {
+    translate: 100% 0;
+  }
+}
+@keyframes sl-tr-leave {
+  to {
+    translate: -100% 0;
+  }
+}
+@keyframes sl-tr-zoom {
+  from {
+    opacity: 0;
+    scale: 0.85;
+  }
+}
+@keyframes sl-tr-reveal {
+  from {
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    clip-path: inset(0 -100vw -100vh -100vw);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-anim,
+  :where(.editor-root[data-kind='slides'], .sl-present, .sl-presenter-doc) .sl-tr,
+  :where(.sl-present, .sl-presenter-doc) .sl-audience-layer.sl-tr-from {
+    animation-duration: 1ms !important;
+  }
+  .sl-present .sl-present-controls {
+    transition: none;
+  }
+}
+
+/* ───────────────────────── Printing (portaled to <body>) ───────────────────────── */
+
+.sl-print-root {
+  display: none;
+}
+@page sl-landscape {
+  size: landscape;
+}
+@media print {
+  body:has(> .sl-print-root) > :not(.sl-print-root) {
+    display: none !important;
+  }
+  /* The app paints html and body dark; that shows on paper when background graphics are printed. */
+  html:has(> body > .sl-print-root),
+  body:has(> .sl-print-root) {
+    background: #fff !important;
+  }
+  .sl-print-root {
+    display: block;
+    color: #000;
+    background: #fff;
+    font:
+      10pt/1.4 system-ui,
+      sans-serif;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  /* A <section>: the app's `section` rule adds 16px block margins. */
+  .sl-print-root .sl-print-page {
+    display: grid;
+    align-content: start;
+    justify-content: center;
+    gap: 8mm 4mm;
+    margin: 0;
+    break-after: page;
+  }
+  .sl-print-root .sl-print-page:last-child {
+    break-after: auto;
+  }
+  .sl-print-root .sl-print-page.per-1:not(.with-notes) {
+    page: sl-landscape;
+    align-content: center;
+    min-height: 90vh;
+  }
+  .sl-print-root .sl-print-slide {
+    display: flex;
+    flex-direction: column;
+    gap: 2mm;
+    margin: 0;
+    break-inside: avoid;
+  }
+  .sl-print-root .sl-print-page.with-notes:not(.per-1) .sl-print-slide {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 6mm;
+  }
+  .sl-print-root .sl-print-slide .sl-scene-box {
+    outline: 0.5pt solid #999;
+  }
+  .sl-print-root .sl-print-slide figcaption {
+    flex: 1;
+    min-width: 0;
+  }
+  .sl-print-root .sl-print-slide figcaption p {
+    margin: 1mm 0 0;
+    white-space: pre-wrap;
+  }
+}

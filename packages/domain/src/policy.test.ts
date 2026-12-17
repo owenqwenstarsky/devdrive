@@ -1,6 +1,9 @@
 import { describe, test, expect } from 'vitest'
 import {
   access,
+  canComment,
+  capabilities,
+  permits,
   archiveSafe,
   chain,
   fresh,
@@ -60,4 +63,68 @@ test('both reviewed heads must match', () => {
   reviewed('a', 'b', 'a', 'b')
   expect(() => reviewed('a', 'b', 'a', 'c')).toThrow()
   expect(() => reviewed('a', 'b', 'd', 'b')).toThrow()
+})
+describe('capabilities', () => {
+  const commentGrant: NodeInfo = { ...folder, grants: [{ user: 'b', edit: false, comment: true }] }
+  const commentChild = { ...child }
+  test('comment grants are inherited through folders', () => {
+    expect(canComment([commentChild, commentGrant], 'b')).toBe(true)
+    expect(canComment([child, folder], 'b')).toBe(false)
+    expect(canComment([{ ...child, grants: [{ user: 'c', edit: true }] }, folder], 'c')).toBe(true)
+    expect(canComment([child, { ...commentGrant, trashed: true }], 'b', true)).toBe(false)
+  })
+  test('view, comment, edit and owner tiers', () => {
+    expect(capabilities([child, folder], 'b')).toMatchObject({
+      view: true,
+      comment: false,
+      edit: false,
+      share: false,
+    })
+    expect(capabilities([child, commentGrant], 'b')).toMatchObject({
+      comment: true,
+      suggest: true,
+      edit: false,
+      accept: false,
+    })
+    const editor = capabilities([{ ...child, grants: [{ user: 'b', edit: true }] }, folder], 'b')
+    expect(editor).toMatchObject({ level: 2, edit: true, accept: true, comment: true, share: false })
+    expect(capabilities([child, folder], 'a')).toMatchObject({ level: 3, owner: true, share: true })
+    expect(capabilities([child, folder], 'stranger')).toMatchObject({
+      level: 0,
+      view: false,
+      present: false,
+    })
+  })
+  test('every entry point checks the right capability', () => {
+    const viewer = capabilities([child, folder], 'b')
+    const commenter = capabilities([child, commentGrant], 'b')
+    const editor = capabilities([{ ...child, grants: [{ user: 'b', edit: true }] }, folder], 'b')
+    const owner = capabilities([child, folder], 'a')
+    for (const op of ['detail', 'star', 'asset', 'discardDraft']) expect(permits(op, viewer)).toBe(true)
+    for (const op of [
+      'save',
+      'draft',
+      'comment',
+      'tag',
+      'rename',
+      'label',
+      'restoreVersion',
+      'share',
+      'trash',
+    ])
+      expect(permits(op, viewer)).toBe(false)
+    // Commenters reach save/draft only to propose suggestions; the content check limits them further.
+    expect(['comment', 'save', 'draft'].filter((op) => permits(op, commenter))).toEqual([
+      'comment',
+      'save',
+      'draft',
+    ])
+    expect(permits('rename', commenter)).toBe(false)
+    for (const op of ['save', 'draft', 'tag', 'rename', 'label', 'restoreVersion', 'comment'])
+      expect(permits(op, editor)).toBe(true)
+    for (const op of ['share', 'unshare', 'move', 'trash', 'copy', 'link']) {
+      expect(permits(op, editor)).toBe(false)
+      expect(permits(op, owner)).toBe(true)
+    }
+  })
 })

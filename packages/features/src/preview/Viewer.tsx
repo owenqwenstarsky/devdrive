@@ -141,7 +141,7 @@ export function Viewer({ x, s, go, refresh, run, share }: Open) {
                     className="small"
                     onClick={() =>
                       run(async () => {
-                        await action('restoreVersion', { id: x.id, base: v.number })
+                        await action('restoreVersion', { id: x.id, base: v.number, head: x.head })
                         await refresh()
                       })
                     }

@@ -1,5 +1,6 @@
 import { Check, Copy, LoaderCircle, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { COPY_FAILED, copyText, initialInstanceOrigin, instanceOrigin, selectText } from './platform'
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
   return (
@@ -31,28 +32,51 @@ export function Empty({
 }
 
 export function CopyField({ value, label }: { value: string; label: string }) {
-  const [copied, set] = useState(false)
+  const [status, set] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const code = useRef<HTMLElement>(null)
   useEffect(() => () => clearTimeout(timer.current), [])
+  const hint = status === 'copied' ? 'Copied' : status === 'failed' ? COPY_FAILED : undefined
   return (
     <div className="copy-field">
-      <code title={value}>{value}</code>
+      <code ref={code} title={value}>
+        {value}
+      </code>
       <button
         type="button"
         className="flat"
-        aria-label={copied ? 'Copied' : 'Copy ' + label}
-        title={copied ? 'Copied' : 'Copy'}
-        onClick={async () => {
-          await navigator.clipboard?.writeText(value)
-          set(true)
-          clearTimeout(timer.current)
-          timer.current = setTimeout(() => set(false), 1600)
+        aria-label={hint ?? 'Copy ' + label}
+        title={hint ?? 'Copy'}
+        onClick={() => {
+          // Start the copy inside the click so the browser still counts it as a user gesture.
+          void copyText(value).then((ok) => {
+            if (!ok) selectText(code.current)
+            set(ok ? 'copied' : 'failed')
+            clearTimeout(timer.current)
+            timer.current = setTimeout(() => set('idle'), ok ? 1600 : 6000)
+          })
         }}
       >
-        {copied ? <Check /> : <Copy />}
+        {status === 'copied' ? <Check /> : <Copy />}
       </button>
     </div>
   )
+}
+
+/**
+ * The instance's public origin (see platform.ts), resolved ahead of time so copy buttons can use it
+ * inside the click: an `await` before the clipboard write would lose the user gesture.
+ */
+export function useInstanceOrigin(): string {
+  const [origin, setOrigin] = useState(initialInstanceOrigin)
+  useEffect(() => {
+    let live = true
+    void instanceOrigin().then((o) => live && setOrigin(o))
+    return () => {
+      live = false
+    }
+  }, [])
+  return origin
 }
 
 export function Avatar({ name }: { name: string }) {

@@ -206,29 +206,35 @@ model Invitation {
 }
 
 model Item {
-  id        String     @id @default(uuid())
+  id        String         @id @default(uuid())
   owner     String
   parent    String?
   name      String
   kind      String
-  tags      String[]   @default([])
-  size      BigInt     @default(0)
-  head      Int        @default(0)
+  tags      String[]       @default([])
+  size      BigInt         @default(0)
+  head      Int            @default(0)
   trashed   DateTime?
-  updated   DateTime   @updatedAt
+  updated   DateTime       @updatedAt
   mount     String?
   revisions Revision[]
   grants    Grant[]
+  /// Opt-in simultaneous editing for native editor files.
+  live      Boolean        @default(false)
+  room      EditorRoom?
+  updates   EditorUpdate[]
 
   @@index([owner, parent])
   @@index([mount, parent])
 }
 
 model Grant {
-  item   String
-  user   String
-  edit   Boolean
-  target Item    @relation(fields: [item], references: [id], onDelete: Cascade)
+  item    String
+  user    String
+  edit    Boolean
+  /// Separate comment capability (view + comment and suggest). Edit implies comment.
+  comment Boolean @default(false)
+  target  Item    @relation(fields: [item], references: [id], onDelete: Cascade)
 
   @@id([item, user])
 }
@@ -249,19 +255,35 @@ model Revision {
   body    String?
   author  String
   created DateTime @default(now())
+  /// Optional version label (named versions).
+  label   String?
+  /// Native format version of body (null for legacy rows, which are v1).
+  format  Int?
+  /// Client idempotency key so retried saves don't create duplicate versions.
+  request String?
   target  Item     @relation(fields: [item], references: [id], onDelete: Cascade)
 
   @@id([item, number])
+  @@unique([item, request])
 }
 
 model Draft {
-  item    String
-  user    String
-  base    Int
-  body    String
-  updated DateTime @updatedAt
+  item     String
+  user     String
+  /// Editor session (one per tab/window). Pre-existing rows become the "legacy" session.
+  session  String   @default("legacy")
+  base     Int
+  body     String
+  /// Monotonic edit sequence within the session; stale writes are rejected.
+  sequence Int      @default(0)
+  /// Native format version of body.
+  format   Int      @default(1)
+  /// Human-readable device or browser label for recovery comparison.
+  device   String   @default("")
+  created  DateTime @default(now())
+  updated  DateTime @updatedAt
 
-  @@id([item, user])
+  @@id([item, user, session])
 }
 
 model Upload {
@@ -329,12 +351,83 @@ model MergeAttempt {
 }
 
 model Comment {
-  id      String   @id @default(uuid())
+  id         String    @id @default(uuid())
+  item       String
+  /// Legacy quote text or Git discussion key. Native editor threads use target.
+  anchor     String
+  /// Author handle (display). authorId is the stable user ID for new comments.
+  author     String
+  text       String
+  created    DateTime  @default(now())
+  /// Root comment ID for replies; null for thread roots.
+  thread     String?
+  authorId   String?
+  updated    DateTime?
+  resolved   DateTime?
+  resolvedBy String?
+  assignee   String?
+  mentions   String[]  @default([])
+  /// Versioned anchor target ({ v: 1, kind, ... }). Null means unplaced (legacy quote-only).
+  target     Json?
+  /// Head revision the comment was written against.
+  base       Int?
+  deleted    DateTime?
+
+  @@index([item, created])
+  @@index([thread])
+}
+
+/// Durable live-editing room state per native file.
+model EditorRoom {
+  item        String   @id
+  /// Incremented on restore so obsolete updates are rejected.
+  generation  Int      @default(1)
+  /// Last durable sequence number.
+  seq         Int      @default(0)
+  /// Revision the current generation was seeded from.
+  base        Int
+  /// Checked snapshot body at snapshotSeq (compaction point).
+  snapshot    String
+  snapshotSeq Int      @default(0)
+  /// Sequence of the last Save version checkpoint.
+  checkpoint  Int      @default(0)
+  updated     DateTime @updatedAt
+  target      Item     @relation(fields: [item], references: [id], onDelete: Cascade)
+}
+
+/// Sequenced live-editing updates after the room snapshot (recoverable update tail).
+model EditorUpdate {
+  item       String
+  generation Int
+  seq        Int
+  user       String
+  client     String
+  clientSeq  Int
+  ops        String
+  created    DateTime @default(now())
+  target     Item     @relation(fields: [item], references: [id], onDelete: Cascade)
+
+  @@id([item, generation, seq])
+  @@unique([item, generation, client, clientSeq])
+}
+
+/// Mention, reply and assignment notifications.
+model Notification {
+  id      String    @id @default(uuid())
+  user    String
   item    String
-  anchor  String
-  author  String
-  text    String
-  created DateTime @default(now())
+  comment String
+  kind    String
+  created DateTime  @default(now())
+  read    DateTime?
+
+  @@index([user, read])
+}
+
+/// Per-user notification preference: all, mentions or none.
+model Preference {
+  user   String @id
+  notify String @default("mentions")
 }
 
 model Change {

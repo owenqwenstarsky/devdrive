@@ -15,6 +15,10 @@ export type Item = {
   mount?: string | null
   /** When a mounted trash entry is permanently deleted; My Drive trash uses instance retention. */
   expires?: string | null
+  /** Comment capability (view + comment and suggest). Implied by level >= 2. */
+  comment?: boolean
+  /** Live (simultaneous) editing is on for this native file. */
+  live?: boolean
 }
 /** A mounted folder the current user can open. Level: Viewer 1, Editor 2, Administrator 3. */
 export type MountSummary = {
@@ -95,14 +99,151 @@ export type State = {
   cursor: number
   next: string | null
 }
+/** What the current person may do with an item. Server-computed; the client mirrors it. */
+export type Capabilities = {
+  level: number
+  view: boolean
+  /** Post comments and replies. */
+  comment: boolean
+  /** Propose changes (suggestions) for an editor to accept. */
+  suggest: boolean
+  edit: boolean
+  /** Accept or reject suggestions. */
+  accept: boolean
+  share: boolean
+  owner: boolean
+  copy: boolean
+  download: boolean
+  present: boolean
+}
+/** Stable position in a Docs tab: block ID plus character offset within that block's text. */
+export type RelPos = { block: string; offset: number }
+/** Versioned review anchor. Quote context lets a moved anchor be re-found without stealing duplicates. */
+export type CommentTarget =
+  | {
+      v: 1
+      kind: 'doc'
+      tab: string
+      from: RelPos
+      to: RelPos
+      quote: string
+      prefix: string
+      suffix: string
+    }
+  | { v: 1; kind: 'sheet'; tab: string; range: { r0: string; c0: string; r1: string; c1: string } }
+  | { v: 1; kind: 'slides'; slide: string; object?: string; quote?: string }
+export type CommentInfo = {
+  id: string
+  author: string
+  authorId?: string | null
+  text: string
+  /** Legacy quote text, 'Document', or a Git discussion key. */
+  anchor: string
+  created: string
+  updated?: string | null
+  thread?: string | null
+  resolved?: string | null
+  resolvedBy?: string | null
+  assignee?: string | null
+  mentions: string[]
+  target?: CommentTarget | null
+  base?: number | null
+  deleted?: string | null
+}
+export type DraftInfo = {
+  session: string
+  base: number
+  body: string
+  sequence: number
+  format: number
+  device: string
+  created: string
+  updated: string
+}
+export type RevisionInfo = {
+  number: number
+  created: string
+  size: number
+  digest?: string | null
+  /** Author handle. */
+  author?: string
+  label?: string | null
+  format?: number | null
+}
+/** Native format negotiation for this item's kind. */
+export type FormatInfo = {
+  /** Format version of the head revision (1 for legacy rows, 0 when empty). */
+  head: number
+  /** Version writes to this item must use: the kind's writer, never below the head's format. */
+  write: number
+  /** Versions this server accepts. */
+  read: number[]
+  /** Whether live sessions may start for this kind. */
+  collab: boolean
+}
+export type Member = { id: string; handle: string; email?: string; level: number; comment: boolean }
 export type Detail = {
   body?: string
   head: number
-  draft?: { body: string; base: number }
-  comments: { author: string; text: string; anchor: string }[]
-  grants: { email: string; edit: boolean }[]
-  revisions: { number: number; created: string; size: number; digest?: string }[]
+  /** Most recent draft for this person (legacy field kept for older callers). */
+  draft?: DraftInfo
+  /** Every draft this person has for the item, one per editor session. */
+  drafts?: DraftInfo[]
+  comments: CommentInfo[]
+  grants: { email: string; edit: boolean; comment?: boolean }[]
+  revisions: RevisionInfo[]
+  format?: FormatInfo
+  caps?: Capabilities
+  live?: boolean
+  /** People with access, for mentions and assignment. */
+  members?: Member[]
 }
+/** Draft write acknowledgement. `sequence` is the durable sequence for this session. */
+export type DraftAck = { session: string; sequence: number; updated: string }
+/** Response to save and restoreVersion: the updated item and the revision that holds the content. */
+export type SaveResult = Item & { revision: number; session?: string; sequence?: number | null }
+/** A Drive item resolved by ID (for example an image inserted into a document). */
+export type AssetInfo = {
+  id: string
+  name: string
+  kind: string
+  head: number
+  size: number
+  updated: string
+}
+/**
+ * Request fields for draft and save (see packages/domain/src/items.ts).
+ * draft:  { id, base, value, session, sequence, writer, device } -> DraftAck
+ * save:   { id, base, value, session, sequence, writer, request, label? } -> SaveResult
+ */
+export type WriteRequest = {
+  id: string
+  /** Revision the body was edited from. Saves require it to be the current head. */
+  base: number
+  value: string
+  session?: string
+  sequence?: number
+  /** Format version the client writes (FormatInfo.write). Omitted means 1. */
+  writer?: number
+  device?: string
+  /** Idempotency key: retrying a save with the same key returns the same revision. */
+  request?: string
+  label?: string
+}
+/** Typed error codes returned with failures. */
+export type ErrorCode =
+  | 'stale_head'
+  | 'stale_draft'
+  | 'writer_outdated'
+  | 'too_large'
+  | 'quota'
+  | 'storage_full'
+  | 'unavailable'
+  | 'forbidden'
+  | 'invalid'
+  | 'protected'
+  | 'conflict'
+  | 'generation'
 export type Desktop = {
   connect: (url: string) => Promise<string>
   instance: () => Promise<string>
@@ -123,10 +264,15 @@ export class RequestError extends Error {
   constructor(
     message: string,
     public status: number,
+    public code?: ErrorCode,
+    public details?: Record<string, unknown>,
   ) {
     super(message)
   }
 }
+/** True for failures where retrying the same request later may succeed. */
+export const retryable = (e: unknown) =>
+  !(e instanceof RequestError) || e.status >= 500 || e.status === 408 || e.status === 429
 export async function request<T>(path: string, b?: object, method = b ? 'POST' : 'GET'): Promise<T> {
   const res = await fetch(api(path), {
     method,
@@ -134,9 +280,32 @@ export async function request<T>(path: string, b?: object, method = b ? 'POST' :
     body: b instanceof Blob ? b : b ? JSON.stringify(b) : undefined,
     cache: 'no-store',
   })
-  const data = await res.json()
-  if (!res.ok) throw new RequestError(data.error || 'Request failed', res.status)
-  return data
+  // Proxies and crashed servers may answer with HTML or nothing; never let parsing hide the status.
+  const text = await res.text()
+  let data: { error?: unknown; code?: ErrorCode; details?: Record<string, unknown> } | undefined
+  try {
+    data = text ? JSON.parse(text) : undefined
+  } catch {
+    data = undefined
+  }
+  if (!res.ok)
+    throw new RequestError(
+      typeof data?.error === 'string' && data.error ? data.error : failure(res.status),
+      res.status,
+      data?.code,
+      data?.details,
+    )
+  if (data === undefined) throw new RequestError('Unexpected response from server', res.status)
+  return data as T
+}
+/** Message for a failure without a usable JSON body. */
+export function failure(status: number) {
+  if (status === 401) return 'Sign in to continue'
+  if (status === 413) return 'Request too large'
+  if (status === 429) return 'Too many requests. Try again shortly.'
+  if (status === 507) return 'Server storage is full'
+  if (status >= 500) return 'Server unavailable. Try again.'
+  return 'Request failed (' + status + ')'
 }
 export const action = <T = Item>(op: string, data: object = {}) => request<T>('items', { ...data, op })
 export const detail = (id: string, base?: number) => action<Detail>('detail', { id, base })
@@ -157,6 +326,33 @@ export async function snapshot() {
   }
   return s
 }
+/**
+ * Upload IDs kept in sessionStorage so a reload resumes the upload. Storage can be disabled or full
+ * (some private modes throw on access); the upload then simply starts over next time.
+ */
+const resumable = {
+  get(key: string) {
+    try {
+      return globalThis.sessionStorage?.getItem(key) ?? null
+    } catch {
+      return null
+    }
+  },
+  set(key: string, id: string) {
+    try {
+      globalThis.sessionStorage?.setItem(key, id)
+    } catch {
+      // Not resumable after a reload.
+    }
+  },
+  remove(key: string) {
+    try {
+      globalThis.sessionStorage?.removeItem(key)
+    } catch {
+      // Nothing stored.
+    }
+  },
+}
 export async function upload(
   file: File,
   parent: string | null,
@@ -166,7 +362,7 @@ export async function upload(
   conflict: Conflict | '' = '',
 ) {
   const key = JSON.stringify([scope, parent, x?.id, x?.head, file.name, file.size, file.lastModified])
-  let id = sessionStorage.getItem(key)
+  let id = resumable.get(key)
   if (!id) {
     id = (
       await request<{ id: string }>('uploads', {
@@ -177,7 +373,7 @@ export async function upload(
         base: x?.head,
       })
     ).id
-    sessionStorage.setItem(key, id)
+    resumable.set(key, id)
   }
   const path = 'uploads/' + id
   try {
@@ -188,10 +384,10 @@ export async function upload(
       progress(offset / file.size)
     }
     await request(path + (conflict ? '?conflict=' + conflict : ''), {})
-    sessionStorage.removeItem(key)
+    resumable.remove(key)
   } catch (e) {
     if (e instanceof RequestError && [404, 409].includes(e.status)) {
-      sessionStorage.removeItem(key)
+      resumable.remove(key)
       await request(path, undefined, 'DELETE').catch(() => {})
     }
     throw e

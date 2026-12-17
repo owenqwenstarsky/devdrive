@@ -23,7 +23,7 @@ export async function limited(r: Request, max: number) {
     size += value.length
     if (size > max) {
       await reader.cancel()
-      throw new Fault('Too large', 413)
+      throw new Fault('Too large', 413, 'too_large')
     }
     chunks.push(Buffer.from(value))
   }
@@ -49,7 +49,7 @@ export async function begin(user: string, input: unknown) {
     const folder = !node && parent ? await need(tx, user, parent, 2) : null
     check(!folder || folder.kind === 'folder')
     const owner = node?.owner ?? folder?.owner ?? user
-    check((await quota(tx, owner, BigInt(b.size))).allowed, 'Storage quota exceeded', 409)
+    check((await quota(tx, owner, BigInt(b.size))).allowed, 'Storage quota exceeded', 409, 'quota')
     return tx.upload.create({
       data: {
         user,
@@ -114,7 +114,7 @@ export async function transfer(user: string, id: string, verb: string, start: nu
       ? await need(tx, user, u.item, 2)
       : await tx.item.create({ data: { owner: u.owner, parent: u.parent, name: u.name, kind: 'file' } })
     fresh(u.base, target.head)
-    check((await quota(tx, u.owner, u.size, id)).allowed, 'Storage quota exceeded', 409)
+    check((await quota(tx, u.owner, u.size, id)).allowed, 'Storage quota exceeded', 409, 'quota')
     await link(temp, file(id)).catch((err) => {
       if (err.code !== 'EEXIST') throw err
     })
@@ -189,18 +189,21 @@ export function respond(
   if (range && (!m || start > end))
     return new Response(null, { status: 416, headers: { 'content-range': 'bytes */' + size } })
   const type = types[name.split('.').pop()!.toLowerCase()]
+  const inline = !!type && !p.has('save')
   const headers = new Headers({
     'content-type': type || 'application/octet-stream',
     'x-content-type-options': 'nosniff',
-    'content-security-policy': "sandbox; default-src 'none'",
     'cache-control': 'private,no-store',
     'accept-ranges': 'bytes',
     'content-length': String(end - start + 1),
     'content-disposition':
-      (type && !p.has('save') ? 'inline' : 'attachment') +
-      "; filename*=UTF-8''" +
-      encodeURIComponent(name),
+      (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(name),
   })
+  // Files are sandboxed documents if anything renders them as a page. Inline PDFs are the exception:
+  // the preview shows them in an iframe and browsers' PDF viewers refuse to run in a sandboxed
+  // document. nosniff keeps the declared type, so the file can't be reinterpreted as HTML.
+  if (!(inline && type === 'application/pdf'))
+    headers.set('content-security-policy', "sandbox; default-src 'none'")
   if (m) headers.set('content-range', 'bytes ' + start + '-' + end + '/' + size)
   return new Response(size ? (Readable.toWeb(open(start, end)) as ReadableStream) : null, {
     headers,

@@ -4,7 +4,7 @@
   "private": true,
   "main": "dist/main.cjs",
   "scripts": {
-    "bundle": "esbuild src/main.ts src/preload.ts --bundle --platform=node --external:electron --outdir=dist --out-extension:.js=.cjs && esbuild src/renderer.tsx --bundle --jsx=automatic --outfile=dist/renderer.js --loader:.png=file --loader:.woff2=file --asset-names=[name] && cp src/index.html dist/",
+    "bundle": "esbuild src/main.ts src/preload.ts --bundle --platform=node --external:electron --outdir=dist --out-extension:.js=.cjs && esbuild src/renderer.tsx --bundle --platform=browser --jsx=automatic --minify --keep-names --define:process.env.NODE_ENV=\\\"production\\\" --outfile=dist/renderer.js --loader:.png=file --loader:.woff2=file --asset-names=[name] && cp src/index.html dist/",
     "package": "pnpm bundle && electron-builder --mac"
   }
 }

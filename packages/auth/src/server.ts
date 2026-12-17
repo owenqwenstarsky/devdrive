@@ -18,16 +18,24 @@ function create() {
   return betterAuth({
     baseURL: origin(),
     // Enrollment assigns the Git handle. Profile updates must never change it.
-    user: { additionalFields: { handle: { type: 'string', required: true, input: false, unique: true } } },
+    user: {
+      additionalFields: { handle: { type: 'string', required: true, input: false, unique: true } },
+    },
     database: prismaAdapter(db, { provider: 'postgresql' }),
     emailAndPassword: { enabled: true, disableSignUp: true },
     rateLimit: { enabled: true, window: 60, max: 100 },
     plugins: [provider()],
   })
 }
-let singleton: ReturnType<typeof create> | undefined
-export const auth = () => (singleton ??= create())
-const attempts = new Map<string, number[]>()
+// Next.js can load this module once per route bundle. Keep the auth instance (and its in-memory
+// rate limiter) and the attempt counters on globalThis so every route shares one copy.
+const shared = globalThis as typeof globalThis & {
+  [k: symbol]: unknown
+}
+const AUTH = Symbol.for('devdrive.auth'),
+  ATTEMPTS = Symbol.for('devdrive.auth.attempts')
+export const auth = () => (shared[AUTH] ??= create()) as ReturnType<typeof create>
+const attempts = (shared[ATTEMPTS] ??= new Map<string, number[]>()) as Map<string, number[]>
 export function throttle(key: string, max = 12) {
   const now = Date.now(),
     entries = (attempts.get(key) ?? []).filter((t) => now - t < 60000)

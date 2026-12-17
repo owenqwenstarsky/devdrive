@@ -9,6 +9,11 @@ export const views = [
   'Trash',
 ]
 export const routes = ['files', 'repositories', 'recent', 'starred', 'shared', 'mounts', 'trash']
+/** Drive views an editor's Back can return to. */
+export const driveViews = ['files', 'repositories', 'recent', 'starred', 'shared', 'mounts']
+/** Native editor kinds (open in the focused editor workspace). */
+export const editorKinds = ['doc', 'sheet', 'slides']
+export const isEditorItem = (x: Pick<Item, 'kind'>) => editorKinds.includes(x.kind)
 export const link = (x: Item) =>
   '/' +
   ({ repo: 'repositories', folder: 'files', doc: 'docs', sheet: 'sheets', slides: 'slides' }[x.kind] ||

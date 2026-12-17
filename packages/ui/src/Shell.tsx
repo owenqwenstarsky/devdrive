@@ -84,6 +84,7 @@ export function Shell({
   tree,
   children,
   logout,
+  focused,
 }: {
   s: State
   go: Go
@@ -91,12 +92,15 @@ export function Shell({
   tree: () => void
   children: ReactNode
   logout: () => void
+  /** Focused editing: Drive navigation collapses so the editor gets the whole window. */
+  focused?: boolean
 }) {
   const [modal, set] = useState(''),
     [q, query] = useState('')
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (document.querySelector('dialog[open]')) return
+      // An editor shortcut (for example ⌘K for links) already handled this key.
+      if (e.defaultPrevented || document.querySelector('dialog[open]')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         set('Search')
@@ -143,54 +147,58 @@ export function Shell({
   }
   return (
     <>
-      <header
-        className="app-header"
-        style={s.instance.banner ? { backgroundImage: 'url(' + s.instance.banner + ')' } : {}}
-      >
-        <button className="flat home" onClick={() => go('/files')}>
-          <Brand name={s.instance.name} />
-        </button>
-        <button
-          className="end search"
-          aria-label="Search"
-          title="Search (⌘K)"
-          onClick={() => set('Search')}
+      {!focused && (
+        <header
+          className="app-header"
+          style={s.instance.banner ? { backgroundImage: 'url(' + s.instance.banner + ')' } : {}}
         >
-          <Search /> Search <kbd>⌘K</kbd>
-        </button>
-        <button
-          className="flat"
-          aria-label="Recent activity"
-          title="Recent activity"
-          onClick={() => set('Recent activity')}
-        >
-          <Bell />
-        </button>
-        <button
-          className="avatar"
-          aria-label="Account"
-          title={s.me.email}
-          onClick={() => set('Account')}
-        >
-          {s.me.handle.slice(0, 2).toUpperCase()}
-        </button>
-      </header>
-      <nav className="workspace-nav" aria-label="Workspace">
-        <button className="flat" onClick={tree} aria-label="Folders">
-          <Menu />
-        </button>
-        {pages(s).map(({ name, route, Icon }) => (
-          <button
-            key={route}
-            aria-current={route === view ? 'page' : undefined}
-            className={route === view ? 'active' : ''}
-            onClick={() => go('/' + route)}
-          >
-            <Icon />
-            {name}
+          <button className="flat home" onClick={() => go('/files')}>
+            <Brand name={s.instance.name} />
           </button>
-        ))}
-      </nav>
+          <button
+            className="end search"
+            aria-label="Search"
+            title="Search (⌘K)"
+            onClick={() => set('Search')}
+          >
+            <Search /> Search <kbd>⌘K</kbd>
+          </button>
+          <button
+            className="flat"
+            aria-label="Recent activity"
+            title="Recent activity"
+            onClick={() => set('Recent activity')}
+          >
+            <Bell />
+          </button>
+          <button
+            className="avatar"
+            aria-label="Account"
+            title={s.me.email}
+            onClick={() => set('Account')}
+          >
+            {s.me.handle.slice(0, 2).toUpperCase()}
+          </button>
+        </header>
+      )}
+      {!focused && (
+        <nav className="workspace-nav" aria-label="Workspace">
+          <button className="flat" onClick={tree} aria-label="Folders">
+            <Menu />
+          </button>
+          {pages(s).map(({ name, route, Icon }) => (
+            <button
+              key={route}
+              aria-current={route === view ? 'page' : undefined}
+              className={route === view ? 'active' : ''}
+              onClick={() => go('/' + route)}
+            >
+              <Icon />
+              {name}
+            </button>
+          ))}
+        </nav>
+      )}
       {children}
       {modal && (
         <Dialog

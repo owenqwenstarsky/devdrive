@@ -1,5 +1,15 @@
 import type { Tx } from '../../database/src/client'
-import { check, access, chain, mountLevel, mountedAccess } from './policy'
+import type { Member } from '../../contracts/src/client'
+import {
+  check,
+  access,
+  chain,
+  capabilities,
+  canComment,
+  mountLevel,
+  mountedAccess,
+  type NodeInfo,
+} from './policy'
 export async function path(tx: Tx, id: string) {
   const list = [],
     seen = new Set<string>()
@@ -19,6 +29,17 @@ export async function need(tx: Tx, user: string, id: string, level = 1, trash = 
   const effective = rows[0].mount ? await mountedLevel(tx, user, rows, trash) : access(rows, user, trash)
   check(effective >= level, 'Item unavailable', 404)
   return rows[0]
+}
+/**
+ * Load an item and the caller's capabilities; 404 when the caller cannot view it. Mounted items
+ * carry a reserved owner and no grants, so they never gain capabilities here; mounted commands
+ * are routed to the mounts domain before reaching this check.
+ */
+export async function capable(tx: Tx, user: string, id: string, trash = false) {
+  const rows = await path(tx, id)
+  const caps = capabilities(rows, user, trash)
+  check(caps.view, 'Item unavailable', 404)
+  return { item: rows[0], caps, path: rows }
 }
 /** The caller's level for a mount, re-read on every request so revocation applies at once. */
 export async function mountRole(tx: Tx, user: string, mount: string) {
@@ -56,6 +77,8 @@ export async function visible(tx: Tx, user: string, q = '') {
         parent: list.length > 1 && access(list.slice(1), user) ? x.parent : null,
         size: Number(x.size),
         level,
+        comment: canComment(list, user, true),
+        live: x.live,
         star: stars.has(x.id),
         // My Drive trash expiry follows instance retention and is derived by the client.
         expires: null as Date | null,
@@ -122,6 +145,31 @@ export async function mountedVisible(tx: Tx, user: string, stars: Set<string>, q
     })
   }
   return out
+}
+/** People with access through this path (owner plus grants up the folder chain), for mentions. */
+export function memberAccess(path: NodeInfo[]) {
+  if (!path.length) return []
+  const ids = new Set([path[0].owner, ...path.flatMap((x) => x.grants.map((g) => g.user))])
+  return [...ids].flatMap((id) => {
+    const caps = capabilities(path, id)
+    return caps.view ? [{ id, level: caps.level, comment: caps.comment }] : []
+  })
+}
+/** Resolve members to handles. Emails are shown only to people who can share (they manage access). */
+export async function members(tx: Tx, path: NodeInfo[], showEmail: boolean): Promise<Member[]> {
+  const list = memberAccess(path)
+  const users = new Map(
+    (
+      await tx.user.findMany({
+        where: { id: { in: list.map((m) => m.id) } },
+        select: { id: true, handle: true, email: true },
+      })
+    ).map((u) => [u.id, u]),
+  )
+  return list.flatMap((m) => {
+    const u = users.get(m.id)
+    return u ? [{ ...m, handle: u.handle, ...(showEmail && { email: u.email }) }] : []
+  })
 }
 export async function quota(tx: Tx, owner: string, extra: bigint, except?: string) {
   const user = await tx.user.findUniqueOrThrow({ where: { id: owner } })

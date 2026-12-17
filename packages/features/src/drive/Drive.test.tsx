@@ -30,6 +30,7 @@ const s: State = {
   usage: { max: 0, used: 0 },
 }
 const go = vi.fn()
+const run = vi.fn(async (fn: () => Promise<unknown>) => void (await fn()))
 let host: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 const find = (selector: string) => host.querySelector<HTMLElement>(selector)!
@@ -55,7 +56,7 @@ beforeEach(async () => {
           parts={['files']}
           tree={false}
           refresh={vi.fn()}
-          run={vi.fn()}
+          run={run}
           share={vi.fn()}
         />
       </Shell>,
@@ -67,6 +68,7 @@ afterEach(async () => {
   host.remove()
   localStorage.clear()
   go.mockClear()
+  run.mockClear()
 
   vi.unstubAllGlobals()
 })
@@ -117,4 +119,38 @@ it('reports empty search results and resets the search on close', async () => {
   expect(document.activeElement).toBe(find('.menu button'))
   await click('.menu button')
   expect(go).toHaveBeenCalledWith('/files')
+})
+it('creates a file from a template and opens it', async () => {
+  const original = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  onTestFinished(() => {
+    if (original) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', original)
+    else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+  })
+  const posts: Record<string, unknown>[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      posts.push(body)
+      if (body.op === 'create')
+        return Response.json({ ...s.items[0], id: 'n1', name: body.name, kind: body.kind, head: 0 })
+      return Response.json({ ...s.items[0], id: 'n1', kind: 'doc', head: 1 })
+    }),
+  )
+  const byText = (text: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(text))!
+  await act(() => byText('New').click())
+  await act(() => byText('From template').click())
+  const groups = [...host.querySelectorAll('.ed-templates section h3')].map((h) => h.textContent)
+  expect(groups).toEqual(['Document', 'Spreadsheet', 'Presentation'])
+  expect(byText('Blank document')).toBeTruthy()
+  await act(async () => byText('Project brief').click())
+  expect(posts[0]).toMatchObject({ op: 'create', name: 'Project brief', kind: 'doc' })
+  expect(posts[1]).toMatchObject({ op: 'save', id: 'n1', base: 0, sequence: 1, writer: 2 })
+  const saved = JSON.parse(String(posts[1].value))
+  expect(saved).toMatchObject({ version: 2, kind: 'doc' })
+  expect(go).toHaveBeenCalledWith('/docs/n1')
 })
