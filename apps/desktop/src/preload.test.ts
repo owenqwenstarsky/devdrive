@@ -1,0 +1,51 @@
+// @vitest-environment node
+// The preload bridge: the renderer only gets these two objects, and each method maps to exactly one
+// IPC channel and operation that the main process validates (see main.ts).
+import { expect, test, vi } from 'vitest'
+import type { Desktop } from '../../../packages/contracts/src/client'
+import type { DesktopEditorCache } from '../../../packages/editors/src/collab/offline'
+
+const exposed = vi.hoisted(() => new Map<string, unknown>())
+const invoke = vi.hoisted(() => vi.fn(async (...args: unknown[]) => args))
+vi.mock('electron', () => ({
+  contextBridge: { exposeInMainWorld: (key: string, api: unknown) => exposed.set(key, api) },
+  ipcRenderer: { invoke },
+}))
+
+await import('./preload')
+
+test('exposes only the desktop and editor cache bridges', () => {
+  expect([...exposed.keys()]).toEqual(['desktop', 'desktopEditorCache'])
+})
+
+test('desktop calls go through the drive channel', async () => {
+  const desktop = exposed.get('desktop') as Desktop
+  await desktop.instance()
+  await desktop.connect('https://drive.example')
+  await desktop.logout()
+  await desktop.sync(['f1'], true)
+  expect(invoke.mock.calls).toEqual([
+    ['drive', 'instance'],
+    ['drive', 'connect', 'https://drive.example'],
+    ['drive', 'logout'],
+    ['drive', 'sync', ['f1'], true],
+  ])
+})
+
+test('editor cache calls go through the editor-cache channel', async () => {
+  invoke.mockClear()
+  const cache = exposed.get('desktopEditorCache') as DesktopEditorCache
+  const entry = { session: 's', updated: 1 }
+  await cache.get('acct', 'item')
+  await cache.put('acct', 'item', entry)
+  await cache.delete('acct', 'item', 's')
+  await cache.list('acct')
+  await cache.clear('acct')
+  expect(invoke.mock.calls).toEqual([
+    ['editor-cache', 'get', 'acct', 'item'],
+    ['editor-cache', 'put', 'acct', 'item', entry],
+    ['editor-cache', 'delete', 'acct', 'item', 's'],
+    ['editor-cache', 'list', 'acct'],
+    ['editor-cache', 'clear', 'acct'],
+  ])
+})
