@@ -353,6 +353,22 @@ describe('updating from Settings', () => {
     expect(deps.prepare).not.toHaveBeenCalled()
     expect(dialogs(deps)).toEqual([])
   })
+  it('passes on download progress once per whole percent', async () => {
+    const { deps, updater } = harness({
+      prepare: vi.fn(async (_m, progress) => {
+        // A 300 MB release arrives in thousands of chunks.
+        for (let i = 1; i <= 5000; i++) progress(i / 5000)
+        return '/tmp/updates/0.1.60/unpacked/DevDrive.app'
+      }),
+    })
+    await updater.refresh()
+    const progress: number[] = []
+    deps.ui.changed = (s) =>
+      void (s.kind === 'downloading' && progress.push(Math.round(s.fraction * 100)))
+    await updater.install()
+    expect(progress).toEqual(Array.from({ length: 101 }, (_, i) => i))
+    expect(updater.state.kind).toBe('ready')
+  })
   it('does nothing out of turn', async () => {
     const { deps, updater } = harness()
     await updater.install()

@@ -249,11 +249,17 @@ export function createUpdater(deps: UpdaterDeps) {
       return set(state)
     }
     set({ kind: 'downloading', manifest, fraction: 0 })
+    let shown = 0
     let app: string
     try {
-      app = await deps.prepare(manifest, (fraction) =>
-        set({ kind: 'downloading', manifest, fraction: Math.min(1, fraction) }),
-      )
+      app = await deps.prepare(manifest, (fraction) => {
+        // Progress arrives for every network chunk, thousands per release. Each change rebuilds the
+        // tray menu and redraws Settings, so only a new whole percent is passed on.
+        const next = Math.min(1, fraction)
+        if (Math.round(next * 100) === Math.round(shown * 100)) return
+        shown = next
+        set({ kind: 'downloading', manifest, fraction: next })
+      })
     } catch (e) {
       const message = 'The update couldn’t be downloaded. ' + (e as Error).message
       if (quiet) problem = message
