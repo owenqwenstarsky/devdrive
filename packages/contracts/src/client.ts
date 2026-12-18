@@ -79,7 +79,13 @@ export type MountRow = {
     entries: number
     error: string | null
   } | null
-  capacity: { total: number; free: number } | null
+  /**
+   * The mount's capacity, what it uses and what's free (capacity minus usage, never more than the
+   * disk reports). Null until an administrator sets a capacity.
+   */
+  capacity: { total: number; used: number; free: number } | null
+  /** Capacity set by an administrator, in bytes. Null blocks writes. Absent on servers before 0.3. */
+  capacityBytes?: number | null
   indexed: number
   trashCount: number
   failed: number
@@ -95,16 +101,18 @@ export type MountRow = {
 export type MountAdmin = {
   roots: string[]
   mounts: MountRow[]
-  filesystems: { total: number; free: number; mounts: string[] }[]
+  /**
+   * One entry per mount with a capacity. Servers before 0.3 grouped mounts by host filesystem and
+   * reported the disk's own figures instead, without `used`.
+   */
+  filesystems: { total: number; used?: number; free: number; mounts: string[] }[]
 }
-export type Root = { name: string; available: boolean; writable: boolean; total?: number; free?: number }
+export type Root = { name: string; available: boolean; writable: boolean }
 export type Directory = {
   root: string
   path: string
   name: string
   writable: boolean
-  total?: number
-  free?: number
   mount: string | null
   blocked: string | null
   directories: { name: string; path: string; mount: string | null; blocked: string | null }[]

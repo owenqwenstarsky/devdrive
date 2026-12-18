@@ -9,6 +9,7 @@ import { Drive } from '../drive/Drive'
 import { collisions, crossing, destinations, filter, isRepository, link, targets } from '../drive/model'
 import { describe as transferText } from '../drive/Transfers'
 import { MountDialog } from './MountDialog'
+import { MountSettings } from './MountSettings'
 import { MountSync, describeSize } from './MountSync'
 
 const uploads = vi.hoisted(() => [] as unknown[][])
@@ -75,6 +76,17 @@ const button = (label: string) =>
   [...host.querySelectorAll<HTMLElement>('button')].find((b) =>
     b.textContent?.trim().startsWith(label),
   ) ?? null
+/** Sets a controlled field's value the way typing or choosing would. */
+const type = (el: HTMLInputElement, value: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+const choose = (el: HTMLSelectElement, value: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value)
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  })
 async function render(s: State, parts: string[], tree = false) {
   await act(async () =>
     root.render(
@@ -285,7 +297,7 @@ describe('registration wizard', () => {
   it('blocks overlapping directories, suggests a name and registers read-only by default', async () => {
     const calls: Record<string, unknown>[] = []
     const reply: Record<string, unknown> = {
-      roots: [{ name: 'media', available: true, writable: true, free: 100, total: 200 }],
+      roots: [{ name: 'media', available: true, writable: true }],
     }
     vi.stubGlobal(
       'fetch',
@@ -298,8 +310,6 @@ describe('registration wizard', () => {
             path: body.path,
             name: body.path ? body.path.split('/').at(-1) : 'media',
             writable: true,
-            free: 100,
-            total: 200,
             mount: body.path === 'taken' ? 'Existing' : null,
             blocked: null,
             directories: body.path
@@ -323,8 +333,16 @@ describe('registration wizard', () => {
     await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
     expect((find('input[maxlength="80"]') as HTMLInputElement).value).toBe('Movies')
     expect(text()).toContain('All administrators have access automatically')
+    // A capacity is required before going on.
+    expect((button('Next') as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    expect(text()).toContain('All administrators have access automatically')
+    await type(find('input[inputmode=decimal]') as HTMLInputElement, '2')
+    await choose(find('select[aria-label="Capacity unit"]') as HTMLSelectElement, String(1024 ** 4))
+    expect((button('Next') as HTMLButtonElement).disabled).toBe(false)
     await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
     expect(text()).toContain('DevDrive will never change files in this directory')
+    expect(text()).toContain('Capacity2 TB')
     await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
     expect(calls.at(-1)).toMatchObject({
       op: 'register',
@@ -333,6 +351,7 @@ describe('registration wizard', () => {
       name: 'Movies',
       writable: false,
       sync: true,
+      capacityBytes: 2 * 1024 ** 4,
       members: [],
     })
     expect(text()).toContain('Desktop sync')
@@ -381,8 +400,10 @@ describe('version settings', () => {
       versionShare: 10,
       versionBytes: 0,
       sync: true,
+      capacityBytes: 500 * 1024 ** 3,
     }
     await act(async () => root.render(<MountDialog edit={row} close={vi.fn()} done={vi.fn()} />))
+    expect((find('input[inputmode=decimal]') as HTMLInputElement).value).toBe('500')
     expect(text()).toContain('Version history')
     const count = find('input[max="1000"]') as HTMLInputElement
     await act(async () => {
@@ -403,6 +424,7 @@ describe('version settings', () => {
       versionCount: 5,
       versionDays: 30,
       versionShare: 10,
+      capacityBytes: 500 * 1024 ** 3,
     })
   })
 })
@@ -487,6 +509,7 @@ describe('desktop sync settings', () => {
       versionShare: 10,
       versionBytes: 0,
       sync: true,
+      capacityBytes: 3 * 1024 ** 4,
     }
     await act(async () => root.render(<MountDialog edit={edit} close={vi.fn()} done={vi.fn()} />))
     const toggle = [...host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')].find((i) =>
@@ -496,6 +519,98 @@ describe('desktop sync settings', () => {
     await click(toggle)
     await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
     expect(calls[0]).toMatchObject({ op: 'update', sync: false })
+  })
+})
+
+describe('capacity', () => {
+  const row = {
+    id: 'm',
+    name: 'Models',
+    root: 'models',
+    path: '',
+    item: 'root',
+    writable: true,
+    hidden: false,
+    watch: true,
+    retention: 30,
+    disabled: false,
+    available: true,
+    error: null,
+    seen: '2026-01-01T00:00:00Z',
+    checked: '2026-01-01T00:00:00Z',
+    scanned: null,
+    trashBytes: 0,
+    members: [],
+    scan: null,
+    capacity: null,
+    capacityBytes: null,
+    indexed: 0,
+    trashCount: 0,
+    failed: 0,
+    trashWarning: false,
+    links: false,
+    versions: true,
+    versionCount: 30,
+    versionDays: 30,
+    versionShare: 10,
+    versionBytes: 0,
+    sync: true,
+  }
+  it('a mount registered before capacities were required must get one before saving', async () => {
+    const calls: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_: string, init: RequestInit) => {
+        calls.push(JSON.parse(String(init.body)))
+        return Response.json({ ok: true })
+      }),
+    )
+    await act(async () => root.render(<MountDialog edit={row} close={vi.fn()} done={vi.fn()} />))
+    expect((button('Save changes') as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    expect(calls).toEqual([])
+    await type(find('input[inputmode=decimal]') as HTMLInputElement, '1.5')
+    await act(async () => (find('dialog form') as HTMLFormElement).requestSubmit())
+    expect(calls[0]).toMatchObject({ op: 'update', id: 'm', capacityBytes: 1.5 * 1024 ** 3 })
+  })
+  it('Administration flags mounts without a capacity and shows usage against it', async () => {
+    const list = {
+      roots: ['models'],
+      mounts: [
+        row,
+        {
+          ...row,
+          id: 'n',
+          name: 'Archive',
+          writable: false,
+          capacityBytes: 4 * 1024 ** 4,
+          capacity: { total: 4 * 1024 ** 4, used: 1024 ** 4, free: 3 * 1024 ** 4 },
+        },
+      ],
+      filesystems: [{ total: 4 * 1024 ** 4, used: 1024 ** 4, free: 3 * 1024 ** 4, mounts: ['Archive'] }],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(list)),
+    )
+    await act(async () =>
+      root.render(
+        <MountSettings
+          s={state([base], [], true)}
+          go={vi.fn()}
+          run={async (fn) => void (await fn())}
+          refresh={async () => {}}
+          adding={false}
+        />,
+      ),
+    )
+    await act(async () => {})
+    expect(text()).toContain(
+      'No capacity set. Edit this mount to set one; until then nobody can change files in it.',
+    )
+    // Only the mount without a capacity is flagged.
+    expect(text().match(/No capacity set/g)).toHaveLength(1)
+    expect(text()).toContain('1 TB used of 4 TB · 3 TB free')
   })
 })
 

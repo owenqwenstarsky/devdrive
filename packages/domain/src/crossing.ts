@@ -8,7 +8,7 @@ import { db, write, type Tx } from '../../database/src/client'
 import type { TransferInfo } from '../../contracts/src/client'
 import { event, need, path } from './access'
 import { stamp } from './attribution'
-import { check, Fault, isNativeKind } from './policy'
+import { check, checkMountWrites, Fault, isNativeKind } from './policy'
 
 export const transferOps = new Set(['copyTo', 'moveTo', 'transfers', 'transferCancel'])
 const NATIVE = new Set(['repo'])
@@ -84,7 +84,7 @@ export async function transferCommand(me: User, op: string, raw: Record<string, 
   check(!target || (target.kind === 'folder' && !target.trashed), 'Choose a folder', 400)
   if (target?.mount) {
     const m = await db.mount.findUniqueOrThrow({ where: { id: target.mount } })
-    check(m.writable, 'This mounted folder is read-only', 409)
+    checkMountWrites(m)
     check(m.available, 'This mounted folder is unavailable. Try again later.', 503)
   }
   if (target)
@@ -112,7 +112,7 @@ export async function transferCommand(me: User, op: string, raw: Record<string, 
       check(entry?.repo !== 'bare', 'Clone repositories instead of copying them', 400)
       if (kind === 'move') {
         check(x.id !== m.item, 'Move the mount itself in Administration', 400)
-        check(m.writable, 'Items in a read-only mounted folder can only be copied', 409)
+        checkMountWrites(m, 'Items in a read-only mounted folder can only be copied')
       }
     }
     check(!chain.some((n) => n.id === id), 'A folder can’t be copied into itself', 400)

@@ -10,6 +10,7 @@ import { mountLevel } from './policy'
 import { setup, user, type Who } from '../../storage/src/fixture'
 import type { MemoryFs } from '../../storage/src/memory'
 import { begin, download, transfer } from '../../storage/src/backend'
+import type { MountAdmin } from '../../contracts/src/client'
 
 let fs: MemoryFs
 const lib = '/mounts/media/library'
@@ -27,6 +28,7 @@ async function register(extra: object = {}): Promise<Summary> {
     root: 'media',
     path: 'library',
     name: 'Library',
+    capacityBytes: 1e12,
     writable: true,
     members: [
       { user: 'editor', edit: true },
@@ -73,8 +75,8 @@ async function put(who: Who, parent: string, name: string, body: string, conflic
 
 describe('roles', () => {
   test('administrators, editors and viewers follow the access table', () => {
-    const rw = { writable: true, disabled: false },
-      ro = { writable: false, disabled: false }
+    const rw = { writable: true, disabled: false, capacityBytes: 1e12 },
+      ro = { writable: false, disabled: false, capacityBytes: 1e12 }
     expect(mountLevel(rw, null, true)).toBe(3)
     expect(mountLevel(rw, { edit: true }, false)).toBe(2)
     expect(mountLevel(rw, { edit: false }, false)).toBe(1)
@@ -82,6 +84,9 @@ describe('roles', () => {
     expect(mountLevel(ro, null, true)).toBe(1)
     expect(mountLevel(ro, { edit: true }, false)).toBe(1)
     expect(mountLevel({ ...rw, disabled: true }, null, true)).toBe(0)
+    // Without a capacity nobody can change files, administrators included.
+    expect(mountLevel({ ...rw, capacityBytes: null }, null, true)).toBe(1)
+    expect(mountLevel({ ...rw, capacityBytes: null }, { edit: true }, false)).toBe(1)
   })
   test('members and administrators see the mount, others do not', async () => {
     const m = await register()
@@ -175,6 +180,66 @@ describe('registration', () => {
     expect(memory.tables.mountedEntry).toEqual([])
     expect(fs.text(lib + '/photos/cat.png')).toBe('png')
     expect(fs.names(lib + '/.devdrive/trash')).toHaveLength(1)
+  })
+})
+
+describe('capacity', () => {
+  const list = async () => (await manage(admin, { op: 'list' })) as unknown as MountAdmin
+  test('registering needs a positive capacity', async () => {
+    await expect(register({ capacityBytes: undefined })).rejects.toThrow(/capacityBytes/)
+    await expect(register({ capacityBytes: 0 })).rejects.toThrow(/capacityBytes/)
+    expect(memory.tables.mount).toEqual([])
+  })
+  test('a mount without one is read-only for everyone until an administrator sets it', async () => {
+    const m = await register()
+    // Mounts registered before capacities were required have none after the migration.
+    memory.tables.mount[0].capacityBytes = null
+    expect((await mountsFor(memory.db, admin))[0]).toMatchObject({ writable: false, level: 1 })
+    // Refused like any write to a read-only mount: nobody has edit access.
+    await expect(put('admin', m.item, 'a.txt', 'abc')).rejects.toThrow('Item unavailable')
+    await expect(put('editor', m.item, 'a.txt', 'abc')).rejects.toThrow('Item unavailable')
+    expect((await list()).mounts[0]).toMatchObject({ capacity: null, capacityBytes: null })
+    expect((await list()).filesystems).toEqual([])
+    await manage(admin, { op: 'update', id: m.id, capacityBytes: 1e9 })
+    expect((await mountsFor(memory.db, admin))[0]).toMatchObject({ writable: true, level: 3 })
+    await put('editor', m.item, 'a.txt', 'abc')
+    expect(fs.text(lib + '/a.txt')).toBe('abc')
+  })
+  test('uploads past the capacity are refused; usage is what DevDrive has recorded', async () => {
+    const m = await register({ capacityBytes: 20 })
+    await ls('admin', m.item) // Indexes notes.txt (5 bytes).
+    await put('editor', m.item, 'a.txt', '1234567890')
+    await expect(put('editor', m.item, 'b.txt', '123456')).rejects.toThrow(
+      'Not enough space in this mounted folder',
+    )
+    await put('editor', m.item, 'b.txt', '12345')
+    const { mounts, filesystems } = await list()
+    expect(mounts[0].capacity).toEqual({ total: 20, used: 20, free: 0 })
+    expect(filesystems).toEqual([{ total: 20, used: 20, free: 0, mounts: ['Library'] }])
+  })
+  test('free space never exceeds what the disk reports', async () => {
+    const m = await register({ capacityBytes: 1e15 })
+    fs.devices.get('1')!.free = 3
+    await expect(put('editor', m.item, 'a.txt', 'abcd')).rejects.toThrow(
+      'Not enough space in this mounted folder',
+    )
+    expect((await list()).mounts[0].capacity).toMatchObject({ total: 1e15, free: 3 })
+  })
+  test('a smaller capacity applies version limits right away', async () => {
+    const m = await register()
+    memory.tables.job = memory.tables.job.filter((j) => j.type !== 'mount-versions')
+    await manage(admin, { op: 'update', id: m.id, capacityBytes: 2e12 })
+    expect(memory.tables.job.filter((j) => j.type === 'mount-versions')).toEqual([])
+    await manage(admin, { op: 'update', id: m.id, capacityBytes: 1e9 })
+    expect(memory.tables.job.filter((j) => j.type === 'mount-versions')).toHaveLength(1)
+  })
+  test('choosing a directory no longer shows the disk’s own figures', async () => {
+    const roots = (await manage(admin, { op: 'roots' })) as object[]
+    expect(roots[0]).not.toHaveProperty('free')
+    expect(roots[0]).not.toHaveProperty('total')
+    const dir = await manage(admin, { op: 'directories', root: 'media' })
+    expect(dir).not.toHaveProperty('free')
+    expect(dir).not.toHaveProperty('total')
   })
 })
 
@@ -309,6 +374,7 @@ describe('file operations', () => {
       root: 'storage',
       path: 'other',
       name: 'Other',
+      capacityBytes: 1e12,
       writable: true,
     })) as Summary
     const note = await child('admin', m.item, 'notes.txt')

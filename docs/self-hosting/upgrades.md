@@ -63,3 +63,15 @@ Desktop apps from 0.2 need a 0.2 server. Update the server first. Older desktop 
 ## Sites (migration 0008)
 
 Migration `0008_sites` adds the `Site` and `SiteVersion` tables and an `Instance.sites` column that defaults to on. It only adds things, so it's safe on a live install and needs no manual step. Nothing changes until an operator sets `COMPOSE_PROFILES=sites` and `SITES_URL`; see [Sites](sites.md). The `sites` service reuses the worker image, so `scripts/update` updates it with the rest of the release. Desktop apps of any version keep working: the Sites section appears only when the server reports a sites address.
+
+## Mount registration fix (migration 0010)
+
+Migration `0010_mount_item_owner` removes a database rule that required every item's owner to be an account. Mounted folders own their items, so before this migration every **Register mount** failed with "Operation unavailable" on PostgreSQL. It changes no data and needs no manual step.
+
+## Mount capacity (migration 0011, release 0.3)
+
+Migration `0011_mount_capacity` adds a capacity to each mounted folder. DevDrive no longer trusts the free space a filesystem reports, because some setups report the wrong figures (Docker Desktop on macOS reports its VM's disk). Instead, an administrator sets each mount's capacity, and DevDrive measures usage from its own records. See [Capacity](mounted-folders.md#capacity).
+
+**Manual step:** existing mounts start without a capacity. Until an administrator sets one, nobody can change files in them, administrators included, though browsing, downloads, comments and desktop sync downloads keep working. After updating, open **Administration → Storage → Mounted folders**, choose **Edit** on each mount marked **No capacity set**, enter its capacity and save.
+
+Release 0.3 changes the mount administration API, so desktop apps older than 0.3 warn their users to update, and 0.3 desktop apps warn when the server is older than 0.3.

@@ -36,8 +36,8 @@ New files are created with mode 0644. Replaced files keep the original file's mo
 
 Open **Administration → Storage → Mounted folders → Add mount**, or use **Add mount** in the Drive sidebar.
 
-1. Choose a directory inside a configured root. The picker shows availability, free space and whether the location is writable.
-2. Set a display name, the access mode, hidden files, automatic updates, trash retention (30 days by default), version history (on, 30 versions, 30 days and 10% of the disk by default), **Allow public links** (off by default) and **Allow desktop sync** (on by default). DevDrive refuses **Read and write** when the container cannot write to the directory.
+1. Choose a directory inside a configured root. The picker shows availability and whether the location is writable.
+2. Set a display name, the access mode, the [capacity](#capacity) (required), hidden files, automatic updates, trash retention (30 days by default), version history (on, 30 versions, 30 days and 10% of the capacity by default), **Allow public links** (off by default) and **Allow desktop sync** (on by default). DevDrive refuses **Read and write** when the container cannot write to the directory.
 3. Add members as Viewer or Editor. Editors require writable mode. Administrators always have access and are not listed.
 4. Review and confirm. The folder opens immediately while the worker indexes metadata in the background.
 
@@ -61,6 +61,18 @@ Read-only mode blocks writes for everyone, including administrators. Access is c
 
 See [Compared with My Drive](#compared-with-my-drive) for what works differently. Mounted content does not count toward personal quotas. Copies into My Drive count toward the quota of the person who owns the destination folder.
 
+### Capacity
+
+Every mount needs a capacity: the most it may hold, in GB or TB. DevDrive asks for it because the free space a filesystem reports isn't always true. Docker Desktop on macOS, for example, reports the size of its virtual machine's disk rather than the Mac's.
+
+- **Usage** is what DevDrive has recorded in the mount: indexed files (trashed ones included, since trash stays on the same disk), kept versions and uploads in progress. Files the worker hasn't indexed yet aren't counted, so usage is complete only after the first full scan.
+- **Free space** is the capacity minus usage, but never more than the disk itself reports free, so a disk that really is full still stops writes.
+- **Uploads and copies in** are refused when they don't fit. Saving a document, duplicating within a mount and creating new files aren't checked in advance; if the disk itself fills up they fail with the disk's own error.
+- **The version history cap and the trash warning** are shares of the capacity.
+- **Without a capacity**, nobody can change files in the mount, administrators included. Browsing, downloads, comments and desktop sync downloads still work. Mounts registered before capacities were required start this way; choose **Edit** in Administration to set one.
+
+Read-only mounts need a capacity too. For them it only sets the figures Administration shows.
+
 **Unregistering never deletes host files.** It removes DevDrive metadata, grants, stars, trash records, comments, notifications, search index entries and public links. The `.devdrive` directory, including any trashed files, remains on the host for the operator to inspect or remove.
 
 ## Documents and version history
@@ -82,7 +94,7 @@ If the file was deleted or replaced on the host, only Save as a copy is offered.
 Versions live in `.devdrive/versions/<item-id>/` on the mounted filesystem. They follow the item through renames, moves and trash, and are permanently deleted with it. Cross-storage copies and moves take only the current version. Each mount has its own limits under **Version history** in its settings:
 
 - Up to 30 unnamed versions per file, each kept for up to 30 days. Named versions are exempt from both limits.
-- A total cap of 10% of the filesystem (0 means no cap). When a save would exceed it, the oldest unnamed versions are removed first. If the cap still can't be met, the replaced content goes to mounted trash instead, so nothing is lost silently.
+- A total cap of 10% of the mount's [capacity](#capacity) (0 means no cap). When a save would exceed it, the oldest unnamed versions are removed first. If the cap still can't be met, the replaced content goes to mounted trash instead, so nothing is lost silently.
 - Turning version history off sends replaced content to trash.
 
 The worker applies the limits hourly while a mount is writable and online, and right away when an administrator tightens them. Administration shows the space versions use. Only administrators can delete an individual version.
@@ -113,7 +125,7 @@ Public links are off for every mount until an administrator turns on **Allow pub
 
 **Copy to…** and **Move to…** accept any writable destination: a My Drive folder or a mounted folder. Dragging an item onto a folder in another storage location starts a copy. Moves within one mount, or within My Drive, stay instant. Anything that crosses storage runs as a background transfer in the worker. Choose **Keep both**, **Replace** or **Skip** for name conflicts at the destination, as with uploads.
 
-A transfer first plans every file and folder, then checks free space on the destination mount or the destination owner's quota. It copies each file through staging (`.devdrive/uploads` on a mount), verifies the SHA-256 of the copy and confirms the source did not change, then places it. A move trashes the originals only after every file has been copied and verified. Originals go to DevDrive trash on their own storage, so a move can be undone by restoring them. Access is checked again for every slice of work. Progress appears at the top of Drive, where the person who started a transfer can cancel it. Canceling or a failure removes partial copies.
+A transfer first plans every file and folder, then checks free space on the destination mount (see [Capacity](#capacity)) or the destination owner's quota. It copies each file through staging (`.devdrive/uploads` on a mount), verifies the SHA-256 of the copy and confirms the source did not change, then places it. A move trashes the originals only after every file has been copied and verified. Originals go to DevDrive trash on their own storage, so a move can be undone by restoring them. Access is checked again for every slice of work. Progress appears at the top of Drive, where the person who started a transfer can cancel it. Canceling or a failure removes partial copies.
 
 Copying out of a read-only mount is allowed. Moving out of one, moving a mount's root folder and copying repositories into a mount are refused. Folders that contain them are skipped for copies and refused for moves. Git repositories found in a mount follow the same rule: a copy of a work tree takes its files but not its Git history, a bare repository is skipped (clone it instead), and moving either to other storage is refused so the history is never sent to trash. Documents, spreadsheets and presentations copied into a mount become `.devdoc`, `.devsheet` and `.devslides` files. Copied out to My Drive, they are validated and become ordinary DevDrive documents.
 
@@ -162,7 +174,7 @@ Git access needs the git service bind described in [Configure storage roots](#co
 
 When an upload, move, copy or restore meets an existing name, DevDrive asks the user to **Keep both** (the default, adding ` (1)`), **Replace** or **Skip**. Replace never overwrites in place. The existing file moves to DevDrive trash and the new file is placed atomically. **Upload new version** on a file keeps the replaced content in version history instead. DevDrive refuses a change if the file changed on the host since it was last listed. The user can then refresh and retry.
 
-Trash moves entries into `.devdrive/trash/<entry-id>/` on the same filesystem and records the original location, actor, time and expiry. If the move fails, the original stays where it was and the user sees the error. Trash shows My Drive and mounted entries together. Use the location filter to narrow it, and check each entry's deletion date. Restore returns an entry to its original folder and recreates missing parents. Users can also choose another folder. The worker permanently deletes expired entries using each mount's retention. Expiry pauses while a mount is offline, read-only or disabled. Administration warns when trash exceeds 10% of a mount's filesystem. Files deleted outside DevDrive bypass this trash.
+Trash moves entries into `.devdrive/trash/<entry-id>/` on the same filesystem and records the original location, actor, time and expiry. If the move fails, the original stays where it was and the user sees the error. Trash shows My Drive and mounted entries together. Use the location filter to narrow it, and check each entry's deletion date. Restore returns an entry to its original folder and recreates missing parents. Users can also choose another folder. The worker permanently deletes expired entries using each mount's retention. Expiry pauses while a mount is offline, read-only or disabled. Administration warns when trash exceeds 10% of a mount's capacity. Files deleted outside DevDrive bypass this trash.
 
 ## External changes and outages
 
@@ -176,7 +188,7 @@ Interrupted operations, saves included, are recorded before they touch the host.
 
 ## Storage and backups
 
-Administration shows each mount's filesystem capacity, deduplicated when several mounts share a filesystem, plus trash and version history usage per mount. Mounted capacity is separate from My Drive quotas.
+Administration shows each mount's [capacity](#capacity), usage and free space, plus trash and version history usage per mount. Mounted capacity is separate from My Drive quotas.
 
 The DevDrive backup (`scripts/backup`) captures mount registrations, grants, stars, tags, trash records and other metadata in PostgreSQL. It **does not** copy host files, `.devdrive` trash, `.devdrive/versions` or upload staging. Version history lives on the host, so host backups of the mounted directory carry it, as long as they include `.devdrive`. Version records in PostgreSQL point to those files; a version whose file is missing after a restore shows as unavailable. Back up mounted directories with host tools on their own schedule. After restoring DevDrive, mount the same host directories at the same container paths. Then trust each filesystem that reports an unexpected identity, and rescan.
 
@@ -196,7 +208,7 @@ The DevDrive backup (`scripts/backup`) captures mount registrations, grants, sta
 | **Move to…** and **Copy to…** folder list | Every folder                                 | Mount roots and the mounted folders already opened                                                      |
 | Desktop sync                              | Top-level folders                            | A whole mount or any folder inside it; Editors upload, deletions never propagate                        |
 | Git repositories                          | Create, push, merge queue, releases, protection | Existing repositories only: browse and clone, read-only                                              |
-| Storage limits                            | Personal quota                               | The host filesystem's free space                                                                        |
+| Storage limits                            | Personal quota                               | The mount's capacity, and never more than the host filesystem's free space                              |
 | Backups                                   | `scripts/backup` includes files              | Host tools; `scripts/backup` covers metadata only                                                       |
 
 Not yet available in mounted folders, and planned as future work:

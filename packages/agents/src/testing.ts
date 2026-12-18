@@ -157,6 +157,7 @@ export async function mount(): Promise<Summary> {
     root: 'media',
     path: 'library',
     name: 'Library',
+    capacityBytes: 1e12,
     writable: true,
     members: [
       { user: 'editor', edit: true },

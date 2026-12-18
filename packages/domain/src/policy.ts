@@ -144,11 +144,27 @@ export function page<T extends { id: string }>(rows: T[], after: string, limit =
 /** Mounted items carry a reserved owner so no account receives implicit owner rights. */
 export const mountOwner = (id: string) => 'mount:' + id
 export const isMountOwner = (owner: string) => owner.startsWith('mount:')
-export type MountPolicy = { writable: boolean; disabled: boolean }
+export type MountPolicy = {
+  writable: boolean
+  disabled: boolean
+  capacityBytes: bigint | number | null
+}
+/** Writes need a writable mount with a capacity, which administrators must set. */
+export const mountWrites = (m: MountPolicy) => m.writable && m.capacityBytes !== null
+export const NO_CAPACITY =
+  'An administrator needs to set a capacity for this mounted folder before files in it can change'
+/** Why files in a mount can't change, or null when they can. */
+export const mountWriteBlock = (m: MountPolicy) =>
+  !m.writable ? 'This mounted folder is read-only' : m.capacityBytes === null ? NO_CAPACITY : null
+/** Refuses a write to a read-only mount, or to one without a capacity. */
+export function checkMountWrites(m: MountPolicy, readOnly = 'This mounted folder is read-only') {
+  check(m.writable, readOnly, 409)
+  check(m.capacityBytes !== null, NO_CAPACITY, 409)
+}
 /**
  * Effective mounted-folder level: Viewer 1, Editor 2, Administrator 3. Every administrator
- * has access. A read-only mount blocks filesystem writes for everyone, and a disabled mount
- * is hidden from everyone until an administrator enables it again.
+ * has access. A read-only mount, or one without a capacity, blocks filesystem writes for
+ * everyone, and a disabled mount is hidden from everyone until an administrator enables it again.
  */
 export function mountLevel(
   m: MountPolicy | null | undefined,
@@ -157,7 +173,7 @@ export function mountLevel(
 ) {
   if (!m || m.disabled) return 0
   const level = admin ? 3 : grant ? (grant.edit ? 2 : 1) : 0
-  return m.writable ? level : Math.min(level, 1)
+  return mountWrites(m) ? level : Math.min(level, 1)
 }
 /** Applies trash visibility to a mounted path: only the trashed top-level entry is reachable. */
 export function mountedAccess(path: { trashed: unknown }[], level: number, trash = false) {

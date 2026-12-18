@@ -25,6 +25,7 @@ import {
   name as validName,
 } from '../../domain/src/policy'
 import { BODY_LIMIT, inspect } from '../../editors/src/schema'
+import { checkRoom } from './capacity'
 import { fs, fsFault } from './fs'
 import { file } from './local'
 import * as mounted from './mounted'
@@ -238,11 +239,8 @@ async function startCopy(t: Transfer, mounts: Mounts) {
   const fresh = await db.transfer.findUniqueOrThrow({ where: { id: t.id } })
   const target = t.destination ? await db.item.findUniqueOrThrow({ where: { id: t.destination } }) : null
   if (target?.mount) {
-    const { base } = await mounts.get(target.mount)
-    const space = await fs()
-      .statfs(base)
-      .catch(() => null)
-    check(!space || space.free >= Number(fresh.bytes), 'Not enough free space in the destination', 507)
+    const { m, base } = await mounts.get(target.mount)
+    await checkRoom(m, base, Number(fresh.bytes), 'Not enough space in the destination mounted folder')
   } else {
     const owner = target?.owner ?? t.actor
     check(

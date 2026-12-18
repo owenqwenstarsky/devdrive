@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ChevronRight, CircleAlert, Folder, FolderLock, HardDrive, LoaderCircle } from 'lucide-react'
-import { bytes, mountAction, type Directory, type Root } from '../../../contracts/src/client'
+import { mountAction, type Directory, type Root } from '../../../contracts/src/client'
 
 export type Selection = { root: string; path: string; info: Directory }
 /** Why a directory can't be registered, or an empty string when it can. */
@@ -69,7 +69,6 @@ export function DirectoryPicker({
             onClick={() => open(r.name, '')}
           >
             <HardDrive /> {r.name}
-            {r.free !== undefined && <small>{bytes(r.free)} free</small>}
           </button>
         ))}
       </div>
@@ -124,14 +123,6 @@ export function DirectoryPicker({
           </dd>
           <dt>Availability</dt>
           <dd>{d.writable ? 'Online · writable by DevDrive' : 'Online · read-only for DevDrive'}</dd>
-          {d.free !== undefined && (
-            <>
-              <dt>Free space</dt>
-              <dd>
-                {bytes(d.free)} of {bytes(d.total || 0)}
-              </dd>
-            </>
-          )}
           {unavailable(d) && (
             <>
               <dt>Status</dt>

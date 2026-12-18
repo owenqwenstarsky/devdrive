@@ -26,6 +26,7 @@ const register = () =>
     root: 'media',
     path: 'library',
     name: 'Library',
+    capacityBytes: 1e12,
     writable: true,
   }) as Promise<Summary>
 /** Runs every queued indexing job, like the worker. */

@@ -31,6 +31,7 @@ async function register(extra: object = {}): Promise<Summary> {
     root: 'media',
     path: 'library',
     name: 'Library',
+    capacityBytes: 1e12,
     writable: true,
     members: [
       { user: 'editor', edit: true },
@@ -281,6 +282,28 @@ describe('failures', () => {
     const done = await drain((await start('editor', 'copyTo', [photos.id], null)).id)
     expect(done).toMatchObject({ state: 'failed', error: expect.stringMatching(/quota/) })
   })
+  test('a destination mount’s capacity is checked before copying', async () => {
+    const m = await register()
+    memory.tables.mount[0].capacityBytes = 3n
+    const a = managed('editor', 'draft.md', '# Draft')
+    const done = await drain((await start('editor', 'copyTo', [a], m.item)).id)
+    expect(done).toMatchObject({
+      state: 'failed',
+      error: expect.stringMatching(/Not enough space in the destination mounted folder/),
+    })
+    expect(fs.exists(lib + '/draft.md')).toBe(false)
+  })
+  test('nothing moves into or out of a mount without a capacity', async () => {
+    const m = await register()
+    memory.tables.mount[0].capacityBytes = null
+    const x = await child(m.item, 'notes.txt')
+    const a = managed('editor', 'draft.md', '# Draft')
+    await expect(start('editor', 'copyTo', [a], m.item)).rejects.toThrow('set a capacity')
+    // Moving out needs edit access, which nobody has until a capacity is set.
+    await expect(start('admin', 'moveTo', [x.id], null)).rejects.toThrow('Item unavailable')
+    // Copying out still works.
+    expect((await drain((await start('admin', 'copyTo', [x.id], null)).id)).state).toBe('done')
+  })
 })
 
 describe('staging', () => {
@@ -346,6 +369,7 @@ describe('requests', () => {
       root: 'storage',
       path: 'ro',
       name: 'Read only',
+      capacityBytes: 1e12,
       members: [{ user: 'editor', edit: false }],
     })) as Summary
     const x = await child(m.item, 'notes.txt')
