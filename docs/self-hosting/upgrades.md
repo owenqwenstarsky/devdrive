@@ -18,7 +18,7 @@ scripts/update 0.1.57     # a specific release
 It shows what will happen and asks before doing anything. Then it:
 
 1. Fetches release tags and checks that the release exists. It refuses if tracked files in the checkout were changed; keep local settings in `.env` or `compose.override.yaml` instead.
-2. Downloads the new images while the current version keeps running.
+2. Downloads the new images while the current version keeps running. The images are public, so if Docker can't read its saved registry logins (for example, the macOS keychain is locked in an SSH session), it downloads them again without a login.
 3. Runs `scripts/backup` into `backups/pre-<version>-<time>`. Web, worker and Git stop here and stay stopped. PostgreSQL keeps running.
 4. Checks out the release tag, so `compose.yaml` and the scripts match the images, and sets `DEVDRIVE_VERSION` in `.env`.
 5. Starts the release. The `migrate` service applies database migrations before web, worker and Git start.
