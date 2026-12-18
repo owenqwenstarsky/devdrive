@@ -7,6 +7,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 ## Start here
 
 - [Installation and instance setup](docs/self-hosting/install.md)
+- [Tailnet-only install on a VPS](docs/self-hosting/tailscale-vps.md): plain HTTP on a port of your choice, no domain or reverse proxy
 - [Backup and recovery](docs/self-hosting/backup-restore.md)
 - [Mounted folders](docs/self-hosting/mounted-folders.md)
 - [AI agents](docs/agents.md): connect Claude Code, Codex and other MCP clients to your drive and sites
