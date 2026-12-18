@@ -11,8 +11,10 @@ import {
   type State,
   type Item,
   type Member,
+  type DesktopServers,
 } from '../../contracts/src/client'
 import { Brand, Shell, Dialog, WindowDrag } from '../../ui/src/Shell'
+import { NameField, NameServer, serverHost, serverName } from '../../ui/src/Servers'
 import { Avatar, Empty } from '../../ui/src/Parts'
 import { readStored, writeStored } from '../../ui/src/platform'
 import { Drive } from './drive/Drive'
@@ -76,13 +78,21 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
     [busy, set] = useState(false),
     [reveal, revealSet] = useState(false)
   const desktop = mode === 'connect'
+  // The desktop app's other sign-ins: the Connect screen offers them, and fills in the server whose
+  // sign-in needs renewing.
+  const [known, knownSet] = useState<DesktopServers>()
+  useEffect(() => {
+    if (desktop && window.desktop?.servers) window.desktop.servers().then(knownSet, () => {})
+  }, [])
+  const renewing = known?.servers.find((x) => x.origin === known.active)
+  const others = known?.servers.filter((x) => x !== renewing) ?? []
   async function submit(form: HTMLFormElement) {
     set(true)
     fail('')
     try {
       const values = Object.fromEntries(new FormData(form))
       if (desktop) {
-        await window.desktop!.connect(String(values.url))
+        await window.desktop!.connect(String(values.url), String(values.name))
         await refresh()
         return
       }
@@ -132,12 +142,26 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
         </h1>
         {desktop ? (
           <>
-            <p>Enter the address of your self-hosted instance.</p>
-            <label>
-              Instance URL
-              <input required name="url" type="url" placeholder="https://drive.example.com" />
-              <small>Your browser opens to finish signing in, then you return here.</small>
-            </label>
+            <p>
+              {renewing
+                ? 'Sign in to ' + serverName(renewing) + ' again, or connect to another server.'
+                : 'Enter the address of your self-hosted instance.'}
+            </p>
+            {/* Keyed so the fields pick up the server to renew once the list arrives. */}
+            <div className="stack" key={renewing?.origin ?? ''}>
+              <label>
+                Instance URL
+                <input
+                  required
+                  name="url"
+                  type="url"
+                  placeholder="https://drive.example.com"
+                  defaultValue={renewing?.origin}
+                />
+                <small>Your browser opens to finish signing in, then you return here.</small>
+              </label>
+              <NameField defaultValue={renewing?.name} />
+            </div>
           </>
         ) : (
           <>
@@ -213,6 +237,23 @@ function Login({ mode, refresh }: { mode: string; refresh: () => Promise<void> }
                 ? 'Signing in…'
                 : 'Sign in'}
         </button>
+        {desktop && others.length > 0 && (
+          <section className="stack" aria-label="Other servers">
+            <p>Or switch to a server you’re signed in to:</p>
+            {others.map((x) => (
+              <button
+                key={x.origin}
+                type="button"
+                title={x.origin}
+                onClick={() =>
+                  window.desktop!.switchServer!(x.origin).catch((e: Error) => fail(e.message))
+                }
+              >
+                {serverName(x)} · {serverHost(x.origin)}
+              </button>
+            ))}
+          </section>
+        )}
         {!desktop && !setup && (
           <button
             className="flat"
@@ -247,6 +288,8 @@ export default function App() {
     [listing, setListing] = useState<Omit<Listing, 'items'>>(),
     [pending, setPending] = useState('')
   const seq = useRef(0),
+    // Desktop app: whether the shown server has a name, checked once per page.
+    named = useRef(false),
     extraRef = useRef(extra),
     stateRef = useRef(s)
   extraRef.current = extra
@@ -300,9 +343,21 @@ export default function App() {
   }
   async function refresh() {
     const n = ++seq.current
-    if (window.desktop && !(await window.desktop.instance())) {
-      show('connect')
-      return
+    if (window.desktop) {
+      const instance = await window.desktop.instance()
+      if (!instance) {
+        show('connect')
+        return
+      }
+      // A server signed in before the app supported several has no name yet: ask for one first.
+      if (!named.current && window.desktop.servers) {
+        const { servers } = await window.desktop.servers()
+        if (!servers.find((x) => x.origin === instance)?.name) {
+          show('name')
+          return
+        }
+        named.current = true
+      }
     }
     try {
       const data = await snapshot()
@@ -384,6 +439,13 @@ export default function App() {
     share(x)
   }
   if (mode === 'consent') return <Consent />
+  if (mode === 'name')
+    return (
+      <>
+        <WindowDrag />
+        <NameServer done={refresh} />
+      </>
+    )
   if (mode)
     return (
       <>
@@ -451,9 +513,9 @@ export default function App() {
       s={s}
       logout={() =>
         run(async () => {
+          // The desktop app reloads the window onto the next signed-in server (or Connect) itself.
           if (window.desktop) {
             await window.desktop.logout()
-            location.reload()
             return
           } else
             await fetch('/api/auth/sign-out', {

@@ -36,13 +36,21 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { createContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { bytes, request, type Item, type Listing, type State } from '../../contracts/src/client'
+import {
+  bytes,
+  request,
+  type DesktopServers,
+  type Item,
+  type Listing,
+  type State,
+} from '../../contracts/src/client'
 import { compatibility, RELEASE_REPO, type ServerVersion } from '../../contracts/src/version'
 import { formatShortcut } from '../../editors/src/commands/shortcuts'
 import { Activity, openThread } from '../../editors/src/review/Activity'
 import { views, routes, link } from '../../features/src/drive/model'
 import { Avatar } from './Parts'
 import { readStored, writeStored } from './platform'
+import { AddServer, ManageServers, ServerMenu, serverName } from './Servers'
 const pageIcons = [Folder, GitBranch, Clock3, Star, Users, HardDrive, Trash2]
 /**
  * Navigation pages for this user. Mounted folders appear only when the user can open one. Sites are
@@ -287,6 +295,13 @@ export function titleOf(s: State, view: string, item?: Item): { name: string; Ic
   if (view === 'sites') return { name: 'Sites', Icon: Globe }
   return { name: s.instance.name, Icon: Layers }
 }
+/** "Sign out", naming the server when the desktop app is signed in to more than one. */
+export function signOutLabel(servers?: DesktopServers) {
+  const current = servers?.servers.find((x) => x.origin === servers.active)
+  return servers && servers.servers.length > 1 && current
+    ? 'Sign out of ' + serverName(current)
+    : 'Sign out'
+}
 /** Shortcuts the app itself handles, for the shortcut sheet. Editors list their own with ⌘⌥/. */
 function shortcutGroups(desktop: boolean): { title: string; keys: [string, string][] }[] {
   return [
@@ -346,7 +361,7 @@ function useHistoryState() {
 }
 export type Go = (path: string) => void
 type Menu = '' | 'account' | 'notifications' | 'help'
-type Modal = '' | 'Search' | 'Keyboard shortcuts' | 'About DevDrive'
+type Modal = '' | 'Search' | 'Keyboard shortcuts' | 'About DevDrive' | 'Servers' | 'Add server'
 /** Content of the sidebar's Drive section, rendered into it by the Drive view. */
 export const SidebarSlot = createContext<HTMLElement | null>(null)
 export function Shell({
@@ -378,7 +393,9 @@ export function Shell({
     [slot, setSlot] = useState<HTMLElement | null>(null),
     [fullScreen, setFullScreen] = useState(false),
     [server, setServer] = useState<ServerVersion | null>(null),
-    [app, setApp] = useState('')
+    [app, setApp] = useState(''),
+    // Signed-in servers (desktop app), read when the account menu or the Servers dialog opens.
+    [servers, setServers] = useState<DesktopServers>()
   const history = useHistoryState()
   /** Opens a dialog (or closes it with ''), closing any open menu. */
   function set(next: Modal) {
@@ -410,6 +427,10 @@ export function Shell({
         (u) => setApp(u.current),
         () => {},
       )
+  }, [menu, modal])
+  useEffect(() => {
+    if ((menu === 'account' || modal === 'Servers' || modal === 'Add server') && desktop?.servers)
+      desktop.servers().then(setServers, () => {})
   }, [menu, modal])
   // Server search covers file contents and mounted folders that aren't loaded yet. The server
   // applies current access to every suggestion.
@@ -755,10 +776,20 @@ export function Shell({
                       <span>Administration</span>
                     </button>
                   )}
+                  {desktop?.servers && (
+                    <>
+                      <div className="menu-divider" />
+                      <ServerMenu
+                        servers={servers}
+                        add={() => set('Add server')}
+                        manage={() => set('Servers')}
+                      />
+                    </>
+                  )}
                   <div className="menu-divider" />
                   <button className="danger" onClick={logout}>
                     <LogOut />
-                    <span>Sign out</span>
+                    <span>{signOutLabel(servers)}</span>
                   </button>
                 </section>
               </Popover>
@@ -821,6 +852,19 @@ export function Shell({
           </section>
         </Dialog>
       )}
+      {modal === 'Servers' && (
+        <ManageServers
+          servers={servers}
+          changed={setServers}
+          signOut={() => {
+            set('')
+            logout()
+          }}
+          add={() => set('Add server')}
+          close={() => set('')}
+        />
+      )}
+      {modal === 'Add server' && <AddServer active={servers?.active ?? ''} close={() => set('')} />}
       {modal === 'Keyboard shortcuts' && (
         <Dialog title="Keyboard shortcuts" close={() => set('')} wide light>
           <div className="shortcuts">

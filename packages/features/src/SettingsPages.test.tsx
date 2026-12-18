@@ -320,6 +320,7 @@ it('controls desktop sync: pause, resume and choose folders', async () => {
     connect: vi.fn(),
     instance: async () => 'https://drive.test',
     logout: vi.fn(),
+    servers: async () => ({ active: 'https://drive.test', servers: [] }),
   } as Desktop
   const items = [
     item({ id: 'f1', name: 'Work', kind: 'folder' }),
@@ -335,6 +336,9 @@ it('controls desktop sync: pause, resume and choose folders', async () => {
   expect(ui.$('h3')!.textContent).toBe('Sync is on')
   expect(ui.$('.card p')!.textContent).toBe('Up to date')
   expect(ui.$('dd.mono')!.textContent).toBe('/Users/me/DevDrive')
+  // Only the server the window shows syncs.
+  expect(ui.$('.kv')!.textContent).toContain('Serverdrive.test')
+  expect(ui.$('main')!.textContent).toContain('Only the server you’re viewing syncs.')
   expect(ui.$('.rows')!.textContent).toBe('Downloaded a.txt')
   const boxes = ui.$$<HTMLInputElement>('.checklist input')
   expect(boxes.map((b) => [b.value, b.checked])).toEqual([
@@ -371,6 +375,8 @@ it('explains sync with no folders and no transfers yet', async () => {
   expect(ui.$('h3')!.textContent).toBe('Sync is paused')
   expect(ui.$('form.card')!.textContent).toContain('You don’t have any top-level folders yet.')
   expect(ui.$('main')!.textContent).toContain('No transfers yet.')
+  // Desktop builds without several servers don't mention them.
+  expect(ui.$('main')!.textContent).not.toContain('Only the server you’re viewing syncs.')
 })
 
 describe('desktop app updates', () => {

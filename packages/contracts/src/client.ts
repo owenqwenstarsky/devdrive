@@ -433,10 +433,31 @@ export type DesktopUpdate = {
   /** Why the last check or update started from Settings did not work. */
   problem?: string
 }
+/** A server the desktop app is signed in to. `name` is missing until the person names it. */
+export type DesktopServer = { origin: string; name?: string }
+/** Every server the desktop app is signed in to, and the one the window shows ('' for none). */
+export type DesktopServers = { active: string; servers: DesktopServer[] }
 export type Desktop = {
-  connect: (url: string) => Promise<string>
+  /**
+   * Signs in to a server through the system browser and adds it under `name`. With another server
+   * active, the app then reloads the window onto the new one.
+   */
+  connect: (url: string, name: string) => Promise<string>
   instance: () => Promise<string>
-  logout: () => Promise<void>
+  /**
+   * Signs out of one server, the active one by default. Signing out of the active server reloads
+   * the window onto the next signed-in server, or the Connect screen when none is left.
+   */
+  logout: (origin?: string) => Promise<void>
+  /** The signed-in servers. Absent in desktop apps older than multiple server support. */
+  servers?: () => Promise<DesktopServers>
+  /**
+   * Reloads the window onto another signed-in server. The switch happens only once the page lets
+   * go, so choosing Stay at the unsaved-changes question keeps the current server.
+   */
+  switchServer?: (origin: string) => Promise<void>
+  /** Renames a signed-in server and returns the updated list. */
+  renameServer?: (origin: string, name: string) => Promise<DesktopServers>
   sync: (
     folders?: string[],
     paused?: boolean,

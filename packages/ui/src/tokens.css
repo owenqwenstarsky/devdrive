@@ -1246,6 +1246,35 @@ legend {
   height: 34px;
   font-size: 12px;
 }
+/* Signed-in servers in the desktop app's account menu */
+.popover .menu .menu-heading {
+  padding: 4px 8px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.popover .menu .menu-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  text-align: left;
+}
+.popover .menu .menu-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.popover .menu .menu-text small {
+  color: var(--faint);
+  font-size: 12px;
+}
+.rows > form.server-rename {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
 .popover.notifications {
   width: 380px;
   padding: 0;

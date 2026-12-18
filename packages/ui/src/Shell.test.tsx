@@ -353,6 +353,122 @@ it('offers account settings, administration, sync and sign out', async () => {
   expect(logout).toHaveBeenCalled()
 })
 
+/** A desktop app signed in to Work (shown) and Home, keeping the list as the main process would. */
+function servers() {
+  const list = {
+    active: 'https://work.test',
+    servers: [
+      { origin: 'https://work.test', name: 'Work' },
+      { origin: 'https://home.test', name: 'Home' },
+    ] as { origin: string; name?: string }[],
+  }
+  const desktop = {
+    connect: vi.fn(async (url: string) => new URL(url).origin),
+    instance: async () => list.active,
+    logout: vi.fn(async (origin?: string) => {
+      list.servers = list.servers.filter((x) => x.origin !== origin)
+    }),
+    sync: vi.fn(),
+    servers: vi.fn(async () => structuredClone(list)),
+    switchServer: vi.fn(async () => {}),
+    renameServer: vi.fn(async (origin: string, name: string) => {
+      if (name === 'Home') throw Error('You already have a server named Home')
+      list.servers = list.servers.map((x) => (x.origin === origin ? { ...x, name } : x))
+      return structuredClone(list)
+    }),
+  }
+  window.desktop = desktop
+  return { list, desktop }
+}
+
+it('lists the signed-in servers in the account menu and switches between them', async () => {
+  const { desktop } = servers()
+  await open()
+  await ui.click(ui.$('[aria-label=Account]'))
+  const rows = ui.$$('.menu > button[title]')
+  expect(rows.map((b) => b.textContent)).toEqual(['Workwork.test', 'Homehome.test'])
+  expect(rows[0].getAttribute('aria-current')).toBe('true')
+  expect(rows[1].getAttribute('aria-current')).toBeNull()
+  // With more than one server, Sign out names the one it leaves.
+  expect(ui.byText('Sign out')!.textContent).toBe('Sign out of Work')
+  await ui.click(rows[0])
+  expect(desktop.switchServer).not.toHaveBeenCalled()
+  await ui.click(rows[1])
+  expect(desktop.switchServer).toHaveBeenCalledWith('https://home.test')
+  desktop.switchServer.mockRejectedValueOnce(Error('Wait for the current sync to complete'))
+  await ui.click(rows[1])
+  expect(ui.$('.popover [role=alert]')!.textContent).toBe('Wait for the current sync to complete')
+  await ui.click(ui.byText('Sign out of Work'))
+  expect(logout).toHaveBeenCalled()
+})
+
+it('adds a server with a name; the window moves to it unless it was the one shown', async () => {
+  const { desktop } = servers()
+  await open()
+  await ui.click(ui.$('[aria-label=Account]'))
+  await ui.click(ui.byText('Add server…'))
+  expect(dialog()!.getAttribute('aria-label')).toBe('Add server')
+  await ui.type(ui.$<HTMLInputElement>('dialog input[name=url]'), 'https://new.test/files')
+  await ui.type(ui.$<HTMLInputElement>('dialog input[name=name]'), 'New')
+  desktop.connect.mockRejectedValueOnce(Error('Authorization canceled'))
+  await ui.submit(ui.$('dialog form') as HTMLFormElement)
+  expect(ui.$('dialog [role=alert]')!.textContent).toBe('Authorization canceled')
+  await ui.submit(ui.$('dialog form') as HTMLFormElement)
+  expect(desktop.connect).toHaveBeenLastCalledWith('https://new.test/files', 'New')
+  // The main process reloads the window onto the new server; until then the dialog waits.
+  expect(dialog()).not.toBeNull()
+  expect(ui.byText('Completing sign-in…')!.disabled).toBe(true)
+
+  await ui.unmount()
+  ui = mount()
+  await open()
+  await ui.click(ui.$('[aria-label=Account]'))
+  await ui.click(ui.byText('Add server…'))
+  await ui.type(ui.$<HTMLInputElement>('dialog input[name=url]'), 'https://work.test')
+  await ui.type(ui.$<HTMLInputElement>('dialog input[name=name]'), 'Work')
+  await ui.submit(ui.$('dialog form') as HTMLFormElement)
+  expect(dialog()).toBeNull()
+})
+
+it('manages servers: renaming, signing out of another server and of the shown one', async () => {
+  const { desktop } = servers()
+  await open()
+  await ui.click(ui.$('[aria-label=Account]'))
+  await ui.click(ui.byText('Manage servers…'))
+  expect(dialog()!.getAttribute('aria-label')).toBe('Servers')
+  const names = () => ui.$$('dialog .rows .main').map((r) => r.textContent)
+  expect(names()).toEqual(['Workwork.test · Current', 'Homehome.test'])
+
+  await ui.click(ui.$('[aria-label="Rename Work"]'))
+  const field = ui.$<HTMLInputElement>('dialog input[name=name]')!
+  expect(field.value).toBe('Work')
+  await ui.type(field, 'Home')
+  await ui.submit(ui.$('dialog form') as HTMLFormElement)
+  expect(ui.$('dialog [role=alert]')!.textContent).toBe('You already have a server named Home')
+  await ui.type(field, 'Office')
+  await ui.submit(ui.$('dialog form') as HTMLFormElement)
+  expect(desktop.renameServer).toHaveBeenLastCalledWith('https://work.test', 'Office')
+  expect(names()).toEqual(['Officework.test · Current', 'Homehome.test'])
+
+  const signOut = () =>
+    ui.$$<HTMLButtonElement>('dialog .rows button').filter((b) => b.textContent === 'Sign out')
+  await ui.click(signOut()[1])
+  expect(desktop.logout).toHaveBeenCalledWith('https://home.test')
+  expect(names()).toEqual(['Officework.test · Current'])
+  expect(logout).not.toHaveBeenCalled()
+  await ui.click(signOut()[0])
+  expect(logout).toHaveBeenCalled()
+  expect(dialog()).toBeNull()
+})
+
+it('says just Sign out with a single server', async () => {
+  const { list } = servers()
+  list.servers = [list.servers[0]]
+  await open()
+  await ui.click(ui.$('[aria-label=Account]'))
+  expect(ui.byText('Sign out')!.textContent).toBe('Sign out')
+})
+
 it('opens dialogs modally, focuses the first field and closes on Escape', async () => {
   const close = vi.fn()
   await ui.render(

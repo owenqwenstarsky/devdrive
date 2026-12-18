@@ -22,7 +22,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
-import { authorized, login, logout, restore, origin } from './oauth'
+import { authorized, list, login, logout, origin, renameServer, restore, use } from './oauth'
 import { sync, syncing, unwatch } from './filesystem'
 import { createAgents, systemAgents } from './agents'
 import {
@@ -66,7 +66,9 @@ import {
 let tray: Tray,
   win: BrowserWindow,
   quitting = false,
-  updater: ReturnType<typeof createUpdater> | undefined
+  updater: ReturnType<typeof createUpdater> | undefined,
+  // The server to make active when the window next loads a page ('' for none), set by a switch.
+  next: string | undefined
 const assets = new Set([
   'index.html',
   'renderer.js',
@@ -306,9 +308,39 @@ function secure(contents: WebContents, main: boolean) {
     else {
       quitting = false
       updater?.stay()
+      // Staying also keeps the current server: a switch waiting for this page to go is dropped.
+      if (main) next = undefined
     }
   })
   contents.on('context-menu', (_e, params) => showContextMenu(contents, params))
+}
+/**
+ * Reloads the window onto another server ('' for none). The server changes only when the new page
+ * is requested (see applySwitch), which happens after the old page's unsaved-changes question let
+ * it go. Until then the old page keeps talking to its own server, so an open editor never sends one
+ * server's changes to another.
+ */
+function switchTo(target: string) {
+  next = target
+  void win.webContents.loadURL('drive://app/files').catch(() => {})
+}
+async function applySwitch() {
+  if (next === undefined) return
+  const target = next
+  next = undefined
+  unwatch()
+  try {
+    await use(target)
+  } catch {
+    // Signed out of that server in the meantime; the page shows Connect or the current server.
+    return
+  }
+  void checkServer()
+}
+/** The active server's name (or host), for the tray and notifications. */
+function serverLabel() {
+  if (!origin) return ''
+  return list().servers.find((s) => s.origin === origin)?.name || new URL(origin).host
 }
 // Runs once Electron is ready: restores the session, registers the drive:// protocol, opens the main
 // window and the tray, and starts periodic sync.
@@ -344,7 +376,11 @@ export async function ready() {
     if (url.pathname === '/api' || url.pathname.startsWith('/api/'))
       return Response.json({ error: 'Not available in the desktop app' }, { status: 404 })
     const file = url.pathname.slice(1)
-    return net.fetch(pathToFileURL(join(__dirname, assets.has(file) ? file : 'index.html')).href)
+    const page = !assets.has(file) || file === 'index.html'
+    // A new page: the old one has gone, so a waiting server switch applies before anything of the
+    // new page reaches the proxy.
+    if (page) await applySwitch()
+    return net.fetch(pathToFileURL(join(__dirname, page ? 'index.html' : file)).href)
   })
   win = new BrowserWindow({
     width: 1380,
@@ -431,22 +467,49 @@ export async function ready() {
   ipcMain.handle('drive', async (e, op: string, value: unknown, extra: unknown) => {
     if (e.senderFrame !== win.webContents.mainFrame || !e.senderFrame.url.startsWith('drive://app/'))
       throw Error('Invalid caller')
-    if ((op === 'connect' || op === 'logout') && syncing())
-      throw Error('Wait for the current sync to complete')
+    // Changing the active server stops its sync, so it waits for a running one to finish.
+    const busy = () => {
+      if (syncing()) throw Error('Wait for the current sync to complete')
+    }
+    if (op === 'connect' || op === 'switch') busy()
     switch (op) {
       case 'instance':
         return origin
+      case 'servers':
+        return list()
       case 'connect': {
-        const instance = await login(z.url().parse(value))
+        const instance = await login(z.url().parse(value), z.string().parse(extra))
         if (win.isMinimized()) win.restore()
         win.show()
         win.focus()
-        void checkServer()
+        // Signed out: the Connect screen loads the new server itself. Signed in elsewhere: the
+        // window moves over once the current page lets go.
+        if (!origin) {
+          await use(instance)
+          void checkServer()
+        } else if (instance !== origin) switchTo(instance)
         return instance
       }
-      case 'logout':
+      case 'switch': {
+        const target = z.url().parse(value)
+        if (!list().servers.some((s) => s.origin === target)) throw Error('Not signed in to that server')
+        if (target !== origin) switchTo(target)
+        return
+      }
+      case 'rename':
+        await renameServer(z.url().parse(value), z.string().parse(extra))
+        return list()
+      case 'logout': {
+        const target = value == null ? origin : z.url().parse(value)
+        // Another server isn't syncing, so signing out of it needn't wait.
+        if (target !== origin) return logout(target)
+        busy()
         unwatch()
-        return logout()
+        await logout(target)
+        // On to the next signed-in server, or the Connect screen when none is left.
+        switchTo(list().servers[0]?.origin ?? '')
+        return
+      }
       case 'sync': {
         const folders = z.array(z.uuid()).optional().parse(value)
         if (
@@ -507,13 +570,15 @@ export async function ready() {
     if (origin)
       try {
         const s = await sync()
+        // Only the active server syncs; the tray and notifications say which one that is.
+        const label = serverLabel()
         if (s.activity[0] && last !== s.activity[0]) {
           last = s.activity[0]
-          new Notification({ title: 'DevDrive', body: last }).show()
+          new Notification({ title: 'DevDrive · ' + label, body: last }).show()
         }
-        tray.setToolTip(s.status)
+        tray.setToolTip(label + ' · ' + s.status)
       } catch {
-        tray.setToolTip('Sync needs attention')
+        tray.setToolTip(serverLabel() + ' · Sync needs attention')
       }
   }, 60000)
 }
