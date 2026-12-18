@@ -7,7 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({ spawned: [], answer: 'y', closed: 0 }))
 vi.mock('node:child_process', () => ({
   spawn: (cmd, args, options) => {
-    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() })
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: options.stdio?.[2] === 'pipe' ? new PassThrough() : null,
+    })
     h.spawned.push({ cmd, args, options, child })
     return child
   },
@@ -34,16 +37,51 @@ describe('run', () => {
     const done = system.run('docker', ['compose', 'pull'], { DEVDRIVE_VERSION: '0.1.5' })
     expect(last().options.stdio).toBe('inherit')
     expect(last().options.env).toMatchObject({ KEEP: 'me', DEVDRIVE_VERSION: '0.1.5' })
-    last().child.emit('exit', 0)
+    last().child.emit('close', 0)
     await expect(done).resolves.toBeUndefined()
   })
   it('fails with the command and exit code, or when it can’t start', async () => {
     const failed = system.run('git', ['fetch'])
-    last().child.emit('exit', 128)
+    last().child.emit('close', 128)
     await expect(failed).rejects.toThrow('git fetch exited with 128')
     const missing = system.run('docker', ['compose'])
     last().child.emit('error', Error('spawn docker ENOENT'))
     await expect(missing).rejects.toThrow('ENOENT')
+  })
+  it('with keepErrors, still shows errors and gives them to the caller', async () => {
+    const shown = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const failed = system.run('docker', ['compose', 'pull'], {}, { keepErrors: true })
+      expect(last().options.stdio).toEqual(['inherit', 'inherit', 'pipe'])
+      last().child.stderr.write('error getting credentials\n')
+      await new Promise((r) => setImmediate(r))
+      expect(shown).toHaveBeenCalledWith(Buffer.from('error getting credentials\n'))
+      last().child.emit('close', 1)
+      await expect(failed).rejects.toMatchObject({
+        message: 'docker compose pull exited with 1',
+        stderr: 'error getting credentials\n',
+      })
+      const ok = system.run('docker', ['compose', 'pull'], {}, { keepErrors: true })
+      last().child.emit('close', 0)
+      await expect(ok).resolves.toBeUndefined()
+    } finally {
+      shown.mockRestore()
+    }
+  })
+  it('keeps only the end of a long error output', async () => {
+    const shown = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const failed = system.run('docker', ['compose', 'pull'], {}, { keepErrors: true })
+      last().child.stderr.write('x'.repeat(20000))
+      last().child.stderr.write('end')
+      await new Promise((r) => setImmediate(r))
+      last().child.emit('close', 1)
+      const error = await failed.catch((e) => e)
+      expect(error.stderr).toHaveLength(16384)
+      expect(error.stderr.endsWith('end')).toBe(true)
+    } finally {
+      shown.mockRestore()
+    }
   })
 })
 
