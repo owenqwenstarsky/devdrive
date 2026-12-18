@@ -87,20 +87,36 @@ export async function rpc(id: string, op: string, args: object = {}) {
     body: JSON.stringify({ ...args, id, op }),
     cache: 'no-store',
   })
-  if (!r.ok) throw new Fault('Git operation failed. Check branches and conflicts.', 409)
+  if (!r.ok) {
+    // The Git service explains its own refusals (a missing file, a changed branch); Git's own
+    // failures arrive without a message.
+    const said = (await r.json().catch(() => null)) as { error?: unknown } | null
+    if (typeof said?.error === 'string' && said.error)
+      throw new Fault(said.error, r.status >= 400 && r.status < 500 ? r.status : 409)
+    throw new Fault('Git operation failed. Check branches and conflicts.', 409)
+  }
   return r.json()
 }
+/** Operations that only read the repository. Viewers may run them, also on mounted repositories. */
+const READS = ['browse', 'log', 'commit', 'files', 'raw', 'refs']
+/** Operations that change only DevDrive's records or the repository, for editors. */
+const WRITES = ['queue', 'raise', 'merge', 'release', 'unrelease', 'close', 'reopen', 'delete-branch']
+/** Settings, for people who can share the repository. */
+const SETTINGS = ['protect', 'default']
 const schema = z.object({
   id: z.uuid(),
-  op: z.string(),
-  source: z.string().default(''),
-  target: z.string().default('main'),
+  op: z.enum(['review', ...READS, ...WRITES, ...SETTINGS] as [string, ...string[]]),
+  source: z.string().max(200).default(''),
+  // Empty means the repository's default branch.
+  target: z.string().max(200).default(''),
   title: z.string().max(180).default(''),
   description: z.string().max(8000).default(''),
   entry: z.int().default(0),
-  a: z.string().default(''),
-  b: z.string().default(''),
+  a: z.string().max(64).default(''),
+  b: z.string().max(64).default(''),
   path: z.string().max(2048).default(''),
+  commit: z.string().max(64).default(''),
+  skip: z.int().min(0).max(1000000).default(0),
   strategy: z.enum(['merge', 'squash']).default('merge'),
 })
 export async function complete(entry: number, operation: string, result: string) {
@@ -111,44 +127,120 @@ export async function complete(entry: number, operation: string, result: string)
     await tx.job.deleteMany({ where: { type: 'merge', key: operation } })
   })
 }
+/** Arguments the Git service needs for a read operation. */
+const readArgs = (s: z.infer<typeof schema>) => ({
+  target: s.target,
+  path: s.path,
+  commit: s.commit,
+  skip: s.skip,
+})
+type Entry = {
+  id: number
+  author: string
+  merged: string | null
+  closed?: Date | null
+  created?: Date | null
+}
+/** Queue entries as the screen shows them: dates as text and the author's handle. */
+async function queueView(item: string) {
+  const queue = (await db.queueEntry.findMany({
+    where: { item },
+    orderBy: { priority: 'asc' },
+  })) as Entry[]
+  const ids = [...new Set(queue.map((q) => q.author))]
+  const handles = new Map(
+    ids.length
+      ? (await db.user.findMany({ where: { id: { in: ids } }, select: { id: true, handle: true } })).map(
+          (u) => [u.id, u.handle],
+        )
+      : [],
+  )
+  return queue.map((q) => ({
+    ...q,
+    closed: q.closed ? q.closed.toISOString() : null,
+    created: q.created ? q.created.toISOString() : null,
+    authorName: handles.get(q.author) ?? '',
+  }))
+}
 export async function gitAction(user: string, input: unknown) {
   const s = schema.parse(input),
     { id: item, op, entry, source, target, title, description, strategy } = s
-  const x = await need(db, user, item, ['browse', 'review'].includes(op) ? 1 : op === 'protect' ? 3 : 2)
+  const level = READS.includes(op) || op === 'review' ? 1 : SETTINGS.includes(op) ? 3 : 2
+  const x = await need(db, user, item, level)
   // Repositories found in mounted folders can be browsed and cloned, never changed.
   if (x.mount) {
-    check(op === 'browse', READ_ONLY, 400)
+    check(READS.includes(op), READ_ONLY, 400)
     const mount = await mountedRepo(item)
-    return {
-      ...(await rpc(item, 'browse', { target, path: s.path, mount })),
-      repo: { item, remote: mountedRemote(item), protected: false, readOnly: true },
-      queue: [],
-      releases: [],
-    }
+    const result = await rpc(item, op, { ...readArgs(s), mount })
+    return op === 'browse'
+      ? {
+          ...result,
+          repo: { item, remote: mountedRemote(item), protected: false, readOnly: true },
+          queue: [],
+          releases: [],
+        }
+      : result
   }
   check(x.kind === 'repo')
   const repo = await db.repository.findUniqueOrThrow({ where: { item } })
-  if (op === 'browse') {
-    const queue = await db.queueEntry.findMany({ where: { item }, orderBy: { priority: 'asc' } })
+  if (op === 'browse')
     return {
-      ...(await rpc(item, 'browse', { target, path: s.path })),
+      ...(await rpc(item, 'browse', readArgs(s))),
       repo,
-      queue,
-      releases: await db.release.findMany({ where: { item } }),
+      queue: await queueView(item),
+      releases: (
+        (await db.release.findMany({ where: { item }, orderBy: { created: 'desc' } })) as {
+          tag: string
+          notes: string
+          created?: Date
+        }[]
+      ).map((r) => ({ tag: r.tag, notes: r.notes, created: r.created?.toISOString() })),
     }
-  }
+  if (READS.includes(op)) return rpc(item, op, readArgs(s))
   if (op === 'protect')
     return db.repository.update({ where: { item }, data: { protected: !repo.protected } })
+  if (op === 'default') {
+    branch(target)
+    return rpc(item, 'default', { target })
+  }
+  if (op === 'delete-branch') {
+    branch(source)
+    // Branch protection means changes go through the queue; only people who manage the
+    // repository may then remove branches.
+    if (repo.protected) await need(db, user, item, 3)
+    const open = await db.queueEntry.findFirst({
+      where: { item, merged: null, closed: null, source },
+    })
+    check(!open, 'This branch is queued to merge (#' + open?.number + '). Close that first.', 409)
+    const result = await rpc(item, 'delete-branch', { source, a: s.a })
+    await event(db, user, 'delete-branch', item)
+    return result
+  }
   if (op === 'release') {
     check(
-      (await rpc(item, 'browse', { target, path: '' })).tags.includes(title),
+      (await rpc(item, 'browse', { target: '', path: '' })).tags.includes(title),
       'Select an existing tag',
       400,
     )
-    return db.release.create({ data: { item, tag: title, notes: description } })
+    // Publishing a tag again updates its notes.
+    return db.release.upsert({
+      where: { item_tag: { item, tag: title } },
+      create: { item, tag: title, notes: description },
+      update: { notes: description },
+    })
+  }
+  if (op === 'unrelease') {
+    await db.release.deleteMany({ where: { item, tag: title } })
+    return { ok: true }
   }
   if (op === 'queue') {
-    check(source !== target)
+    branch(source)
+    branch(target)
+    check(source !== target, 'Choose two different branches', 400)
+    const queued = await db.queueEntry.findFirst({
+      where: { item, merged: null, closed: null, source, target },
+    })
+    check(!queued, source + ' is already queued into ' + target + ' (#' + queued?.number + ')', 409)
     const diff = await rpc(item, 'review', { source, target })
     return write(async (tx) => {
       await need(tx, user, item, 2)
@@ -171,10 +263,29 @@ export async function gitAction(user: string, input: unknown) {
   if (op === 'review')
     return rpc(item, 'review', q.merged ? { commit: q.merged } : { source: q.source, target: q.target })
   check(!q.merged, 'Already merged', 409)
+  if (op === 'close' || op === 'reopen') {
+    // People close their own entries; others need to manage the repository.
+    if (q.author !== user) await need(db, user, item, 3)
+    if (op === 'reopen') {
+      const queued = await db.queueEntry.findFirst({
+        where: { item, merged: null, closed: null, source: q.source, target: q.target },
+      })
+      check(
+        !queued,
+        q.source + ' is already queued into ' + q.target + ' (#' + queued?.number + ')',
+        409,
+      )
+    }
+    return db.queueEntry.update({
+      where: { id: entry },
+      data: { closed: op === 'close' ? new Date() : null },
+    })
+  }
+  check(!q.closed, 'This entry is closed. Reopen it first.', 409)
   if (op === 'raise')
     return write(async (tx) => {
       const prev = await tx.queueEntry.findFirst({
-        where: { item, merged: null, priority: { lt: q.priority } },
+        where: { item, merged: null, closed: null, priority: { lt: q.priority } },
         orderBy: { priority: 'desc' },
       })
       if (prev) {

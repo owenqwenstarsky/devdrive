@@ -4,6 +4,7 @@
 // git itself and the listener are fakes.
 import { PassThrough, Readable, Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { Fault } from '../../../packages/domain/src/policy'
 
 const SECRET = 'x'.repeat(24)
 const h = vi.hoisted(() => ({
@@ -161,6 +162,13 @@ describe('requests', () => {
     const failed = await serve(request('/rpc', ['{}']))
     expect(failed.statusCode).toBe(409)
     expect(failed.text).toBe('')
+  })
+
+  test('refusals the service explains carry their status and message', async () => {
+    vi.mocked(repository.execute).mockRejectedValueOnce(new Fault('Missing file', 404))
+    const res = await serve(request('/rpc', ['{}']))
+    expect(res.statusCode).toBe(404)
+    expect(JSON.parse(res.text)).toEqual({ error: 'Missing file' })
   })
 
   test('ref advertisement sends the service header line and closes git input', async () => {

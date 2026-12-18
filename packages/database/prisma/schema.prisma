@@ -348,6 +348,10 @@ model QueueEntry {
   description String
   priority    Int
   merged      String?
+  /// Closed without merging. Closed entries can be reopened.
+  closed      DateTime?
+  /// When it was queued. Null for entries queued before this was recorded.
+  created     DateTime? @default(now())
 
   @@unique([item, number])
 }

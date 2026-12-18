@@ -18,7 +18,8 @@ const fake = vi.hoisted(() => {
       update: fn(),
       findUniqueOrThrow: fn(),
     },
-    release: { findMany: fn(), create: fn() },
+    release: { findMany: fn(), create: fn(), upsert: fn(), deleteMany: fn() },
+    user: { findMany: fn() },
     mergeAttempt: { create: fn(), update: fn() },
     job: { create: fn(), deleteMany: fn() },
     credential: { findFirst: fn() },
@@ -117,6 +118,20 @@ describe('service configuration', () => {
       message: 'Git operation failed. Check branches and conflicts.',
     })
   })
+  test('rpc passes on the message the Git service gives for its own refusals', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: 'Missing file' }),
+    })
+    await expect(rpc('id', 'raw')).rejects.toMatchObject({ status: 404, message: 'Missing file' })
+    fetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({ error: 'Odd' }) })
+    await expect(rpc('id', 'raw')).rejects.toMatchObject({ status: 409, message: 'Odd' })
+    fetchMock.mockResolvedValue({ ok: false, status: 409, json: async () => Promise.reject(Error()) })
+    await expect(rpc('id', 'raw')).rejects.toMatchObject({
+      message: 'Git operation failed. Check branches and conflicts.',
+    })
+  })
   test('rpc refuses to call the service without a secret', async () => {
     vi.stubEnv('GIT_SECRET', '')
     await expect(rpc('id', 'browse')).rejects.toMatchObject({ status: 503 })
@@ -161,11 +176,21 @@ describe('gitAction', () => {
   test.each([
     ['browse', 1],
     ['review', 1],
+    ['log', 1],
+    ['commit', 1],
+    ['files', 1],
+    ['raw', 1],
+    ['refs', 1],
     ['protect', 3],
+    ['default', 3],
     ['queue', 2],
     ['merge', 2],
     ['raise', 2],
     ['release', 2],
+    ['unrelease', 2],
+    ['close', 2],
+    ['reopen', 2],
+    ['delete-branch', 2],
   ])('%s requires access level %i', async (op, level) => {
     fake.need.mockRejectedValue(new Fault('Item unavailable', 404))
     await expect(act({ op })).rejects.toMatchObject({ status: 404 })
@@ -174,20 +199,91 @@ describe('gitAction', () => {
 
   test('browse combines the service listing with queue and releases', async () => {
     fetchMock.mockResolvedValue(reply({ files: ['a'], tags: ['v1'] }))
-    fake.db.queueEntry.findMany.mockResolvedValue([{ id: 1 }])
-    fake.db.release.findMany.mockResolvedValue([{ tag: 'v1' }])
+    const created = new Date('2026-12-01T10:00:00Z')
+    fake.db.queueEntry.findMany.mockResolvedValue([
+      { id: 1, author: 'u1', merged: null, closed: created, created },
+      { id: 2, author: 'gone', merged: null },
+    ])
+    fake.db.user.findMany.mockResolvedValue([{ id: 'u1', handle: 'ada' }])
+    fake.db.release.findMany.mockResolvedValue([{ tag: 'v1', notes: 'n', created }])
     expect(await act({ op: 'browse', path: 'src' })).toEqual({
       files: ['a'],
       tags: ['v1'],
       repo: { item, protected: false },
-      queue: [{ id: 1 }],
-      releases: [{ tag: 'v1' }],
+      queue: [
+        {
+          id: 1,
+          author: 'u1',
+          authorName: 'ada',
+          merged: null,
+          closed: created.toISOString(),
+          created: created.toISOString(),
+        },
+        { id: 2, author: 'gone', authorName: '', merged: null, closed: null, created: null },
+      ],
+      releases: [{ tag: 'v1', notes: 'n', created: created.toISOString() }],
     })
-    expect(sent().body).toEqual({ target: 'main', path: 'src', id: item, op: 'browse' })
+    expect(sent().body).toEqual({
+      target: '',
+      path: 'src',
+      commit: '',
+      skip: 0,
+      id: item,
+      op: 'browse',
+    })
     expect(fake.db.queueEntry.findMany).toHaveBeenCalledWith({
       where: { item },
       orderBy: { priority: 'asc' },
     })
+    expect(fake.db.user.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['u1', 'gone'] } },
+      select: { id: true, handle: true },
+    })
+  })
+  test('an empty queue looks up no authors', async () => {
+    fetchMock.mockResolvedValue(reply({ files: [] }))
+    fake.db.queueEntry.findMany.mockResolvedValue([])
+    fake.db.release.findMany.mockResolvedValue([])
+    expect(await act({ op: 'browse' })).toMatchObject({ queue: [], releases: [] })
+    expect(fake.db.user.findMany).not.toHaveBeenCalled()
+  })
+  test.each(['log', 'commit', 'files', 'raw', 'refs'])('%s is passed to the Git service', async (op) => {
+    fetchMock.mockResolvedValue(reply({ ok: op }))
+    expect(await act({ op, target: 'dev', path: 'a.ts', commit: 'abc1', skip: 50 })).toEqual({ ok: op })
+    expect(sent().body).toEqual({
+      target: 'dev',
+      path: 'a.ts',
+      commit: 'abc1',
+      skip: 50,
+      id: item,
+      op,
+    })
+  })
+  test('the default branch is set by the Git service after checking the name', async () => {
+    fetchMock.mockResolvedValue(reply({ head: 'trunk' }))
+    expect(await act({ op: 'default', target: 'trunk' })).toEqual({ head: 'trunk' })
+    expect(sent().body).toEqual({ target: 'trunk', id: item, op: 'default' })
+    await expect(act({ op: 'default', target: '../x' })).rejects.toThrow('Invalid branch')
+  })
+  test('deleting a branch refuses one that is queued, and records the deletion', async () => {
+    fake.db.queueEntry.findFirst.mockResolvedValueOnce({ number: 4 })
+    await expect(act({ op: 'delete-branch', source: 'feat' })).rejects.toMatchObject({
+      status: 409,
+      message: 'This branch is queued to merge (#4). Close that first.',
+    })
+    expect(fake.db.queueEntry.findFirst).toHaveBeenCalledWith({
+      where: { item, merged: null, closed: null, source: 'feat' },
+    })
+    fetchMock.mockResolvedValue(reply({ deleted: 'feat' }))
+    expect(await act({ op: 'delete-branch', source: 'feat', a: 'abc' })).toEqual({ deleted: 'feat' })
+    expect(sent().body).toEqual({ source: 'feat', a: 'abc', id: item, op: 'delete-branch' })
+    expect(fake.event).toHaveBeenCalledWith(fake.db, 'u1', 'delete-branch', item)
+  })
+  test('on a protected repository, deleting a branch needs the manage level', async () => {
+    fake.db.repository.findUniqueOrThrow.mockResolvedValue({ item, protected: true })
+    fetchMock.mockResolvedValue(reply({ deleted: 'feat' }))
+    await act({ op: 'delete-branch', source: 'feat' })
+    expect(fake.need).toHaveBeenLastCalledWith(fake.db, 'u1', item, 3)
   })
   test('protect toggles branch protection', async () => {
     fake.db.repository.update.mockResolvedValue({ protected: true })
@@ -203,23 +299,47 @@ describe('gitAction', () => {
       message: 'Select an existing tag',
       status: 400,
     })
-    expect(fake.db.release.create).not.toHaveBeenCalled()
-    fake.db.release.create.mockResolvedValue({ tag: 'v1' })
+    expect(fake.db.release.upsert).not.toHaveBeenCalled()
+    fake.db.release.upsert.mockResolvedValue({ tag: 'v1' })
     expect(await act({ op: 'release', title: 'v1', description: 'notes' })).toEqual({ tag: 'v1' })
-    expect(fake.db.release.create).toHaveBeenCalledWith({ data: { item, tag: 'v1', notes: 'notes' } })
-    expect(sent(1).body).toEqual({ target: 'main', path: '', id: item, op: 'browse' })
-  })
-  test('queue refuses merging a branch into itself', async () => {
-    await expect(act({ op: 'queue', source: 'main', target: 'main' })).rejects.toMatchObject({
-      status: 403,
+    // Publishing an existing release again updates its notes.
+    expect(fake.db.release.upsert).toHaveBeenCalledWith({
+      where: { item_tag: { item, tag: 'v1' } },
+      create: { item, tag: 'v1', notes: 'notes' },
+      update: { notes: 'notes' },
     })
+    expect(sent(1).body).toEqual({ target: '', path: '', id: item, op: 'browse' })
+  })
+  test('unrelease removes the release, keeping the tag', async () => {
+    expect(await act({ op: 'unrelease', title: 'v1' })).toEqual({ ok: true })
+    expect(fake.db.release.deleteMany).toHaveBeenCalledWith({ where: { item, tag: 'v1' } })
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+  test('queue refuses merging a branch into itself, or invalid names', async () => {
+    await expect(act({ op: 'queue', source: 'main', target: 'main' })).rejects.toMatchObject({
+      status: 400,
+      message: 'Choose two different branches',
+    })
+    await expect(act({ op: 'queue', source: 'a b', target: 'main' })).rejects.toThrow('Invalid branch')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+  test('queue refuses a branch already queued into the same target', async () => {
+    fake.db.queueEntry.findFirst.mockResolvedValue({ number: 2 })
+    await expect(act({ op: 'queue', source: 'feat', target: 'main' })).rejects.toMatchObject({
+      status: 409,
+      message: 'feat is already queued into main (#2)',
+    })
+    expect(fake.db.queueEntry.findFirst).toHaveBeenCalledWith({
+      where: { item, merged: null, closed: null, source: 'feat', target: 'main' },
+    })
   })
   test('queue appends an entry, titled from the input, the commit subject or the branch', async () => {
     fake.db.queueEntry.count.mockResolvedValue(2)
     fake.db.queueEntry.create.mockImplementation(async ({ data }) => data)
     fetchMock.mockResolvedValue(reply({ subject: 'Fix it' }))
-    expect(await act({ op: 'queue', source: 'feat', title: 'Mine', description: 'd' })).toEqual({
+    expect(
+      await act({ op: 'queue', source: 'feat', target: 'main', title: 'Mine', description: 'd' }),
+    ).toEqual({
       author: 'u1',
       item,
       number: 3,
@@ -231,9 +351,11 @@ describe('gitAction', () => {
     })
     expect(sent().body).toEqual({ source: 'feat', target: 'main', id: item, op: 'review' })
     expect(fake.need).toHaveBeenLastCalledWith(fake.db, 'u1', item, 2)
-    expect(await act({ op: 'queue', source: 'feat' })).toMatchObject({ title: 'Fix it' })
+    expect(await act({ op: 'queue', source: 'feat', target: 'main' })).toMatchObject({
+      title: 'Fix it',
+    })
     fetchMock.mockResolvedValue(reply({}))
-    expect(await act({ op: 'queue', source: 'feat' })).toMatchObject({ title: 'feat' })
+    expect(await act({ op: 'queue', source: 'feat', target: 'main' })).toMatchObject({ title: 'feat' })
   })
   test('review compares branches, or shows the merged commit once merged', async () => {
     fake.db.queueEntry.findFirstOrThrow.mockResolvedValue({ source: 's', target: 't', merged: null })
@@ -258,7 +380,7 @@ describe('gitAction', () => {
     fake.db.queueEntry.findFirst.mockResolvedValue({ id: 2, priority: 1 })
     expect(await act({ op: 'raise', entry: 5 })).toEqual({ ok: true })
     expect(fake.db.queueEntry.findFirst).toHaveBeenCalledWith({
-      where: { item, merged: null, priority: { lt: 3 } },
+      where: { item, merged: null, closed: null, priority: { lt: 3 } },
       orderBy: { priority: 'desc' },
     })
     expect(fake.db.queueEntry.update.mock.calls).toEqual([
@@ -272,9 +394,50 @@ describe('gitAction', () => {
     expect(await act({ op: 'raise', entry: 5 })).toEqual({ ok: true })
     expect(fake.db.queueEntry.update).not.toHaveBeenCalled()
   })
-  test('unknown operations on an entry are refused', async () => {
-    fake.db.queueEntry.findFirstOrThrow.mockResolvedValue({ merged: null })
-    await expect(act({ op: 'delete', entry: 1 })).rejects.toMatchObject({ status: 403 })
+  test('unknown operations are refused', async () => {
+    await expect(act({ op: 'delete', entry: 1 })).rejects.toThrow()
+    expect(fake.need).not.toHaveBeenCalled()
+  })
+  test('people close and reopen their own entries; others need the manage level', async () => {
+    fake.db.queueEntry.findFirstOrThrow.mockResolvedValue({
+      id: 5,
+      author: 'u1',
+      source: 'feat',
+      target: 'main',
+      merged: null,
+    })
+    fake.db.queueEntry.update.mockImplementation(async ({ data }) => data)
+    vi.useFakeTimers({ now: 5000 })
+    try {
+      expect(await act({ op: 'close', entry: 5 })).toEqual({ closed: new Date(5000) })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(fake.need).toHaveBeenCalledTimes(1)
+    expect(await act({ op: 'reopen', entry: 5 })).toEqual({ closed: null })
+    fake.db.queueEntry.findFirstOrThrow.mockResolvedValue({ id: 5, author: 'other', merged: null })
+    await act({ op: 'close', entry: 5 })
+    expect(fake.need).toHaveBeenLastCalledWith(fake.db, 'u1', item, 3)
+  })
+  test('reopening refuses when the same branches were queued again meanwhile', async () => {
+    fake.db.queueEntry.findFirstOrThrow.mockResolvedValue({
+      id: 5,
+      author: 'u1',
+      source: 'feat',
+      target: 'main',
+      merged: null,
+    })
+    fake.db.queueEntry.findFirst.mockResolvedValue({ number: 8 })
+    await expect(act({ op: 'reopen', entry: 5 })).rejects.toMatchObject({
+      message: 'feat is already queued into main (#8)',
+    })
+  })
+  test('closed entries cannot be raised or merged', async () => {
+    fake.db.queueEntry.findFirstOrThrow.mockResolvedValue({ merged: null, closed: new Date() })
+    for (const op of ['raise', 'merge'])
+      await expect(act({ op, entry: 1 })).rejects.toMatchObject({
+        message: 'This entry is closed. Reopen it first.',
+      })
   })
   test('merge records an attempt and recovery job, calls the service, then completes', async () => {
     const q = { id: 5, source: 'feat', target: 'main', title: 'T', merged: null }

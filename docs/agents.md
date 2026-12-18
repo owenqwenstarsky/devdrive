@@ -69,7 +69,7 @@ Items can also be named by id. Names aren't unique, so when a path matches sever
 
 | Scope | Tools |
 | --- | --- |
-| `drive.read` | `whoami`, `list_folder`, `list_items` (recent, starred, shared with you, trash, repositories), `search`, `get_item`, `read_file`, `read_sheet`, `list_versions`, `diff_versions`, `list_comments`, `get_activity`, `browse_repository`, `diff_repository`, `get_transfer` |
+| `drive.read` | `whoami`, `list_folder`, `list_items` (recent, starred, shared with you, trash, repositories), `search`, `get_item`, `read_file`, `read_sheet`, `list_versions`, `diff_versions`, `list_comments`, `get_activity`, `browse_repository`, `repository_history`, `read_commit`, `diff_repository`, `get_transfer` |
 | `drive.write` | `create_folder`, `write_file`, `edit_file`, `create_document`, `update_document`, `write_sheet`, `rename_item`, `move_item`, `copy_item`, `trash_item`, `restore_item`, `star_item`, `set_tags`, `restore_version`, `label_version`, `add_comment`, `reply_comment`, `resolve_comment` |
 | `drive.share` | `share_item`, `unshare_item`, `create_link`, `remove_link` |
 

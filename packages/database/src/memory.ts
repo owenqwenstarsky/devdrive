@@ -170,7 +170,7 @@ const models: Record<string, Spec> = {
   },
   editorUpdate: { key: ['item', 'generation', 'seq'], defaults: () => ({ created: new Date() }) },
   repository: { key: ['item'], unique: [['remote']], defaults: () => ({ protected: false }) },
-  queueEntry: { key: ['id'], defaults: () => ({ merged: null }) },
+  queueEntry: { key: ['id'], defaults: () => ({ merged: null, closed: null, created: new Date() }) },
   release: { key: ['id'], defaults: () => ({ id: randomUUID(), created: new Date() }) },
   site: {
     key: ['id'],

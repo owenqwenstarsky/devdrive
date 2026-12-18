@@ -195,17 +195,18 @@ describe('browsing a mounted repository', () => {
       'for-each-ref --format=%(refname:short) refs/heads': 'main\ntrunk',
       'for-each-ref --format=%(refname:short) refs/tags': 'v1',
       'symbolic-ref --short -q HEAD': 'trunk',
-      'ls-tree -z refs/heads/trunk:': '100644 blob a\tREADME.md\u0000040000 tree b\tsrc\u0000',
+      'ls-tree -z -l refs/heads/trunk:': '100644 blob a 5\tREADME.md\u0000040000 tree b -\tsrc\u0000',
       'cat-file blob refs/heads/trunk:README.md': '# App',
-      'log -60': 'abc Ada • Start',
+      'log -60': ['a'.repeat(40), 'abc', 'Ada', 'a@x', 'd', 'Start'].join('\x1f'),
     }
-    expect(await execute({ ...input, mount: await work() })).toEqual({
+    expect(await execute({ ...input, mount: await work() })).toMatchObject({
       current: 'trunk',
+      head: 'trunk',
       branches: ['main', 'trunk'],
       tags: ['v1'],
       files: [
-        { name: 'README.md', folder: false },
         { name: 'src', folder: true },
+        { name: 'README.md', folder: false, size: 5 },
       ],
       content: null,
       readme: '# App',
@@ -226,8 +227,41 @@ describe('browsing a mounted repository', () => {
     expect(await current('trunk')).toBe('trunk')
   })
 
+  test('diffs of a mounted repository never run its diff programs or filters', async () => {
+    const sha = 'f'.repeat(40)
+    h.answers = {
+      'rev-parse': sha,
+      'show -s': [sha, 'fff', 'Ada', 'a@x', 'd', 'p1', 'S', ''].join('\x1f'),
+      diff: '+x',
+    }
+    expect(await execute({ ...input, op: 'commit', commit: 'ffff', mount: await work() })).toMatchObject(
+      { diff: '+x' },
+    )
+    const diff = h.calls.find((c) => c.argv.includes('diff'))!
+    expect(diff.argv).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv']))
+    expect(diff.argv).toContain('--git-dir=/mounts/media/code/app/.git')
+    expect(diff.options.env).toMatchObject({ GIT_CONFIG_GLOBAL: '/dev/null' })
+  })
+
+  test('downloads from a mounted repository use the hardened settings', async () => {
+    h.answers = {
+      'for-each-ref --format=%(refname:short) refs/heads': 'main',
+      'cat-file -t': 'blob',
+      'cat-file -s': '2',
+      'cat-file blob': 'hi',
+    }
+    expect(await execute({ ...input, op: 'raw', path: 'a.txt', mount: await work() })).toMatchObject({
+      name: 'a.txt',
+    })
+    const blob = h.calls.find((c) => c.argv.includes('blob'))!
+    expect(blob.argv).toEqual(
+      expect.arrayContaining(['core.fsmonitor=false', '--git-dir=/mounts/media/code/app/.git']),
+    )
+    expect(blob.options).toMatchObject({ encoding: 'buffer', env: { GIT_CONFIG_GLOBAL: '/dev/null' } })
+  })
+
   test('every other operation is refused before the repository is touched', async () => {
-    for (const op of ['merge', 'review', 'recover'])
+    for (const op of ['merge', 'review', 'recover', 'default', 'delete-branch'])
       await expect(execute({ ...input, op, mount: await work() })).rejects.toThrow(
         'Repositories in mounted folders are read-only',
       )

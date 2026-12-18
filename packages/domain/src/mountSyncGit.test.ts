@@ -275,11 +275,18 @@ describe('clone and browse access', () => {
       op: 'browse',
       mount: { root: 'media', path: 'library/backup.git', bare: true },
     })
-    for (const op of ['queue', 'merge', 'release', 'protect'])
+    // History, commits, the file finder, downloads and refs only read, so they are allowed too.
+    for (const op of ['log', 'commit', 'files', 'raw', 'refs']) {
+      expect(await gitAction('viewer', { id: bare.id, op, commit: 'abcd' })).toMatchObject({
+        branches: ['main'],
+      })
+      expect(calls.at(-1)!.body).toMatchObject({ op, commit: 'abcd', mount: { bare: true } })
+    }
+    for (const op of ['queue', 'merge', 'release', 'protect', 'review', 'default', 'delete-branch'])
       await expect(gitAction('admin', { id: bare.id, op })).rejects.toThrow(
         'Repositories in mounted folders are read-only',
       )
-    expect(calls).toHaveLength(1)
+    expect(calls).toHaveLength(6)
   })
 })
 
