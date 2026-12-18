@@ -36,8 +36,11 @@ const BUDGET_MS = 15000
 const BUDGET_ENTRIES = 200
 const PLAN_FOLDERS = 25
 const CHUNK = 4 * 1024 * 1024
-/** Kinds that can't be stored as host files. Docs, Sheets and Slides travel as native files. */
-export const NATIVE = new Set(['repo'])
+/**
+ * Kinds that can't be stored as host files: copies leave them out and moves are refused. Docs,
+ * Sheets and Slides travel as native files.
+ */
+export const NATIVE = new Set(['repo', 'site'])
 const active = ['planning', 'copying', 'finishing', 'canceling']
 export const isActive = (state: string) => active.includes(state)
 
@@ -147,7 +150,7 @@ async function plan(t: Transfer, mounts: Mounts) {
         if (c.kind === 'native') {
           check(
             t.kind === 'copy',
-            f.mount ? GIT_MOVE : 'Repositories can’t be moved to mounted folders',
+            f.mount ? GIT_MOVE : 'Repositories and sites can’t be moved to mounted folders',
             409,
           )
           skipped++

@@ -1,8 +1,8 @@
 // The sites service: serves each site's live version at /<handle>/<slug> to the tailnet.
 //
 // It only reads PostgreSQL. Every page goes out with the sandbox headers from packages/sites, and
-// anything that isn't a live site (unpublished, deleted, unknown, or Sites turned off) gets the same
-// 404, so viewers can't tell what exists. Request paths are never logged.
+// anything that isn't a live site (unpublished, in trash, deleted, unknown, or Sites turned off) gets
+// the same 404, so viewers can't tell what exists. Request paths are never logged.
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { db } from '../../../packages/database/src/client'
 import { siteHeaders } from '../../../packages/sites/src/headers'
@@ -30,6 +30,22 @@ const page = (status: number, body: string, extra: Record<string, string> = {}):
 })
 const notFound = () => page(404, shell('Page not found', 'There’s no published site at this address.'))
 
+/** Whether a site's Drive item, or any folder above it, is in trash. Trashed sites aren't served. */
+async function trashed(id: string) {
+  const seen = new Set<string>()
+  let key: string | null = id
+  while (key && !seen.has(key)) {
+    seen.add(key)
+    const x: { trashed: Date | null; parent: string | null } | null = await db.item.findUnique({
+      where: { id: key },
+      select: { trashed: true, parent: true },
+    })
+    if (!x || x.trashed) return true
+    key = x.parent
+  }
+  return false
+}
+
 /** The live document for a handle and slug, or null when nothing is published there. */
 export async function live(handle: string, slug: string) {
   const instance = await db.instance.findFirst()
@@ -37,7 +53,7 @@ export async function live(handle: string, slug: string) {
   const owner = await db.user.findUnique({ where: { handle } })
   if (!owner) return null
   const site = await db.site.findUnique({ where: { owner_slug: { owner: owner.id, slug } } })
-  if (!site || site.live === null) return null
+  if (!site || site.live === null || (await trashed(site.id))) return null
   const version = await db.siteVersion.findUnique({
     where: { site_number: { site: site.id, number: site.live } },
     select: { number: true, html: true },

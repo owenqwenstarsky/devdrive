@@ -10,9 +10,11 @@ import { setup } from '../../../packages/storage/src/fixture'
 import { SITE_CSP } from '../../../packages/sites/src/headers'
 import { respond, sitesHandler } from './server'
 
-function site(slug: string, live: number | null, extra: object = {}) {
+/** A site and its Drive item, in `parent` when given. */
+function site(slug: string, live: number | null, parent: string | null = null) {
   const id = 'site-' + slug
-  memory.tables.site.push({ id, owner: 'editor', slug, title: slug, format: 'html', live, ...extra })
+  memory.tables.item.push({ id, owner: 'editor', parent, name: slug, kind: 'site', trashed: null })
+  memory.tables.site.push({ id, owner: 'editor', slug, format: 'html', live })
   return id
 }
 function version(siteId: string, number: number, html: string) {
@@ -65,6 +67,32 @@ describe('respond', () => {
     for (const path of ['/ed/draft', '/ed/dangling', '/nobody/notes', '/ed', '/ed/notes/x', '/ED/notes'])
       expect(await respond('GET', path), path).toEqual(missing)
     memory.tables.instance[0].sites = false
+    expect(await respond('GET', '/ed/notes')).toEqual(missing)
+  })
+  test('a site in trash, or in a folder in trash, isn’t served until it’s restored', async () => {
+    const missing = await respond('GET', '/ed/nothing')
+    const item = memory.tables.item.find((x) => x.id === 'site-notes')!
+    item.trashed = new Date()
+    expect(await respond('GET', '/ed/notes')).toEqual(missing)
+    item.trashed = null
+    expect((await respond('GET', '/ed/notes')).status).toBe(200)
+    memory.tables.item.push({
+      id: 'outer',
+      owner: 'editor',
+      parent: null,
+      name: 'Outer',
+      kind: 'folder',
+    })
+    memory.tables.item.push({
+      id: 'inner',
+      owner: 'editor',
+      parent: 'outer',
+      name: 'In',
+      kind: 'folder',
+    })
+    item.parent = 'inner'
+    expect((await respond('GET', '/ed/notes')).status).toBe(200)
+    memory.tables.item.find((x) => x.id === 'outer')!.trashed = new Date()
     expect(await respond('GET', '/ed/notes')).toEqual(missing)
   })
   test('the root page, health check and other methods', async () => {

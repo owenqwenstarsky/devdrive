@@ -483,10 +483,15 @@ export function createMemoryDb() {
   function cascade(model: string, rows: Row[]) {
     if (!rows.length) return
     const ids = new Set(rows.map((r) => r.id))
-    // Only Grant and Revision reference Item with a foreign key; previews, links, comments and
+    // Only Grant, Revision and Site reference Item with a foreign key; previews, links, comments and
     // notifications must be deleted explicitly, exactly as in PostgreSQL.
-    if (model === 'item')
+    if (model === 'item') {
       for (const t of ['grant', 'revision']) tables[t] = tables[t].filter((r) => !ids.has(r.item))
+      // A site shares its Item's id and goes with it, versions included.
+      const sites = tables.site.filter((r) => ids.has(r.id))
+      tables.site = tables.site.filter((r) => !ids.has(r.id))
+      cascade('site', sites)
+    }
     if (model === 'mount') tables.mountGrant = tables.mountGrant.filter((r) => !ids.has(r.mount))
     if (model === 'site') tables.siteVersion = tables.siteVersion.filter((r) => !ids.has(r.site))
     if (model === 'transfer')

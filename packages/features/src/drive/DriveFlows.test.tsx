@@ -3,7 +3,7 @@
 // actions menu (rename, tags, duplicate, star, share, move, trash, restore), keyboard use and creating.
 import { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { Item } from '../../../contracts/src/client'
+import type { Item, State } from '../../../contracts/src/client'
 import { fakeApi, item, mount, polyfillDialog, state, type Call } from '../dom.test-utils'
 import { Drive } from './Drive'
 import { SidebarSlot } from '../../../ui/src/Shell'
@@ -52,9 +52,14 @@ afterEach(async () => {
   sessionStorage.clear()
 })
 
-async function open(items: Item[], parts = ['files'], options: { tree?: boolean; max?: number } = {}) {
+async function open(
+  items: Item[],
+  parts = ['files'],
+  options: { tree?: boolean; max?: number; sites?: State['sites'] } = {},
+) {
   const s = state(items)
   s.usage = { used: 1024, max: options.max ?? 0 }
+  s.sites = options.sites
   await ui.render(
     <Drive
       key={Math.random()}
@@ -720,6 +725,141 @@ it('starts repositories in the Repositories view but not in other people’s fol
     'sheet',
     'slides',
   ])
+})
+
+const sitesOn = { url: 'https://sites.example.ts.net', enabled: true }
+const site = (over: Partial<Item> = {}) =>
+  item({
+    id: 'w',
+    name: 'Launch page',
+    kind: 'site',
+    head: 0,
+    size: 12,
+    site: { live: null, changed: true, address: sitesOn.url + '/me/launch' },
+    ...over,
+  })
+
+it('lists sites with their publishing state and opens them in the site editor', async () => {
+  await open(
+    [
+      site(),
+      site({
+        id: 'l',
+        name: 'Live page',
+        site: { live: 2, changed: false, address: sitesOn.url + '/me/l' },
+      }),
+      site({
+        id: 'c',
+        name: 'Changed',
+        site: { live: 1, changed: true, address: sitesOn.url + '/me/c' },
+      }),
+    ],
+    ['files'],
+    { sites: sitesOn },
+  )
+  const state = (name: string) => article(name).querySelector('.site-state')!
+  expect(article('Launch page').dataset.kind).toBe('site')
+  expect(article('Launch page').querySelector('small span')!.textContent).toBe('Site')
+  expect(state('Launch page').textContent).toBe('Draft')
+  expect([state('Live page').textContent, state('Live page').className]).toEqual([
+    'Live',
+    'site-state ok',
+  ])
+  expect([state('Changed').textContent, state('Changed').className]).toEqual([
+    'Live · changes',
+    'site-state warn',
+  ])
+  await ui.click(article('Live page').querySelector<HTMLElement>('.title'))
+  expect(go).toHaveBeenLastCalledWith('/sites/l')
+  // The type filter offers sites where the server has them.
+  expect(ui.$$('[aria-label=Type] option').map((o) => o.textContent)).toContain('Site')
+  await ui.change(ui.$<HTMLSelectElement>('[aria-label=Type]'), 'site')
+  expect(ui.$$('article').length).toBe(3)
+})
+
+it('offers the published site, Duplicate and Move for a site, but not Download or Copy to', async () => {
+  await open(
+    [site({ site: { live: 1, changed: false, address: sitesOn.url + '/me/launch' } })],
+    ['files'],
+    {
+      sites: sitesOn,
+    },
+  )
+  await actionsFor('Launch page')
+  const open_ = ui.byText<HTMLAnchorElement>('Open published site', 'dialog a')!
+  expect(open_.getAttribute('href')).toBe(sitesOn.url + '/me/launch')
+  expect(open_.getAttribute('target')).toBe('_blank')
+  expect(ui.byText('Download', 'dialog a')).toBeUndefined()
+  expect(ui.byText('Copy to', 'dialog button')).toBeUndefined()
+  for (const text of ['Share', 'Rename', 'Move', 'Move to trash'])
+    expect(ui.byText(text, 'dialog button'), text).toBeDefined()
+  await ui.click(ui.byText('Duplicate', 'dialog button'))
+  expect(ui.$<HTMLInputElement>('dialog input[name=value]')!.value).toBe('Copy of Launch page')
+  await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+  expect(api.posts().at(-1)).toEqual({ op: 'copy', id: 'w', name: 'Copy of Launch page' })
+  // Without Sites turned on there's nothing to duplicate into.
+  await open([site()], ['files'], { sites: { ...sitesOn, enabled: false } })
+  await actionsFor('Launch page')
+  expect(ui.byText('Duplicate', 'dialog button')).toBeUndefined()
+})
+
+it('creates a site in the open folder from New, where sites can live', async () => {
+  answer = (call) => ({
+    id: 'w2',
+    title: call.body.title,
+    slug: call.body.slug,
+    format: call.body.format,
+    live: null,
+    changed: false,
+    address: sitesOn.url + '/me/' + call.body.slug,
+    bytes: 0,
+    created: '2026-01-01T00:00:00Z',
+    edited: '2026-01-01T00:00:00Z',
+    draft: '',
+    versions: 0,
+  })
+  await open([folder({ id: 'f', name: 'Team' })], ['files', 'f'], { sites: sitesOn })
+  await ui.click(ui.byText('New'))
+  await ui.click(ui.$('input[value=site]'))
+  // The type picker stays, above the site's own fields.
+  expect(ui.$<HTMLInputElement>('dialog form input[value=site]')!.checked).toBe(true)
+  expect(ui.$('dialog input[name=slug]')).not.toBeNull()
+  expect(ui.byText('From template', 'dialog button')).toBeUndefined()
+  await ui.type(ui.$<HTMLInputElement>('dialog input[name=title]'), 'Launch')
+  await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+  expect(api.posts()).toEqual([
+    { op: 'create', title: 'Launch', slug: 'launch', format: 'markdown', source: '', parent: 'f' },
+  ])
+  expect(refresh).toHaveBeenCalled()
+  expect(go).toHaveBeenLastCalledWith('/sites/w2')
+  expect(ui.$('dialog')).toBeNull()
+  // Switching back to another type shows the usual form.
+  await ui.click(ui.byText('New'))
+  await ui.click(ui.$('input[value=site]'))
+  await ui.click(ui.$('input[value=doc]'))
+  expect(ui.$('dialog input[name=slug]')).toBeNull()
+  expect(ui.$('dialog input[name=name]')).not.toBeNull()
+})
+
+it('offers New → Site only where Sites are on and outside mounted folders', async () => {
+  const kinds = () => ui.$$('dialog input[type=radio]').map((r) => (r as HTMLInputElement).value)
+  await open([], ['files'])
+  await ui.click(ui.byText('New'))
+  expect(kinds()).not.toContain('site')
+  await open([], ['files'], { sites: { ...sitesOn, enabled: false } })
+  await ui.click(ui.byText('New'))
+  expect(kinds()).not.toContain('site')
+  await open([], ['files'], { sites: sitesOn })
+  await ui.click(ui.byText('New'))
+  expect(kinds()).toContain('site')
+  // Other people's shared folders can hold sites; they belong to the folder's owner.
+  await open([folder({ id: 's', name: 'Shared', owner: 'them', level: 2 })], ['files', 's'], {
+    sites: sitesOn,
+  })
+  await ui.click(ui.byText('New'))
+  await ui.click(ui.$('input[value=site]'))
+  await ui.type(ui.$<HTMLInputElement>('dialog input[name=title]'), 'Ours')
+  expect(ui.$('dialog label:nth-of-type(3) small.mono')!.textContent).toBe(sitesOn.url + '/…/ours')
 })
 
 it('creates a blank file from the template picker and can go back', async () => {

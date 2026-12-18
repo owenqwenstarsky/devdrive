@@ -141,6 +141,9 @@ describe('model', () => {
     expect(crossing([drive], moving[1])).toBe(true)
     // A read-only or unavailable mount is never a destination.
     expect(targets(items, [{ ...rw, available: false }], 'me', [drive], true)).toEqual([])
+    // Sites stay in My Drive, so mounted folders aren't offered for them.
+    const site: Item = { ...drive, id: 's', name: 'Page', kind: 'site' }
+    expect(targets(items, [rw, ro], 'me', [site], false).map((t) => t.id)).toEqual([null, 'd', 'd2'])
   })
   it('describes transfers in plain language', () => {
     const t: TransferInfo = {

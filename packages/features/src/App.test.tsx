@@ -307,9 +307,12 @@ it('opens Sites, Settings and Admin pages without reading their paths as mounted
   const container = document.createElement('div')
   const root = createRoot(container)
   try {
+    // The old Sites page address goes to All files, without a history entry to come back to.
     history.replaceState({}, '', '/sites')
     await act(async () => root.render(<App />))
-    expect(container.querySelector('#sites')!.textContent).toBe('Sites at sites')
+    expect(container.querySelector('#sites')).toBeNull()
+    expect(container.textContent).toContain('My files')
+    expect(location.pathname).toBe('/files')
     await act(async () => root.unmount())
 
     history.replaceState({}, '', '/sites/s1')

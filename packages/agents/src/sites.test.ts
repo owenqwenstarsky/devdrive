@@ -21,7 +21,7 @@ import { digestOf } from '../../domain/src/sites'
 import { SITE_LIMIT } from '../../sites/src/rules'
 import { INSTRUCTIONS, instructions, SITES_INSTRUCTIONS } from './server'
 import { localImages } from './tools/sites'
-import { call, doc, failure, make, native, put, reset, rpc, type Result } from './testing'
+import { call, doc, failure, make, native, put, reset, rpc, share, type Result } from './testing'
 
 const WRITE = ['drive.read', 'drive.write']
 const ALL = ['drive.read', 'drive.write', 'sites.publish']
@@ -187,6 +187,7 @@ describe('reading', () => {
       created: expect.any(String),
       edited: expect.any(String),
       draft_digest: digestOf('markdown', 'a'),
+      can_edit: true,
     })
   })
 
@@ -234,7 +235,8 @@ describe('reading', () => {
       expect(f).toMatchObject({ error: 'Site unavailable', code: 'unavailable' })
       expect(f.hint).toContain('list_sites')
     }
-    expect(stored(theirs.id)).toMatchObject({ title: 'T', draft: 'x', live: null })
+    expect(stored(theirs.id)).toMatchObject({ draft: 'x', live: null })
+    expect(memory.tables.item.find((x) => x.id === theirs.id)).toMatchObject({ name: 'T' })
   })
 })
 
@@ -557,6 +559,71 @@ describe('publishing and versions', () => {
     })
     const { versions } = await ok('list_site_versions', { site: s.id })
     expect(versions[0].via).toBeNull()
+  })
+})
+
+describe('sites as drive items', () => {
+  test('create_site puts the site in a folder, by path or id', async () => {
+    const f = await make('editor', 'Pages', 'folder')
+    const r = await ok('create_site', { title: 'In folder', format: 'html', folder: '/My Drive/Pages' })
+    expect(memory.tables.item.find((x) => x.id === r.site.id)).toMatchObject({
+      kind: 'site',
+      parent: f.id,
+      name: 'In folder',
+    })
+    const byId = await ok('create_site', { title: 'By id', format: 'html', folder: f.id })
+    expect(memory.tables.item.find((x) => x.id === byId.site.id)!.parent).toBe(f.id)
+    const file = await make('editor', 'note.txt')
+    expect(await fails('create_site', { title: 'X', format: 'html', folder: file.id })).toMatchObject({
+      code: 'invalid',
+    })
+  })
+  test('sites shared through a folder are listed with what the person can do', async () => {
+    const f = await make('stranger', 'Shared', 'folder')
+    const theirs = (await ok('create_site', { title: 'T', format: 'html', folder: f.id }, 'stranger'))
+      .site
+    await share(f.id, 'editor')
+    const { sites } = await ok('list_sites', {}, 'editor', ['drive.read'])
+    expect(sites).toMatchObject([{ id: theirs.id, can_edit: false, address: 'https://sites.test/st/t' }])
+    expect(
+      await fails('update_site', { site: theirs.id, expected_draft: theirs.draft_digest, source: 'y' }),
+    ).toMatchObject({ code: 'forbidden' })
+  })
+  test('item tools see sites, and point to the site tools for their content', async () => {
+    const s = await create('# Hi')
+    const item = await ok('get_item', { item: s.id }, 'editor', ['drive.read'])
+    expect(item).toMatchObject({
+      kind: 'site',
+      site: { address: s.address, published: false, live_version: null },
+    })
+    const read = await fails('read_file', { item: s.id }, 'editor', ['drive.read'])
+    expect(read.error).toContain('get_site')
+    const found = await ok('search', { query: 'My Page', kind: 'site' }, 'editor', ['drive.read'])
+    expect(found.results.map((x: { item: { id: string } }) => x.item.id)).toEqual([s.id])
+  })
+  test('copy_item duplicates a site as an unpublished copy', async () => {
+    const s = await create('# Hi')
+    await ok('publish_site', { site: s.id })
+    const { item } = await ok('copy_item', { item: s.id })
+    expect(item).toMatchObject({ kind: 'site', name: 'Copy of My Page' })
+    expect(stored(item.id)).toMatchObject({ slug: 'my-page-copy', live: null, draft: '# Hi' })
+  })
+  test('agents can’t trash or restore a published site, or a folder holding one', async () => {
+    const f = await make('editor', 'Pages', 'folder')
+    const draft = (await ok('create_site', { title: 'Draft', format: 'html', folder: f.id })).site
+    await ok('trash_item', { item: draft.id })
+    await ok('restore_item', { item: draft.id })
+    const live = (await ok('create_site', { title: 'Live', format: 'html', folder: f.id })).site
+    await ok('publish_site', { site: live.id })
+    for (const id of [live.id, f.id]) {
+      const refused = await fails('trash_item', { item: id })
+      expect(refused).toMatchObject({ code: 'forbidden' })
+      expect(refused.error).toContain('offline')
+    }
+    expect(memory.tables.item.find((x) => x.id === live.id)!.trashed).toBeNull()
+    // The person trashes it in DevDrive; agents can't bring it back online either.
+    memory.tables.item.find((x) => x.id === f.id)!.trashed = new Date()
+    expect(await fails('restore_item', { item: f.id })).toMatchObject({ code: 'forbidden' })
   })
 })
 

@@ -35,6 +35,7 @@ const row = (over: Partial<SiteAdminRow> = {}): SiteAdminRow => ({
   created: '2026-01-01T00:00:00Z',
   edited: '2026-01-02T00:00:00Z',
   owner: { id: 'u2', handle: 'bob', email: 'bob@example.com' },
+  trashed: false,
   ...over,
 })
 const all = (over: Record<string, unknown> = {}) => ({ enabled: true, url, sites: [], ...over })
@@ -149,6 +150,18 @@ it('lists every site with its owner and status', async () => {
   expect(published.querySelector('a')!.getAttribute('target')).toBe('_blank')
 })
 
+it('marks sites in trash, which aren’t served, and offers no Open link for them', async () => {
+  answers.all = all({ sites: [row({ live: 2, changed: false, trashed: true })] })
+  await open()
+  const [trashed] = rows()
+  expect([...trashed.querySelectorAll('.badge')].map((b) => b.textContent)).toEqual([
+    'Live · v2',
+    'In trash',
+  ])
+  expect(trashed.querySelector('a')).toBeNull()
+  expect(buttons(trashed)).toEqual([' Unpublish', ' Delete'])
+})
+
 it('offers no Open link while publishing is off', async () => {
   answers.all = all({ enabled: false, sites: [row({ live: 2, changed: false })] })
   await open()
@@ -191,7 +204,7 @@ it('deletes someone’s site after confirming, then reloads', async () => {
   await ui.click(ui.byText('Delete'))
   expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Delete this site?')
   expect(ui.$('dialog p')!.textContent).toBe(
-    '“Team notes” by bob, its draft and every version are deleted for good.',
+    '“Team notes” by bob, its draft and every version are deleted for good, without going to trash first.',
   )
   await ui.click(ui.$('dialog .primary.danger'))
   expect(api.posts().slice(1)).toEqual([{ op: 'adminDelete', id: 'a' }, { op: 'all' }])
@@ -208,7 +221,7 @@ it('names sites whose owner account is gone as an unknown account in confirmatio
   await ui.click(ui.byText('Cancel'))
   await ui.click(ui.byText('Delete'))
   expect(ui.$('dialog p')!.textContent).toBe(
-    '“Team notes” by an unknown account, its draft and every version are deleted for good.',
+    '“Team notes” by an unknown account, its draft and every version are deleted for good, without going to trash first.',
   )
 })
 

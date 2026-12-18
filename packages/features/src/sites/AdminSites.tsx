@@ -108,8 +108,13 @@ export function AdminSites({
                     </small>
                   </div>
                   <span className={'badge ' + st.tone}>{st.label}</span>
+                  {x.trashed && (
+                    <span className="badge" title="Sites in trash aren’t served">
+                      In trash
+                    </span>
+                  )}
                   <div className="row wrap actions">
-                    {x.live !== null && data.enabled && (
+                    {x.live !== null && data.enabled && !x.trashed && (
                       <a className="button small" href={x.address} target="_blank" rel="noreferrer">
                         <ExternalLink /> Open
                       </a>
@@ -145,7 +150,7 @@ export function AdminSites({
                 confirm.site.title +
                 '” by ' +
                 (confirm.site.owner.handle || 'an unknown account') +
-                ', its draft and every version are deleted for good.'
+                ', its draft and every version are deleted for good, without going to trash first.'
               : '“' +
                 confirm.site.title +
                 '” by ' +

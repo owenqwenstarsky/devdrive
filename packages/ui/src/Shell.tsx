@@ -45,16 +45,13 @@ import { Avatar } from './Parts'
 import { readStored, writeStored } from './platform'
 const pageIcons = [Folder, GitBranch, Clock3, Star, Users, HardDrive, Trash2]
 /**
- * Navigation pages for this user. Mounted folders appear only when the user can open one, and Sites
- * only when the server has them set up and turned on.
+ * Navigation pages for this user. Mounted folders appear only when the user can open one. Sites are
+ * Drive items, so they're in All files rather than a page of their own.
  */
 export function pages(s: State) {
-  const list = views
+  return views
     .map((name, i) => ({ name, route: routes[i], Icon: pageIcons[i] }))
     .filter((p) => p.route !== 'mounts' || !!s.mounts?.length || s.me.admin)
-  // Sites aren't a Drive view; they appear after Repositories when the server offers them.
-  if (s.sites?.enabled) list.splice(2, 0, { name: 'Sites', route: 'sites', Icon: Globe })
-  return list
 }
 const kindNames: Record<string, string> = {
   folder: 'Folder',
@@ -63,6 +60,7 @@ const kindNames: Record<string, string> = {
   sheet: 'Spreadsheet',
   slides: 'Presentation',
   repo: 'Repository',
+  site: 'Site',
 }
 const kindIcons: Record<string, LucideIcon> = {
   folder: Folder,
@@ -70,6 +68,7 @@ const kindIcons: Record<string, LucideIcon> = {
   sheet: Sheet,
   slides: Presentation,
   repo: GitBranch,
+  site: Globe,
 }
 /** Where the people who run DevDrive keep its documentation, releases and issues. */
 const REPO_URL = 'https://github.com/' + RELEASE_REPO

@@ -26,6 +26,7 @@ import { authorizeChange } from './guards'
 import { reviewCommand, reviewOps, toCommentInfo } from './review'
 import { liveCommand, liveOps, roomSignals } from './live'
 import { sitesUrl } from './sitesConfig'
+import { duplicateSite, siteStates, siteTitle } from './sites'
 const int32 = z.int().min(0).max(2147483647)
 const spec = z.object({
   op: z.string(),
@@ -86,16 +87,26 @@ export async function list(me: User, p: URLSearchParams) {
       const sites = sitesUrl()
       const cursor = (await tx.change.findFirst({ orderBy: { id: 'desc' } }))?.id ?? 0n
       const { id, handle, admin, email } = me
+      const listed = page(
+        q
+          ? rows.filter(
+              (x) => matches.has(x.id) || [x.name, ...x.tags].join(' ').toLowerCase().includes(q),
+            )
+          : rows,
+        p.get('after') || '',
+        250,
+      )
+      // Site items carry their publishing state, for the Live and Draft badges in Drive.
+      const states = sites
+        ? await siteStates(
+            tx,
+            listed.items.filter((x) => x.kind === 'site').map((x) => x.id),
+            sites,
+          )
+        : new Map()
       return {
-        ...page(
-          q
-            ? rows.filter(
-                (x) => matches.has(x.id) || [x.name, ...x.tags].join(' ').toLowerCase().includes(q),
-              )
-            : rows,
-          p.get('after') || '',
-          250,
-        ),
+        ...listed,
+        items: listed.items.map((x) => (states.has(x.id) ? { ...x, site: states.get(x.id) } : x)),
         me: { id, handle, admin, email },
         mounts: await mountsFor(tx, me),
         instance,
@@ -317,7 +328,11 @@ async function mutate(me: User, body: unknown) {
           },
         })
       case 'rename':
-        return tx.item.update({ where, data: { name: name(b.name) } })
+        // A site's name is its page title, which has a shorter limit.
+        return tx.item.update({
+          where,
+          data: { name: x.kind === 'site' ? siteTitle.parse(name(b.name)) : name(b.name) },
+        })
       case 'trash':
       case 'restore': {
         if (op === 'restore' && x.parent) await need(tx, user, x.parent, 3)
@@ -457,6 +472,8 @@ async function mutate(me: User, body: unknown) {
       }
       case 'restoreVersion':
       case 'copy': {
+        // Duplicating a site makes a new, unpublished site with a copy of the draft.
+        if (op === 'copy' && x.kind === 'site') return duplicateSite(tx, x, name(b.name))
         if (op === 'restoreVersion') {
           // Native files must name the head they expect so restore never races an unseen save.
           // Plain files keep accepting the older request shape; the old head stays a revision anyway.

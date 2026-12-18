@@ -197,6 +197,25 @@ describe('move', () => {
     expect(fs.text(lib + '/draft.md')).toBe('# Draft')
     expect(memory.tables.item.find((x) => x.id === a)!.trashed).toBeInstanceOf(Date)
   })
+  test('sites stay in My Drive: copies leave them out and moves with one inside fail', async () => {
+    const m = await register()
+    const folder = managed('editor', 'Pages', null)
+    managed('editor', 'a.txt', 'a', folder)
+    memory.tables.item.push({
+      ...memory.tables.item.find((x) => x.id === folder),
+      id: 'site1',
+      name: 'Launch',
+      kind: 'site',
+      parent: folder,
+    })
+    const copied = await drain((await start('editor', 'copyTo', [folder], m.item)).id)
+    expect(copied).toMatchObject({ state: 'done', skipped: 1 })
+    expect(fs.names(lib + '/Pages')).toEqual(['a.txt'])
+    const moved = await drain((await start('editor', 'moveTo', [folder], m.item, 'keep')).id)
+    expect(moved.state).toBe('failed')
+    expect(moved.error).toBe('Repositories and sites can’t be moved to mounted folders')
+    expect(memory.tables.item.find((x) => x.id === folder)!.trashed).toBeNull()
+  })
   test('a move with a repository inside fails before anything is copied', async () => {
     const m = await register()
     const folder = managed('editor', 'Mixed', null)
