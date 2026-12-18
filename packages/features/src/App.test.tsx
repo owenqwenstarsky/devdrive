@@ -11,6 +11,7 @@ const seen = vi.hoisted(() => ({
 }))
 vi.mock('../../ui/src/Shell', () => ({
   Brand: () => null,
+  WindowDrag: () => null,
   Shell: ({ children, focused }: { children: ReactNode; focused?: boolean }) => {
     seen.focused.push(focused)
     return children

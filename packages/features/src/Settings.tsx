@@ -805,7 +805,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                       <label>
                         Name
                         <input name="name" required maxLength={60} defaultValue={s.instance.name} />
-                        <small>Shown in the header and on the sign-in page.</small>
+                        <small>Shown at the top of the sidebar and in the window title.</small>
                       </label>
                       <dl className="kv" style={{ gridTemplateColumns: 'auto 1fr' }}>
                         <dt>Public URL</dt>
@@ -815,7 +815,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                       </dl>
                       <div className="stack">
                         <label>
-                          Header banner
+                          Sidebar banner
                           <input
                             type="file"
                             accept="image/png,image/jpeg,image/webp"
@@ -839,8 +839,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                             }}
                           />
                           <small>
-                            PNG, JPEG or WebP under {bytes(BANNER_LIMIT)}. Replaces the default mountain
-                            artwork. Save to apply.
+                            PNG, JPEG or WebP under {bytes(BANNER_LIMIT)}. Shown behind the name at the
+                            top of the sidebar, in place of the default mountain artwork. Save to apply.
                           </small>
                         </label>
                         {banner ? (

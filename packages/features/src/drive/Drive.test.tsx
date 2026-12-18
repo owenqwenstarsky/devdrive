@@ -49,7 +49,7 @@ beforeEach(async () => {
   root = createRoot(host)
   await act(() =>
     root.render(
-      <Shell s={s} go={go} view="files" tree={vi.fn()} logout={vi.fn()}>
+      <Shell s={s} go={go} view="files" logout={vi.fn()}>
         <Drive
           s={s}
           go={go}

@@ -349,7 +349,13 @@ export async function ready() {
   win = new BrowserWindow({
     width: 1380,
     height: 920,
+    minWidth: 760,
+    minHeight: 520,
     backgroundColor: '#0c0d0f',
+    // The app draws its own title bar (back and forward, search, help and the account menu). The
+    // traffic lights stay, centred in its 44px height; the renderer leaves room for them.
+    titleBarStyle: 'hidden',
+    trafficLightPosition: { x: 16, y: 15 },
     webPreferences: {
       sandbox: true,
       contextIsolation: true,
@@ -393,6 +399,12 @@ export async function ready() {
       if (target.kind === 'download') void saveDownload(target.path)
     }
   })
+  // The traffic lights hide in full screen, so the title bar can use the space they take.
+  for (const [event, fullScreen] of [
+    ['enter-full-screen', true],
+    ['leave-full-screen', false],
+  ] as const)
+    win.on(event as 'enter-full-screen', () => win.webContents.send('window', { fullScreen }))
   win.on('close', (e) => {
     if (!quitting) {
       e.preventDefault()

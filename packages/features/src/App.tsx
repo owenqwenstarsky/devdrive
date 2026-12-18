@@ -12,7 +12,7 @@ import {
   type Item,
   type Member,
 } from '../../contracts/src/client'
-import { Brand, Shell, Dialog } from '../../ui/src/Shell'
+import { Brand, Shell, Dialog, WindowDrag } from '../../ui/src/Shell'
 import { Avatar, Empty } from '../../ui/src/Parts'
 import { readStored, writeStored } from '../../ui/src/platform'
 import { Drive } from './drive/Drive'
@@ -233,7 +233,8 @@ export default function App() {
   const [s, set] = useState<State>(),
     [url, path] = useState(''),
     [mode, show] = useState(''),
-    [tree, toggle] = useState(() => readStored('tree') === 'open'),
+    // The sidebar's folder list starts open; people can fold it away.
+    [tree, toggle] = useState(() => readStored('tree') !== 'closed'),
     [error, fail] = useState(''),
     [shared, share] = useState<Item>(),
     [members, membersSet] = useState<Grant[]>([]),
@@ -377,10 +378,17 @@ export default function App() {
     share(x)
   }
   if (mode === 'consent') return <Consent />
-  if (mode) return <Login key={mode} mode={mode} refresh={refresh} />
+  if (mode)
+    return (
+      <>
+        <WindowDrag />
+        <Login key={mode} mode={mode} refresh={refresh} />
+      </>
+    )
   if (!s)
     return (
       <main className="center">
+        <WindowDrag />
         <Brand />
         {error ? (
           <>
@@ -432,13 +440,9 @@ export default function App() {
     <Shell
       focused={editing}
       view={view}
+      item={x}
       go={go}
       s={s}
-      tree={() => {
-        if (!['files', 'shared', 'recent', 'starred', 'mounts', 'trash'].includes(view)) go('/files')
-        writeStored('tree', tree ? 'closed' : 'open')
-        toggle(!tree)
-      }}
       logout={() =>
         run(async () => {
           if (window.desktop) {
@@ -481,7 +485,15 @@ export default function App() {
           <Editors {...props} back={lastDrive.current} x={x} key={x.id} />
         )
       ) : (
-        <Drive {...props} tree={tree} key={url} />
+        <Drive
+          {...props}
+          tree={tree}
+          toggleTree={() => {
+            writeStored('tree', tree ? 'closed' : 'open')
+            toggle(!tree)
+          }}
+          key={url}
+        />
       )}
       {error && (
         <Dialog title="Couldn’t finish" close={() => fail('')}>

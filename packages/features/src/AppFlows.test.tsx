@@ -11,11 +11,11 @@ import App, { type Open, type Props } from './App'
 const seen = vi.hoisted(() => ({ props: undefined as any, shell: undefined as any }))
 vi.mock('../../ui/src/Shell', () => ({
   Brand: () => null,
-  Shell: (p: { children: ReactNode; tree: () => void; logout: () => void; view: string }) => {
+  WindowDrag: () => null,
+  Shell: (p: { children: ReactNode; logout: () => void; view: string; item?: Item }) => {
     seen.shell = p
     return (
       <>
-        <button id="tree" onClick={p.tree} />
         <button id="logout" onClick={p.logout} />
         {p.children}
       </>
@@ -29,10 +29,13 @@ vi.mock('../../ui/src/Shell', () => ({
   ),
 }))
 vi.mock('./drive/Drive', () => ({
-  Drive: (p: Props & { tree: boolean }) => {
+  Drive: (p: Props & { tree: boolean; toggleTree: () => void }) => {
     seen.props = p
     return (
-      <section id="drive">{p.s.items.map((x) => x.name).join(',') + (p.tree ? ' tree' : '')}</section>
+      <>
+        <button id="tree" onClick={p.toggleTree} />
+        <section id="drive">{p.s.items.map((x) => x.name).join(',') + (p.tree ? ' tree' : '')}</section>
+      </>
     )
   },
 }))
@@ -276,7 +279,7 @@ it('offers to try again when the workspace fails to load', async () => {
   expect(ui.$('[role=alert]')!.textContent).toBe('Database down')
   answer = () => signedIn()
   await ui.click(ui.byText('Try again'))
-  expect(ui.$('#drive')!.textContent).toBe('Team')
+  expect(ui.$('#drive')!.textContent).toBe('Team tree')
 })
 
 it('returns to sign-in when the session expires during an action', async () => {
@@ -331,7 +334,7 @@ it('keeps only the newest of overlapping refreshes', async () => {
   items = [item({ id: 'o', name: 'Oldest' })]
   await act(async () => pending[0](signedIn()))
   await act(async () => first)
-  expect(ui.$('#drive')!.textContent).toBe('Newest')
+  expect(ui.$('#drive')!.textContent).toBe('Newest tree')
 })
 
 it('routes to settings, repositories, files, editors and missing items', async () => {
@@ -376,16 +379,26 @@ it('opens a Git repository in a mounted folder as a repository or as its files',
   expect(ui.$('#drive')).not.toBeNull()
 })
 
-it('toggles the folder tree, leaving non-drive pages for All files', async () => {
-  history.replaceState({}, '', '/settings/security')
+it('shows the sidebar folder list open at first and remembers folding it', async () => {
   await ui.render(<App />)
-  await ui.click(ui.$('#tree'))
-  expect(location.pathname).toBe('/files')
-  expect(localStorage.getItem('tree')).toBe('open')
   expect(ui.$('#drive')!.textContent).toBe('Team tree')
   await ui.click(ui.$('#tree'))
   expect(localStorage.getItem('tree')).toBe('closed')
   expect(ui.$('#drive')!.textContent).toBe('Team')
+  await ui.unmount()
+  ui = mount()
+  await ui.render(<App />)
+  expect(ui.$('#drive')!.textContent).toBe('Team')
+  await ui.click(ui.$('#tree'))
+  expect(localStorage.getItem('tree')).toBe('open')
+  expect(ui.$('#drive')!.textContent).toBe('Team tree')
+})
+
+it('names the open item in the title bar', async () => {
+  items.push(item({ id: 'n', name: 'notes.txt' }))
+  history.replaceState({}, '', '/preview/n')
+  await ui.render(<App />)
+  expect(seen.shell.item?.name).toBe('notes.txt')
 })
 
 it('signs out of the web app', async () => {

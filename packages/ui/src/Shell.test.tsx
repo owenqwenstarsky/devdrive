@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// The app frame: header and workspace navigation, the ⌘K palette, recent updates, the account menu,
-// and the Dialog and Confirm building blocks.
+// The app frame: title bar and sidebar, the ⌘K palette, notifications, the help and account menus,
+// keyboard shortcuts, About, and the Dialog and Confirm building blocks.
 import { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { item, mount, polyfillDialog, state } from '../../features/src/dom.test-utils'
@@ -10,7 +10,6 @@ import { Confirm, Dialog, Shell } from './Shell'
 let ui: ReturnType<typeof mount>
 let restoreDialog: () => void
 const go = vi.fn()
-const tree = vi.fn()
 const logout = vi.fn()
 
 beforeEach(() => {
@@ -27,13 +26,21 @@ afterEach(async () => {
 
 async function open(
   items: Item[] = [],
-  options: { admin?: boolean; focused?: boolean; banner?: string } = {},
+  options: { admin?: boolean; focused?: boolean; banner?: string; item?: Item; view?: string } = {},
 ) {
   const s = state(items, options.admin)
   s.instance.banner = options.banner ?? ''
   s.instance.name = 'Team Drive'
+  s.usage = { used: 1024, max: 4096 }
   await ui.render(
-    <Shell s={s} go={go} view="recent" tree={tree} logout={logout} focused={options.focused}>
+    <Shell
+      s={s}
+      go={go}
+      view={options.view ?? 'recent'}
+      item={options.item}
+      logout={logout}
+      focused={options.focused}
+    >
       <p id="content">Content</p>
     </Shell>,
   )
@@ -44,14 +51,15 @@ const press = (init: KeyboardEventInit, target: EventTarget = window) =>
   })
 const dialog = () => ui.$('dialog')
 
-it('shows the header and workspace navigation', async () => {
+it('shows the title bar and the sidebar with its pages and storage', async () => {
   await open([], { banner: 'data:image/png;base64,AA' })
-  expect(ui.$('.brand')!.textContent).toBe('Team Drive')
-  expect(ui.$<HTMLElement>('.app-header')!.style.backgroundImage).toBe('url("data:image/png;base64,AA")')
+  expect(ui.$('.workspace .brand')!.textContent).toBe('Team Drive')
+  expect(ui.$<HTMLElement>('.workspace')!.style.backgroundImage).toBe('url("data:image/png;base64,AA")')
   expect(ui.$('.avatar')!.textContent).toBe('ME')
-  const nav = ui.$$('.workspace-nav button')
+  expect(ui.$('.titlebar-title')!.textContent).toBe('Recent')
+  expect(document.title).toBe('Recent · Team Drive')
+  const nav = ui.$$('.sidebar-nav button')
   expect(nav.map((b) => b.textContent)).toEqual([
-    '',
     'All files',
     'Repositories',
     'Recent',
@@ -59,22 +67,65 @@ it('shows the header and workspace navigation', async () => {
     'Shared',
     'Trash',
   ])
-  expect(nav[3].getAttribute('aria-current')).toBe('page')
-  expect(nav[1].getAttribute('aria-current')).toBeNull()
-  await ui.click(nav[5])
+  expect(nav[2].getAttribute('aria-current')).toBe('page')
+  expect(nav[0].getAttribute('aria-current')).toBeNull()
+  await ui.click(nav[4])
   expect(go).toHaveBeenLastCalledWith('/shared')
-  await ui.click(ui.$('[aria-label=Folders]'))
-  expect(tree).toHaveBeenCalled()
-  await ui.click(ui.$('.home'))
+  await ui.click(ui.$('.workspace'))
   expect(go).toHaveBeenLastCalledWith('/files')
+  expect(ui.$('.storage')!.textContent).toContain('1 KB of 4 KB')
+  expect(ui.$<HTMLProgressElement>('.storage progress')!.max).toBe(4096)
   expect(ui.$('#content')).not.toBeNull()
+  // The web app has no back and forward buttons of its own; the browser has them.
+  expect(ui.$('[aria-label=Back]')).toBeNull()
+})
+
+it('names the open item, or the section, in the title bar', async () => {
+  await open([], { item: item({ name: 'Plan', kind: 'doc' }) })
+  expect(ui.$('.titlebar-title')!.textContent).toBe('Plan')
+  expect(document.title).toBe('Plan · Team Drive')
+  for (const [view, name] of [
+    ['settings', 'Settings'],
+    ['admin', 'Administration'],
+    ['somewhere', 'Team Drive'],
+  ]) {
+    await open([], { view })
+    expect(ui.$('.titlebar-title')!.textContent).toBe(name)
+  }
+  expect(document.title).toBe('Team Drive')
+})
+
+it('hides and shows the sidebar, remembering the choice', async () => {
+  localStorage.clear()
+  await open()
+  expect(ui.$('.app-frame')!.className).not.toContain('collapsed')
+  await ui.click(ui.$('[aria-label="Hide sidebar"]'))
+  expect(ui.$('.app-frame')!.className).toContain('collapsed')
+  expect(localStorage.getItem('sidebar')).toBe('closed')
+  await press({ key: String.fromCharCode(92), metaKey: true })
+  expect(ui.$('.app-frame')!.className).not.toContain('collapsed')
+  expect(localStorage.getItem('sidebar')).toBe('open')
+})
+
+it('opens the sidebar as a drawer in narrow windows, closing it after navigating', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  await open()
+  await ui.click(ui.$('[aria-label="Hide sidebar"]'))
+  expect(ui.$('.app-frame')!.className).toContain('drawer')
+  expect(ui.$('.app-frame')!.className).not.toContain('collapsed')
+  await ui.click(ui.$$('.sidebar-nav button')[1])
+  expect(go).toHaveBeenLastCalledWith('/repositories')
+  expect(ui.$('.app-frame')!.className).not.toContain('drawer')
+  await ui.click(ui.$('[aria-label="Hide sidebar"]'))
+  await ui.click(ui.$('.scrim'))
+  expect(ui.$('.app-frame')!.className).not.toContain('drawer')
 })
 
 it('offers Sites after Repositories only when the server has them turned on', async () => {
-  const names = () => ui.$$('.workspace-nav button').map((b) => b.textContent)
+  const names = () => ui.$$('.sidebar-nav button').map((b) => b.textContent)
   const render = (sites: State['sites'], view = 'recent') =>
     ui.render(
-      <Shell s={{ ...state(), sites }} go={go} view={view} tree={tree} logout={logout}>
+      <Shell s={{ ...state(), sites }} go={go} view={view} logout={logout}>
         <p />
       </Shell>,
     )
@@ -83,17 +134,8 @@ it('offers Sites after Repositories only when the server has them turned on', as
   await render({ url: 'https://sites.example.ts.net', enabled: false })
   expect(names()).not.toContain('Sites')
   await render({ url: 'https://sites.example.ts.net', enabled: true }, 'sites')
-  expect(names()).toEqual([
-    '',
-    'All files',
-    'Repositories',
-    'Sites',
-    'Recent',
-    'Starred',
-    'Shared',
-    'Trash',
-  ])
-  const sites = ui.$$('.workspace-nav button')[3]
+  expect(names()).toEqual(['All files', 'Repositories', 'Sites', 'Recent', 'Starred', 'Shared', 'Trash'])
+  const sites = ui.$$('.sidebar-nav button')[2]
   expect(sites.getAttribute('aria-current')).toBe('page')
   await ui.click(sites)
   expect(go).toHaveBeenLastCalledWith('/sites')
@@ -104,17 +146,53 @@ it('offers Sites after Repositories only when the server has them turned on', as
   expect(go).toHaveBeenLastCalledWith('/sites')
 })
 
-it('hides navigation while focused on an editor', async () => {
+it('hides the sidebar while focused on an editor but keeps the title bar', async () => {
   await open([], { focused: true })
-  expect(ui.$('header')).toBeNull()
-  expect(ui.$('nav')).toBeNull()
+  expect(ui.$('.sidebar')).toBeNull()
+  expect(ui.$('[aria-label="Hide sidebar"]')).toBeNull()
+  expect(ui.$('.titlebar')).not.toBeNull()
   expect(ui.$('#content')!.textContent).toBe('Content')
-  expect(ui.$<HTMLElement>('.app-header')).toBeNull()
+})
+
+it('gives the desktop app back and forward, and room for the macOS traffic lights', async () => {
+  let onWindow: (w: { fullScreen: boolean }) => void = () => {}
+  window.desktop = {
+    connect: vi.fn(),
+    instance: async () => '',
+    logout: vi.fn(),
+    sync: vi.fn(),
+    platform: 'darwin',
+    onWindow: (fn) => {
+      onWindow = fn
+      return () => {}
+    },
+  }
+  const back = vi.spyOn(history, 'back').mockImplementation(() => {})
+  const forward = vi.spyOn(history, 'forward').mockImplementation(() => {})
+  await open()
+  expect(ui.$('.titlebar')!.className).toBe('titlebar inset desktop')
+  await ui.click(ui.$('[aria-label=Back]'))
+  expect(back).toHaveBeenCalledTimes(1)
+  await ui.click(ui.$('[aria-label=Forward]'))
+  expect(forward).toHaveBeenCalledTimes(1)
+  await press({ key: '[', metaKey: true })
+  expect(back).toHaveBeenCalledTimes(2)
+  await press({ key: ']', metaKey: true })
+  expect(forward).toHaveBeenCalledTimes(2)
+  // Full screen hides the traffic lights, so the bar takes back their space.
+  await act(async () => onWindow({ fullScreen: true }))
+  expect(ui.$('.titlebar')!.className).toBe('titlebar desktop')
+  // Other platforms keep their own window frame.
+  window.desktop = { ...window.desktop, platform: 'linux' }
+  await ui.unmount()
+  ui = mount()
+  await open()
+  expect(ui.$('.titlebar')!.className).toBe('titlebar desktop')
 })
 
 it('opens search with ⌘K or Ctrl+K unless something else handled the key', async () => {
   await open()
-  expect(ui.$<HTMLElement>('.app-header')!.getAttribute('style')).toBeNull()
+  expect(ui.$<HTMLElement>('.workspace')!.getAttribute('style')).toBeNull()
   await press({ key: 'k' })
   expect(dialog()).toBeNull()
   const handled = new KeyboardEvent('keydown', { key: 'k', metaKey: true, cancelable: true })
@@ -228,10 +306,12 @@ it('lists notifications, then the ten most recently updated items', async () => 
   )
   await open()
   await ui.click(ui.$('[aria-label=Notifications]'))
-  expect(ui.$('dialog [aria-label=Activity]')!.textContent).toContain('You’re all caught up.')
+  expect(ui.$('.popover [aria-label=Activity]')!.textContent).toContain('You’re all caught up.')
   // Nothing has been updated, so the recent list is left out.
-  expect(ui.$('dialog [aria-label="Recently updated"]')).toBeNull()
-  await ui.click(ui.$('dialog [aria-label=Close]'))
+  expect(ui.$('.popover [aria-label="Recently updated"]')).toBeNull()
+  // The bell closes its menu again.
+  await ui.click(ui.$('[aria-label=Notifications]'))
+  expect(ui.$('.popover')).toBeNull()
 
   const items = Array.from({ length: 12 }, (_, i) =>
     item({
@@ -243,14 +323,16 @@ it('lists notifications, then the ten most recently updated items', async () => 
   items.push(item({ id: 'gone', name: 'Gone', updated: '2027-01-01', trashed: '2027-01-02' }))
   await open(items)
   await ui.click(ui.$('[aria-label=Notifications]'))
-  const rows = ui.$$('dialog [aria-label="Recently updated"] button')
+  const rows = ui.$$('.popover [aria-label="Recently updated"] button')
   expect(rows).toHaveLength(10)
   expect(rows[0].querySelector('span')!.textContent).toBe('Item 11')
   expect(rows[0].querySelector('small')!.textContent).toBe(
     new Date('2026-01-12T12:00:00Z').toLocaleDateString(undefined, { dateStyle: 'medium' }),
   )
-  // Arrow keys only move within search.
+  // Arrow keys move through the menu.
+  rows[0].focus()
   await press({ key: 'ArrowDown' }, rows[0])
+  expect(document.activeElement).toBe(rows[1])
   await ui.click(rows[1])
   expect(go).toHaveBeenLastCalledWith('/preview/i10')
   vi.unstubAllGlobals()
@@ -293,6 +375,12 @@ it('opens dialogs modally, focuses the first field and closes on Escape', async 
   expect(el.className).toBe('wide')
   expect(ui.$('h2')!.textContent).toBe('Rename')
   expect(document.activeElement).toBe(ui.$('input[name=name]'))
+  // A form dialog stays open when the backdrop is clicked, so nothing typed is lost.
+  el.getBoundingClientRect = () => ({ left: 10, right: 20, top: 10, bottom: 20 }) as DOMRect
+  await act(async () => {
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 2, clientY: 2 }))
+  })
+  expect(close).not.toHaveBeenCalled()
   await act(async () => {
     el.dispatchEvent(new Event('cancel'))
   })
@@ -322,4 +410,127 @@ it('confirms or cancels a hard-to-undo action', async () => {
     </Confirm>,
   )
   expect(ui.byText('Archive')!.className).toBe('primary')
+})
+
+it('closes a menu on Escape or a click outside, returning focus to its button', async () => {
+  await open()
+  const button = ui.$('[aria-label=Account]')!
+  await ui.click(button)
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  expect(document.activeElement).toBe(ui.byText('Security & devices', '.popover button'))
+  await press({ key: 'Escape' }, document)
+  expect(ui.$('.popover')).toBeNull()
+  expect(document.activeElement).toBe(button)
+  await ui.click(button)
+  await act(async () => {
+    ui.$('#content')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  })
+  expect(ui.$('.popover')).toBeNull()
+  // Opening another menu replaces the first.
+  await ui.click(button)
+  await ui.click(ui.$('[aria-label=Help]'))
+  expect(ui.$$('.popover').map((p) => p.getAttribute('aria-label'))).toEqual(['Help'])
+})
+
+it('helps: shortcuts, documentation, agents, Git, release notes, About and issue reports', async () => {
+  const fetch = vi.fn(async () =>
+    Response.json({ version: '0.3.12', commit: 'abcdef1234', minDesktop: '0.1.0' }),
+  )
+  vi.stubGlobal('fetch', fetch)
+  const s = state()
+  s.instance.agents = true
+  await ui.render(
+    <Shell s={s} go={go} view="files" logout={logout}>
+      <p />
+    </Shell>,
+  )
+  await ui.click(ui.$('[aria-label=Help]'))
+  await ui.flush()
+  expect(fetch).toHaveBeenCalledWith('/api/v1/version', expect.anything())
+  const entries = () => ui.$$('.popover .menu > :is(button, a)')
+  expect(entries().map((e) => e.textContent!.replace('?', '').trim())).toEqual([
+    'Keyboard shortcuts',
+    'Documentation',
+    'Connect AI agents',
+    'Clone with Git',
+    'What’s new',
+    'About DevDrive',
+    'Report an issue',
+  ])
+  const links = ui.$$<HTMLAnchorElement>('.popover a')
+  expect(links.map((a) => a.target)).toEqual(['_blank', '_blank', '_blank'])
+  expect(links[0].href).toBe('https://github.com/owenqwenstarsky/devdrive#readme')
+  expect(links[1].href).toBe('https://github.com/owenqwenstarsky/devdrive/releases')
+  const issue = new URL(links[2].href)
+  expect(issue.origin + issue.pathname).toBe('https://github.com/owenqwenstarsky/devdrive/issues/new')
+  expect(issue.searchParams.get('body')).toContain('- Server: 0.3.12')
+  expect(issue.searchParams.get('body')).not.toContain('Desktop app')
+  await ui.click(ui.byText('Connect AI agents', '.popover button'))
+  expect(go).toHaveBeenLastCalledWith('/settings/agents')
+  expect(ui.$('.popover')).toBeNull()
+  await ui.click(ui.$('[aria-label=Help]'))
+  await ui.click(ui.byText('Clone with Git', '.popover button'))
+  expect(go).toHaveBeenLastCalledWith('/settings/security')
+
+  await ui.click(ui.$('[aria-label=Help]'))
+  await ui.click(ui.byText('Keyboard shortcuts', '.popover button'))
+  expect(ui.$('.popover')).toBeNull()
+  expect(dialog()!.getAttribute('aria-label')).toBe('Keyboard shortcuts')
+  const rows = ui.$$('.shortcuts dt').map((d) => d.textContent)
+  expect(rows).toContain('Search files and jump to a page')
+  expect(rows).toContain('All editor shortcuts')
+  // Back and forward belong to the browser on the web.
+  expect(rows).not.toContain('Back')
+  await ui.click(ui.$('dialog [aria-label=Close]'))
+
+  await ui.click(ui.$('[aria-label=Help]'))
+  await ui.click(ui.byText('About DevDrive', '.popover button'))
+  expect(dialog()!.getAttribute('aria-label')).toBe('About DevDrive')
+  expect(ui.$('.about .details')!.textContent).toContain('0.3.12 · abcdef1')
+  expect(ui.$('.about .details')!.textContent).not.toContain('Desktop app')
+  // Only administrators can check a server for updates.
+  expect(ui.byText('Check for updates')).toBeUndefined()
+})
+
+it('shows the desktop app’s version in About and says when it no longer fits the server', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ version: '0.4.2', commit: 'abc', minDesktop: '0.4.0' })),
+  )
+  window.desktop = {
+    connect: vi.fn(),
+    instance: async () => '',
+    logout: vi.fn(),
+    sync: vi.fn(),
+    update: vi.fn(async () => ({ current: '0.3.9', state: 'idle' as const })),
+    onUpdate: vi.fn(),
+  }
+  await open([], { admin: true })
+  await ui.click(ui.$('[aria-label=Help]'))
+  await ui.flush()
+  const links = ui.$$<HTMLAnchorElement>('.popover a')
+  const issue = new URL(links[links.length - 1].href)
+  expect(issue.searchParams.get('body')).toContain('- Desktop app: 0.3.9')
+  await ui.click(ui.byText('About DevDrive', '.popover button'))
+  expect(ui.$('.about .details')!.textContent).toContain('Desktop app0.3.9')
+  expect(ui.$('.about [role=status]')!.textContent).toContain('needs a newer desktop app')
+  await ui.click(ui.byText('Check for updates'))
+  expect(go).toHaveBeenLastCalledWith('/settings/app')
+})
+
+it('opens the shortcut sheet with ? unless someone is typing', async () => {
+  await open()
+  const input = document.createElement('input')
+  ui.host.append(input)
+  await press({ key: '?' }, input)
+  expect(dialog()).toBeNull()
+  await press({ key: '?' })
+  expect(dialog()!.getAttribute('aria-label')).toBe('Keyboard shortcuts')
+  // A click on the backdrop closes it; it has nothing to lose.
+  const el = dialog()!
+  el.getBoundingClientRect = () => ({ left: 10, right: 20, top: 10, bottom: 20 }) as DOMRect
+  await act(async () => {
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 2, clientY: 2 }))
+  })
+  expect(dialog()).toBeNull()
 })
