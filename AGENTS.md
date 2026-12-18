@@ -2,7 +2,9 @@
 
 ## Releases and versions
 
-Every push to `master` that passes CI is released as `<major>.<minor>.<run number>`. Major and minor come from `version` in the root `package.json`. One release covers both the server images and the macOS app. Desktop apps update themselves from GitHub Releases, and servers update with `scripts/update`, so apps and servers in use are often on different releases.
+Every push to `master` that passes CI is released. One release covers both the server images and the macOS app, and they share its version. Desktop apps update themselves from GitHub Releases, and servers update with `scripts/update`, so apps and servers in use are often on different releases.
+
+Versions are `<major>.<minor>.<patch>`, and CI assigns them. `scripts/release.mjs` takes the latest `vX.Y.Z` tag and bumps it by the change files in `.changes/` that haven't shipped yet. With no new change files it's a patch (0.4.18 → 0.4.19). A minor gives 0.5.0 and a major gives 1.0.0. Never write a version number by hand: the root `package.json` has none, and the `MIN_*` literals are floors that CI overrides. `node scripts/release.mjs plan` previews the next release after `git fetch --tags`. `.changes/README.md` has the file format.
 
 ## Keep the server/desktop compatibility contract current (do this automatically)
 
@@ -11,13 +13,13 @@ Every push to `master` that passes CI is released as `<major>.<minor>.<run numbe
 - `MIN_DESKTOP` is the oldest desktop app this server works with. `GET /api/v1/version` reports it, and older apps warn their users to update.
 - `MIN_SERVER` is the oldest server this desktop app works with. Apps warn when the signed-in server is older.
 
-Whenever you make a change that affects this contract, update it as part of that same change. Don't wait for the developer to ask, and mention it in your summary:
+You decide the bump from what your change touches. Whenever a change affects this contract, add a change file in that same change. Don't wait for the developer to ask, and mention it in your summary:
 
-1. **Server change that breaks older desktop apps.** Examples: you remove or rename an `/api/v1/` or `/api/collab/` route, a request field, a response field the app reads, or an error code. You change the desktop OAuth flow (`/api/auth/oauth2/*`, client `desktop`, scopes). You change the live-editing protocol or the native file formats in a way older editors can't read. In that case, raise `minor` in the root `package.json` (for example 0.3 → 0.4) and set `MIN_DESKTOP` to the new `<major>.<minor>.0`.
-2. **Desktop or editor change that needs newer server behaviour.** Examples: a new route, field, op or protocol message that older servers don't have. In that case, raise `minor` in the root `package.json` and set `MIN_SERVER` to the new `<major>.<minor>.0`. If the server half ships in the same change, older servers still lack it, so the rule still applies.
-3. **Additive, backwards-compatible changes** need no bump. Examples: new optional fields, or new routes that older apps simply don't call. Prefer designs like this when they're practical.
+1. **Server change that breaks older desktop apps.** Examples: you remove or rename an `/api/v1/` or `/api/collab/` route, a request field, a response field the app reads, or an error code. You change the desktop OAuth flow (`/api/auth/oauth2/*`, client `desktop`, scopes). You change the live-editing protocol or the native file formats in a way older editors can't read. Add `.changes/<slug>.md` with `bump: minor` and `raises: min-desktop`.
+2. **Desktop or editor change that needs newer server behaviour.** Examples: a new route, field, op or protocol message that older servers don't have. Add a change file with `bump: minor` and `raises: min-server`. If the server half ships in the same change, older servers still lack it, so the rule still applies. A change that does both uses `raises: [min-desktop, min-server]`.
+3. **Additive, backwards-compatible changes** need no file and ship as a patch. Examples: new optional fields, or new routes that older apps simply don't call. Prefer designs like this when they're practical.
 
-Only one minor bump is needed per release line. If `package.json` was already raised on this branch, reuse that version. Never lower either minimum. Never edit the patch number, because CI sets it.
+Minor is only for these contract changes. Use `bump: major` only when Owen explicitly asks for a major release. Give each change file a name of its own, after the change, so branches never collide. One file per change is enough, and several files before a release still make one bump. Never edit, rename or delete a change file once it has shipped, because the release refuses to lower a minimum. Never edit the `MIN_*` values by hand.
 
 ## Updating
 
