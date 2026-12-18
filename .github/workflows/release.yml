@@ -45,6 +45,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
       - id: version
         run: node scripts/release.mjs plan --release "$GITHUB_SHA"
 
@@ -118,9 +122,12 @@ jobs:
       PREFIX: ghcr.io/owenqwenstarsky/devdrive
     steps:
       - uses: actions/checkout@v5
+      # Node only, for the stamp below. setup-node would otherwise turn on pnpm caching because
+      # package.json names a packageManager, and fail since this job doesn't install pnpm.
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          package-manager-cache: false
       # Workspace-only, before the build context is read, so the server reports this release's
       # minimums; never committed.
       - run: node scripts/release.mjs stamp "$MIN_DESKTOP" "$MIN_SERVER"
