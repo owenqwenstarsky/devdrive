@@ -7,6 +7,7 @@ import { Fault } from '../../../domain/src/policy'
 import { PAGE_BYTES } from '../content'
 import { describe, itemRef } from '../paths'
 import { json, text, type Tools } from './define'
+import type { Browse, CommitDetail, History, LogEntry } from '../../../contracts/src/git'
 
 const ref = z.string().min(1).max(4096).describe('The repository’s id or path')
 const name = z.string().min(1).max(180)
@@ -23,17 +24,13 @@ const clip = (s: string, max = PAGE_BYTES) =>
         truncated: true,
       }
 
-type Browse = {
-  current?: string
-  branches: string[]
-  tags: string[]
-  files: { name: string; folder: boolean }[]
-  content?: string | null
-  readme: string
-  commits: string[]
-  repo: { remote: string; protected?: boolean; readOnly?: boolean }
-  queue: { number: number; title: string; source: string; target: string; merged: string | null }[]
-}
+/** A commit as agents see it: dates and names, without the abbreviated hash. */
+const commitView = (c: LogEntry) => ({
+  sha: c.sha,
+  author: c.author,
+  date: c.date,
+  subject: c.subject,
+})
 
 /** A repository the person can open: a DevDrive repository, or a Git folder in a mounted folder. */
 async function repository(me: Parameters<Tools>[1]['me'], item: string) {
@@ -47,10 +44,10 @@ export const repoTools: Tools = (t, { me }) => {
   t('browse_repository', {
     title: 'Browse a repository',
     description:
-      'A Git repository at a branch: its branches and tags, the files in a folder (or a file’s content when `path` names a file), the README and recent commits. Repositories in mounted folders are read-only.',
+      'A Git repository at a branch: its branches and tags, the files in a folder (or a file’s content when `path` names a file), the folder’s README and recent commits. Repositories in mounted folders are read-only.',
     input: z.object({
       item: ref,
-      branch: name.optional().describe('Branch to read. Defaults to main, or the first branch.'),
+      branch: name.optional().describe('Branch to read. Defaults to the repository’s default branch.'),
       path: z.string().max(2048).default('').describe('Folder or file inside the repository'),
     }),
     async run({ item, branch: target, path }) {
@@ -58,18 +55,22 @@ export const repoTools: Tools = (t, { me }) => {
       const b = (await gitAction(me.id, {
         id: d.item.id,
         op: 'browse',
-        ...(target && { target }),
+        target: target ?? '',
         path: path.replace(/^\/+|\/+$/g, ''),
       })) as Browse
       const content = typeof b.content === 'string' ? clip(b.content) : null
       return json({
         item: d.entry,
         branch: b.current ?? null,
+        ...(b.head && { default_branch: b.head }),
         branches: b.branches,
         tags: b.tags,
         path,
+        ...(b.missing && { missing: true }),
         files: b.files,
         ...(content && { content: content.text, content_truncated: content.truncated }),
+        ...(b.binary && { binary: true }),
+        ...(b.large && { too_large: true }),
         readme: clip(b.readme, 20000).text,
         commits: b.commits.filter(Boolean),
         remote: b.repo.remote,
@@ -119,6 +120,60 @@ export const repoTools: Tools = (t, { me }) => {
         },
         [
           `${d.path}: ${head} into ${base}${r.conflict ? ' (conflicts)' : ''}${diff.truncated ? '. The diff was cut at 256 KB.' : ''}`,
+          diff.text || 'No changes.',
+        ],
+      )
+    },
+  })
+
+  t('repository_history', {
+    title: 'Repository history',
+    description:
+      'Commits on a branch of a Git repository, newest first, 50 at a time. Give `path` for only the commits that changed a file or folder, and `skip` for later pages.',
+    input: z.object({
+      item: ref,
+      branch: name.optional().describe('Defaults to the repository’s default branch.'),
+      path: z.string().max(2048).default('').describe('Only commits that changed this path'),
+      skip: z.int().min(0).max(100000).default(0).describe('Commits to skip, for later pages'),
+    }),
+    async run({ item, branch: target, path, skip }) {
+      const d = await repository(me, item)
+      const h = (await gitAction(me.id, {
+        id: d.item.id,
+        op: 'log',
+        target: target ?? '',
+        path: path.replace(/^\/+|\/+$/g, ''),
+        skip,
+      })) as History
+      return json({ item: d.entry, commits: h.log.map(commitView), more: h.more })
+    },
+  })
+
+  t('read_commit', {
+    title: 'Read a commit',
+    description:
+      'One commit of a Git repository by its hash (full or abbreviated): its message, author, date, parents and the changes it made.',
+    input: z.object({
+      item: ref,
+      commit: z
+        .string()
+        .regex(/^[0-9a-f]{4,40}$/, 'Give a commit hash')
+        .describe('Full or abbreviated commit hash'),
+    }),
+    async run({ item, commit }) {
+      const d = await repository(me, item)
+      const c = (await gitAction(me.id, { id: d.item.id, op: 'commit', commit })) as CommitDetail
+      const diff = clip(c.diff)
+      return text(
+        {
+          item: d.entry,
+          ...commitView(c),
+          body: c.body,
+          parents: c.parents,
+          truncated: diff.truncated,
+        },
+        [
+          `${c.hash} ${c.subject}${c.body ? '\n\n' + c.body : ''}${diff.truncated ? '\n\nThe diff was cut at 256 KB.' : ''}`,
           diff.text || 'No changes.',
         ],
       )

@@ -194,10 +194,10 @@ export function Confirm({
   )
 }
 /**
- * A menu anchored under a title bar button. Closes on Escape, on a click outside it or its button,
+ * A menu anchored under a button (its parent must be positioned). Closes on Escape, on a click outside it or its button,
  * and returns focus to its button.
  */
-function Popover({
+export function Popover({
   label,
   anchor,
   close,

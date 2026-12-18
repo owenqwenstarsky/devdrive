@@ -85,8 +85,10 @@ describe('discovery', () => {
         'list_folder',
         'list_items',
         'list_versions',
+        'read_commit',
         'read_file',
         'read_sheet',
+        'repository_history',
         'search',
         'whoami',
       ].sort(),
@@ -846,7 +848,7 @@ describe('repositories', () => {
       merge_requests: [{ number: 1, title: 'Feature', source: 'feat', target: 'main', merged: null }],
     })
     expect(git).toHaveBeenCalledWith(
-      expect.objectContaining({ id: x.id, op: 'browse', path: 'src', target: 'main' }),
+      expect.objectContaining({ id: x.id, op: 'browse', path: 'src', target: '' }),
     )
     git.mockReturnValue({
       branches: [],
@@ -863,6 +865,60 @@ describe('repositories', () => {
     })
     expect(file).toMatchObject({ branch: null, content_truncated: true })
     expect(git).toHaveBeenLastCalledWith(expect.objectContaining({ target: 'feat' }))
+
+    git.mockReturnValue({
+      current: 'main',
+      head: 'main',
+      branches: ['main'],
+      tags: [],
+      files: [],
+      content: null,
+      binary: true,
+      readme: '',
+      commits: [],
+    })
+    expect(await data('editor', 'browse_repository', { item: x.id, path: 'logo.png' })).toMatchObject({
+      default_branch: 'main',
+      binary: true,
+    })
+  })
+  test('repository_history pages commits, optionally for one path', async () => {
+    const x = await repo()
+    git.mockReturnValue({
+      log: [
+        { sha: 'a'.repeat(40), hash: 'aaa', author: 'Ada', email: 'a@x', date: 'd', subject: 'Fix' },
+      ],
+      more: true,
+    })
+    expect(
+      await data('editor', 'repository_history', { item: x.id, path: '/src/a.ts', skip: 50 }),
+    ).toMatchObject({
+      commits: [{ sha: 'a'.repeat(40), author: 'Ada', date: 'd', subject: 'Fix' }],
+      more: true,
+    })
+    expect(git).toHaveBeenCalledWith(
+      expect.objectContaining({ op: 'log', path: 'src/a.ts', skip: 50, target: '' }),
+    )
+  })
+  test('read_commit shows a commit’s message and diff', async () => {
+    const x = await repo()
+    git.mockReturnValue({
+      sha: 'b'.repeat(40),
+      hash: 'bbb',
+      author: 'Ada',
+      email: 'a@x',
+      date: 'd',
+      subject: 'Add',
+      body: 'Why',
+      parents: ['p'],
+      diff: '+new',
+    })
+    const r = await call('editor', 'read_commit', { item: x.id, commit: 'bbb1' })
+    expect(r.content.map((c) => c.text)).toEqual(['bbb Add\n\nWhy', '+new'])
+    expect(git).toHaveBeenCalledWith(expect.objectContaining({ op: 'commit', commit: 'bbb1' }))
+    const bad = await call('editor', 'read_commit', { item: x.id, commit: 'HEAD' })
+    expect(bad.isError).toBe(true)
+    expect(bad.content[0].text).toContain('Give a commit hash')
   })
   test('diff_repository compares branches of DevDrive repositories', async () => {
     const x = await repo()

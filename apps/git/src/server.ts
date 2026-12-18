@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { z } from 'zod'
 import { execute, repository, pack, mountedRepository, packMounted } from './repository'
 import { gitSecret } from '../../../packages/domain/src/git'
+import { Fault } from '../../../packages/domain/src/policy'
 import { ssh } from './ssh'
 // Internal HTTP endpoint the web app calls with the shared secret: /rpc for repository operations and
 // /<repo>/<service>/<info|rpc> for smart-HTTP pack transport. Repositories in mounted folders use
@@ -54,8 +55,13 @@ export const gitService = (secret: string) => async (req: IncomingMessage, res: 
     proc.stderr.resume()
     proc.stdout.pipe(res)
     res.on('close', () => proc.kill())
-  } catch {
-    if (!res.headersSent) res.writeHead(409)
+  } catch (e) {
+    // Our own refusals carry a message meant for people; anything else stays a bare 409.
+    if (!res.headersSent && e instanceof Fault)
+      res
+        .writeHead(e.status, { 'content-type': 'application/json' })
+        .write(JSON.stringify({ error: e.message }))
+    else if (!res.headersSent) res.writeHead(409)
     res.end()
   }
 }
