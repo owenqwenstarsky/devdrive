@@ -20,7 +20,7 @@ import { digestOf, siteCommand } from './sites'
 import { actingVia } from './attribution'
 import { sitesUrl } from './sitesConfig'
 import { quota } from './access'
-import { list } from './items'
+import { command, list } from './items'
 import { db } from '../../database/src/client'
 import { SITE_LIMIT, SITES_PER_USER, VERSION_KEEP } from '../../sites/src/rules'
 import type { SiteDetail, SiteSummary, SiteVersionInfo } from '../../contracts/src/client'
@@ -69,6 +69,7 @@ describe('creating', () => {
     })
     expect(memory.tables.site[0].digest).toBe(digestOf('markdown', '# Hi'))
     expect(changes()).toEqual(['siteCreate'])
+    expect(memory.tables.change[0].item).toBe(d.id)
     const empty = await create('editor', { slug: 'empty' })
     expect(empty.changed).toBe(false)
   })
@@ -108,7 +109,7 @@ describe('drafts', () => {
   })
   test('other accounts can’t see or change a site', async () => {
     const d = await create('editor')
-    for (const op of ['get', 'save', 'publish', 'unpublish', 'versions', 'delete', 'settings'])
+    for (const op of ['get', 'save', 'publish', 'unpublish', 'versions', 'settings'])
       await expect(run('viewer', op, { id: d.id, source: 'x' })).rejects.toMatchObject({
         status: 404,
       })
@@ -354,13 +355,183 @@ describe('settings and delete', () => {
       changed: true,
     })
   })
-  test('delete removes the site and its versions', async () => {
+  test('titles follow the rules for item names', async () => {
+    await expect(create('editor', { title: 'a/b' })).rejects.toMatchObject({ name: 'ZodError' })
+    const d = await create('editor')
+    await expect(run('editor', 'settings', { id: d.id, title: 'x\\y' })).rejects.toMatchObject({
+      name: 'ZodError',
+    })
+  })
+  test('the owner delete operation is gone; sites go to trash like other items', async () => {
+    const d = await create('editor')
+    await expect(run('editor', 'delete', { id: d.id })).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+const item = (id: string) => memory.tables.item.find((x) => x.id === id)!
+const act = (who: Who, op: string, b: object = {}) => command(user(who), { op, ...b }) as Promise<any>
+const folder = async (who: Who = 'editor', name = 'Folder') =>
+  (await act(who, 'create', { kind: 'folder', name })) as { id: string }
+const grant = (id: string, who: Who, edit: boolean) =>
+  memory.tables.grant.push({ item: id, user: who, edit, comment: edit })
+
+describe('sites as Drive items', () => {
+  test('a new site is an item of kind site with the same id, named by its title', async () => {
+    const d = await create('editor', { title: 'My notes', source: 'abc' })
+    expect(item(d.id)).toMatchObject({
+      kind: 'site',
+      owner: 'editor',
+      parent: null,
+      name: 'My notes',
+      size: 3n,
+      trashed: null,
+    })
+    expect(d.level).toBe(3)
+  })
+  test('a site can be created in a folder, and only in a folder', async () => {
+    const f = await folder()
+    const d = await create('editor', { parent: f.id })
+    expect(item(d.id).parent).toBe(f.id)
+    const other = await create('editor', { slug: 'other' })
+    await expect(create('editor', { slug: 'x', parent: other.id })).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid',
+    })
+    await expect(create('editor', { slug: 'y', parent: 'missing' })).rejects.toMatchObject({
+      status: 404,
+      message: 'Folder unavailable',
+    })
+  })
+  test('in a shared folder, editors create sites that belong to the folder’s owner', async () => {
+    const f = await folder('viewer', 'Team')
+    await expect(create('editor', { parent: f.id })).rejects.toMatchObject({ status: 404 })
+    grant(f.id, 'editor', false)
+    await expect(create('editor', { parent: f.id })).rejects.toMatchObject({ status: 404 })
+    memory.tables.grant.find((g) => g.item === f.id)!.edit = true
+    const d = await create('editor', { parent: f.id })
+    expect(d).toMatchObject({ address: ORIGIN + '/vi/notes', level: 2 })
+    expect(memory.tables.site.find((x) => x.id === d.id)).toMatchObject({ owner: 'viewer' })
+    expect(item(d.id)).toMatchObject({ owner: 'viewer', parent: f.id })
+    // The owner's address is taken now, whoever made it.
+    await expect(create('viewer')).rejects.toMatchObject({ status: 409 })
+  })
+  test('access follows sharing: viewers read, editors change and publish', async () => {
+    const f = await folder()
+    const d = await create('editor', { parent: f.id, source: 'one' })
+    await expect(run('viewer', 'get', { id: d.id })).rejects.toMatchObject({ status: 404 })
+    expect((await run<{ sites: SiteSummary[] }>('viewer', 'list')).sites).toEqual([])
+    grant(f.id, 'viewer', false)
+    expect(await run<SiteDetail>('viewer', 'get', { id: d.id })).toMatchObject({
+      draft: 'one',
+      level: 1,
+    })
+    expect((await run<{ sites: SiteSummary[] }>('viewer', 'list')).sites).toMatchObject([
+      { id: d.id, level: 1, address: ORIGIN + '/ed/notes' },
+    ])
+    for (const op of ['save', 'publish', 'unpublish', 'settings', 'rollback', 'restore'])
+      await expect(
+        run('viewer', op, { id: d.id, source: 'x', number: 1, title: 'X' }),
+      ).rejects.toMatchObject({ status: 403, code: 'forbidden' })
+    memory.tables.grant.find((g) => g.item === f.id)!.edit = true
+    await run('viewer', 'save', { id: d.id, source: 'two' })
+    const live = await run('viewer', 'publish', { id: d.id })
+    expect(live).toMatchObject({ live: 1, level: 2, address: ORIGIN + '/ed/notes' })
+    const { versions } = await run<{ versions: SiteVersionInfo[] }>('editor', 'versions', {
+      id: d.id,
+    })
+    expect(versions[0].author).toBe('vi')
+  })
+  test('a site in trash, directly or through its folder, can’t be opened or changed', async () => {
+    const f = await folder()
+    const d = await create('editor', { parent: f.id })
+    await act('editor', 'trash', { id: d.id })
+    await expect(run('editor', 'get', { id: d.id })).rejects.toMatchObject({ status: 404 })
+    expect((await run<{ sites: SiteSummary[] }>('editor', 'list')).sites).toEqual([])
+    await act('editor', 'restore', { id: d.id })
+    await expect(run('editor', 'get', { id: d.id })).resolves.toMatchObject({ id: d.id })
+    await act('editor', 'trash', { id: f.id })
+    await expect(run('editor', 'save', { id: d.id, source: 'x' })).rejects.toMatchObject({
+      status: 404,
+    })
+    expect((await run<{ sites: SiteSummary[] }>('editor', 'list')).sites).toEqual([])
+  })
+  test('renaming the item renames the site, and the title setting renames the item', async () => {
+    const d = await create('editor')
+    await act('editor', 'rename', { id: d.id, name: 'Renamed' })
+    expect((await run<SiteDetail>('editor', 'get', { id: d.id })).title).toBe('Renamed')
+    await run('editor', 'settings', { id: d.id, title: 'From settings' })
+    expect(item(d.id).name).toBe('From settings')
+    await expect(act('editor', 'rename', { id: d.id, name: 'x'.repeat(121) })).rejects.toMatchObject({
+      name: 'ZodError',
+    })
+  })
+  test('publishing renders the item’s name as the page title', async () => {
+    const d = await create('editor', { source: '# Hi' })
+    await act('editor', 'rename', { id: d.id, name: 'Shown title' })
+    await run('editor', 'publish', { id: d.id })
+    expect(memory.tables.siteVersion[0].html).toContain('<title>Shown title</title>')
+  })
+  test('the item’s size follows the draft', async () => {
+    const d = await create('editor', { source: 'abc' })
+    await run('editor', 'save', { id: d.id, source: 'abcdef' })
+    expect(item(d.id).size).toBe(6n)
+    await run('editor', 'publish', { id: d.id })
+    await run('editor', 'save', { id: d.id, source: 'a' })
+    await run('editor', 'restore', { id: d.id, number: 1 })
+    expect(item(d.id).size).toBe(6n)
+  })
+  test('Duplicate makes an unpublished copy of the draft at a free -copy address', async () => {
+    const f = await folder()
+    const d = await create('editor', { parent: f.id, source: '# Hi' })
+    await run('editor', 'publish', { id: d.id })
+    const copy = await act('editor', 'copy', { id: d.id, name: 'Copy of Notes' })
+    expect(copy).toMatchObject({ kind: 'site', name: 'Copy of Notes', parent: f.id, owner: 'editor' })
+    expect(memory.tables.site.find((x) => x.id === copy.id)).toMatchObject({
+      slug: 'notes-copy',
+      draft: '# Hi',
+      live: null,
+      digest: digestOf('markdown', '# Hi'),
+    })
+    expect(memory.tables.siteVersion.filter((v) => v.site === copy.id)).toEqual([])
+    const again = await act('editor', 'copy', { id: d.id, name: 'x'.repeat(150) })
+    expect(memory.tables.site.find((x) => x.id === again.id)!.slug).toBe('notes-copy-2')
+    expect(item(again.id).name).toHaveLength(120)
+    // Only the owner duplicates, as for other items.
+    grant(f.id, 'viewer', true)
+    await expect(act('viewer', 'copy', { id: d.id, name: 'Mine' })).rejects.toMatchObject({
+      status: 403,
+    })
+    memory.tables.instance[0].sites = false
+    await expect(act('editor', 'copy', { id: d.id, name: 'Off' })).rejects.toMatchObject({
+      status: 403,
+      message: 'Sites are turned off on this server',
+    })
+  })
+  test('a long slug still gets a valid copy address', async () => {
+    const long = 'a'.repeat(63)
+    const d = await create('editor', { slug: long })
+    const copy = await act('editor', 'copy', { id: d.id, name: 'Copy' })
+    const slug = memory.tables.site.find((x) => x.id === copy.id)!.slug
+    expect(slug).toBe('a'.repeat(58) + '-copy')
+  })
+  test('the inventory carries each site’s publishing state', async () => {
+    const d = await create('editor', { source: 'one' })
+    const state = async () =>
+      (await list(user('editor'), new URLSearchParams())).items.find((x) => x.id === d.id) as any
+    expect((await state()).site).toEqual({ live: null, changed: true, address: ORIGIN + '/ed/notes' })
+    await run('editor', 'publish', { id: d.id })
+    expect((await state()).site).toMatchObject({ live: 1, changed: false })
+    await run('editor', 'save', { id: d.id, source: 'two' })
+    expect((await state()).site).toMatchObject({ live: 1, changed: true })
+    vi.stubEnv('SITES_URL', '')
+    expect(await state()).not.toHaveProperty('site')
+  })
+  test('deleting the item deletes the site and its versions', async () => {
     const d = await create('editor')
     await run('editor', 'publish', { id: d.id })
-    await expect(run('editor', 'delete', { id: d.id })).resolves.toEqual({ ok: true })
+    await db.item.delete({ where: { id: d.id } })
     expect(memory.tables.site).toHaveLength(0)
     expect(memory.tables.siteVersion).toHaveLength(0)
-    expect(changes()).toContain('siteDelete')
   })
 })
 
@@ -386,7 +557,6 @@ describe('instance switch and administration', () => {
       id: 'orphan',
       owner: 'gone',
       slug: 'o',
-      title: 'Orphan',
       format: 'html',
       draft: '',
       draftBytes: 0,
@@ -399,16 +569,20 @@ describe('instance switch and administration', () => {
     const all = await run<{ enabled: boolean; url: string; sites: any[] }>('admin', 'all')
     expect(all.enabled).toBe(true)
     expect(all.url).toBe(ORIGIN)
-    expect(all.sites.map((x) => [x.id, x.owner.handle, x.live])).toEqual(
+    expect(all.sites.map((x) => [x.id, x.owner.handle, x.live, x.trashed])).toEqual(
       expect.arrayContaining([
-        [a.id, 'ed', 1],
-        [b.id, 'vi', null],
-        ['orphan', '', null],
+        [a.id, 'ed', 1, false],
+        [b.id, 'vi', null, false],
+        ['orphan', '', null, true],
       ]),
     )
+    await act('editor', 'trash', { id: a.id })
+    const after = await run<{ sites: any[] }>('admin', 'all')
+    expect(after.sites.find((x) => x.id === a.id)).toMatchObject({ trashed: true, title: 'Notes' })
     await expect(run('admin', 'adminUnpublish', { id: a.id })).resolves.toEqual({ ok: true })
     expect(memory.tables.site.find((s) => s.id === a.id)!.live).toBeNull()
     await expect(run('admin', 'adminDelete', { id: b.id })).resolves.toEqual({ ok: true })
+    expect(memory.tables.item.find((x) => x.id === b.id)).toBeUndefined()
     await expect(run('admin', 'adminDelete', { id: b.id })).rejects.toMatchObject({ status: 404 })
     await expect(run('admin', 'adminUnpublish', { id: b.id })).rejects.toMatchObject({
       status: 404,

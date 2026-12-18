@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { ExternalLink, FilePlus2, Globe, Pencil } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { Globe } from 'lucide-react'
 import type { Props } from '../App'
 import {
   bytes,
@@ -8,9 +8,17 @@ import {
   type SiteFormat,
   type SiteSummary,
 } from '../../../contracts/src/client'
-import { Dialog } from '../../../ui/src/Shell'
-import { Empty, Loading, when } from '../../../ui/src/Parts'
-import { bytesOf, formatOf, SITE_LIMIT, slugify, slugPattern, TITLE_MAX } from '../../../sites/src/rules'
+import { Empty } from '../../../ui/src/Parts'
+import {
+  bytesOf,
+  formatOf,
+  SITE_LIMIT,
+  slugify,
+  slugPattern,
+  TITLE_MAX,
+  TITLE_RULE,
+  titleAllowed,
+} from '../../../sites/src/rules'
 import { SiteEditor } from './SiteEditor'
 
 export const formatNames: Record<SiteFormat, string> = { markdown: 'Markdown', html: 'HTML' }
@@ -22,14 +30,13 @@ export function siteStatus(x: Pick<SiteSummary, 'live' | 'changed'>) {
     : { label: 'Live · v' + x.live, tone: 'ok' }
 }
 
-/** /sites lists your sites; /sites/<id> opens one in the editor. */
+/** /sites/<id> opens a site in the editor. Sites are listed with other items in All files. */
 export function Sites(props: Props) {
   const { s, parts } = props
   if (!s.sites) return <SitesUnavailable title="Sites aren’t set up on this server" />
   if (!s.sites.enabled)
     return <SitesUnavailable title="Sites are turned off on this server" admin={s.me.admin} />
-  if (parts[1]) return <SiteEditor {...props} id={parts[1]} key={parts[1]} />
-  return <SiteList {...props} />
+  return <SiteEditor {...props} id={parts[1]} key={parts[1]} />
 }
 function SitesUnavailable({ title, admin }: { title: string; admin?: boolean }) {
   return (
@@ -45,82 +52,6 @@ function SitesUnavailable({ title, admin }: { title: string; admin?: boolean }) 
   )
 }
 
-function SiteList({ s, go, run }: Props) {
-  const [sites, set] = useState<SiteSummary[]>(),
-    [creating, create] = useState(false)
-  useEffect(() => {
-    void run(async () => set((await siteAction<{ sites: SiteSummary[] }>('list')).sites))
-  }, [])
-  return (
-    <main>
-      <div className="page-head">
-        <div>
-          <h1>Sites</h1>
-          <p className="lede">
-            Publish a Markdown or HTML page at <span className="mono">{s.sites!.url}</span>. Anyone on
-            your tailnet can open it without a DevDrive account.
-          </p>
-        </div>
-        <div className="actions">
-          <button className="primary" onClick={() => create(true)}>
-            <FilePlus2 /> New site
-          </button>
-        </div>
-      </div>
-      {!sites ? (
-        <Loading />
-      ) : !sites.length ? (
-        <Empty icon={Globe} title="No sites yet">
-          <p>Create a site from a Markdown or HTML file, or start with an empty page.</p>
-          <button className="primary" onClick={() => create(true)}>
-            <FilePlus2 /> New site
-          </button>
-        </Empty>
-      ) : (
-        <div className="rows sites">
-          {sites.map((x) => {
-            const st = siteStatus(x)
-            return (
-              <div key={x.id}>
-                <Globe />
-                <div className="main">
-                  <button className="row-link" onClick={() => go('/sites/' + x.id)}>
-                    {x.title}
-                  </button>
-                  <small className="mono">{x.address}</small>
-                  <small>
-                    {formatNames[x.format]} · {bytes(x.bytes)} · Edited {when(x.edited)}
-                  </small>
-                </div>
-                <span className={'badge ' + st.tone}>{st.label}</span>
-                <div className="row wrap actions">
-                  {x.live !== null && (
-                    <a className="button small" href={x.address} target="_blank" rel="noreferrer">
-                      <ExternalLink /> Open
-                    </a>
-                  )}
-                  <button className="small" onClick={() => go('/sites/' + x.id)}>
-                    <Pencil /> Edit
-                  </button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-      {creating && (
-        <NewSite
-          origin={s.sites!.url}
-          handle={s.me.handle}
-          close={() => create(false)}
-          run={run}
-          created={(x) => go('/sites/' + x.id)}
-        />
-      )}
-    </main>
-  )
-}
-
 /** Reads a chosen file as a site source. Fails for files that aren't Markdown or HTML, or are too large. */
 export async function readSource(file: File) {
   const format = formatOf(file.name)
@@ -131,15 +62,24 @@ export async function readSource(file: File) {
   return { format, text, title: file.name.replace(/\.[^.]+$/, '') }
 }
 
-export function NewSite({
+/**
+ * The form for a new site, for Drive's New dialog. `before` goes at the top of the form (the item
+ * type picker). `handle` is the account whose address the site gets; it's unknown in a folder
+ * someone else owns, where the site belongs to the folder's owner.
+ */
+export function NewSiteForm({
   origin,
   handle,
+  parent,
+  before,
   close,
   run,
   created,
 }: {
   origin: string
-  handle: string
+  handle?: string
+  parent: string | null
+  before?: ReactNode
   close: () => void
   run: Props['run']
   created: (x: SiteDetail) => void
@@ -152,107 +92,118 @@ export function NewSite({
     [problem, problemSet] = useState(''),
     [busy, busySet] = useState(false)
   const effective = typed ? slug : slugify(title)
-  const valid = !!title.trim() && slugPattern.test(effective)
+  const titleOk = titleAllowed(title.trim())
+  const valid = !!title.trim() && titleOk && slugPattern.test(effective)
   return (
-    <Dialog title="New site" close={close}>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (!valid) return
-          busySet(true)
-          void run(async () => {
-            try {
-              created(
-                await siteAction<SiteDetail>('create', {
-                  title: title.trim(),
-                  slug: effective,
-                  format,
-                  source: source?.text ?? '',
-                }),
-              )
-            } finally {
-              busySet(false)
-            }
-          })
-        }}
-      >
-        <label>
-          Start from a file (optional)
-          <input
-            type="file"
-            accept=".md,.markdown,.html,.htm,text/markdown,text/html"
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              problemSet('')
-              if (!file) return sourceSet(undefined)
-              readSource(file).then(
-                (r) => {
-                  sourceSet({ name: file.name, text: r.text })
-                  formatSet(r.format)
-                  if (!title.trim()) titleSet(r.title)
-                },
-                (err: Error) => {
-                  sourceSet(undefined)
-                  problemSet(err.message)
-                  e.target.value = ''
-                },
-              )
-            }}
-          />
-          {problem ? (
-            <small className="danger-text" role="alert">
-              {problem}
-            </small>
-          ) : (
-            <small>Without a file the site starts empty.</small>
-          )}
-        </label>
-        <label>
-          Title
-          <input
-            name="title"
-            required
-            maxLength={TITLE_MAX}
-            value={title}
-            onChange={(e) => titleSet(e.target.value)}
-          />
-        </label>
-        <label>
-          Address
-          <input
-            name="slug"
-            required
-            maxLength={63}
-            value={effective}
-            aria-invalid={!!effective && !slugPattern.test(effective)}
-            onChange={(e) => {
-              typedSet(true)
-              slugSet(e.target.value.toLowerCase())
-            }}
-          />
-          <small className="mono">{origin + '/' + handle + '/' + (effective || '…')}</small>
-          {!!effective && !slugPattern.test(effective) && (
-            <small className="danger-text">
-              Use lowercase letters, digits and hyphens, starting with a letter or digit.
-            </small>
-          )}
-        </label>
-        <label>
-          Format
-          <select name="format" value={format} onChange={(e) => formatSet(e.target.value as SiteFormat)}>
-            <option value="markdown">Markdown</option>
-            <option value="html">HTML</option>
-          </select>
-        </label>
-        <div className="dialog-actions">
-          <button type="button" onClick={close}>
-            Cancel
-          </button>
-          <button className="primary" disabled={!valid || busy}>
-            {busy ? 'Creating…' : 'Create site'}
-          </button>
-        </div>
-      </form>
-    </Dialog>
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!valid) return
+        busySet(true)
+        void run(async () => {
+          try {
+            created(
+              await siteAction<SiteDetail>('create', {
+                title: title.trim(),
+                slug: effective,
+                format,
+                source: source?.text ?? '',
+                parent,
+              }),
+            )
+          } finally {
+            busySet(false)
+          }
+        })
+      }}
+    >
+      {before}
+      <label>
+        Start from a file (optional)
+        <input
+          type="file"
+          accept=".md,.markdown,.html,.htm,text/markdown,text/html"
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            problemSet('')
+            if (!file) return sourceSet(undefined)
+            readSource(file).then(
+              (r) => {
+                sourceSet({ name: file.name, text: r.text })
+                formatSet(r.format)
+                if (!title.trim()) titleSet(r.title)
+              },
+              (err: Error) => {
+                sourceSet(undefined)
+                problemSet(err.message)
+                e.target.value = ''
+              },
+            )
+          }}
+        />
+        {problem ? (
+          <small className="danger-text" role="alert">
+            {problem}
+          </small>
+        ) : (
+          <small>Without a file the site starts empty.</small>
+        )}
+      </label>
+      <label>
+        Title
+        <input
+          name="title"
+          required
+          autoFocus
+          maxLength={TITLE_MAX}
+          value={title}
+          aria-invalid={!titleOk}
+          onChange={(e) => titleSet(e.target.value)}
+        />
+        {titleOk ? (
+          <small>Also the site’s name in your files.</small>
+        ) : (
+          <small className="danger-text">{TITLE_RULE}.</small>
+        )}
+      </label>
+      <label>
+        Address
+        <input
+          name="slug"
+          required
+          maxLength={63}
+          value={effective}
+          aria-invalid={!!effective && !slugPattern.test(effective)}
+          onChange={(e) => {
+            typedSet(true)
+            slugSet(e.target.value.toLowerCase())
+          }}
+        />
+        <small className="mono">{origin + '/' + (handle ?? '…') + '/' + (effective || '…')}</small>
+        {!handle && (
+          <small>This folder’s owner owns sites created here, so the site uses their address.</small>
+        )}
+        {!!effective && !slugPattern.test(effective) && (
+          <small className="danger-text">
+            Use lowercase letters, digits and hyphens, starting with a letter or digit.
+          </small>
+        )}
+      </label>
+      <label>
+        Format
+        <select name="format" value={format} onChange={(e) => formatSet(e.target.value as SiteFormat)}>
+          <option value="markdown">Markdown</option>
+          <option value="html">HTML</option>
+        </select>
+      </label>
+      <div className="dialog-actions">
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <button className="primary" disabled={!valid || busy}>
+          {busy ? 'Creating…' : 'Create site'}
+        </button>
+      </div>
+    </form>
   )
 }

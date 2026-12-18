@@ -93,7 +93,7 @@ export function splitPath(ref: string) {
 const notFound = (e: unknown) => e instanceof Fault && e.status === 404
 
 /** A folder new items can go in: My Drive's top level (id null) or a folder the person can edit. */
-async function folderAt(
+export async function folderAt(
   me: User,
   ref: string,
   make: boolean,
@@ -257,6 +257,37 @@ const conflictMode = z
   .describe(
     'When an item with the same name is already there: keep both (the new one gets a free name), replace it (the old one goes to trash), or skip',
   )
+
+/**
+ * Refuses to trash or restore a published site, or a folder holding one: trash takes a site offline
+ * and restoring puts it back, and only the person decides what's live. Sites are never in mounted
+ * folders, so those aren't searched.
+ */
+async function keepSitesLive(id: string, op: 'trash' | 'restore') {
+  const x = await db.item.findUnique({ where: { id }, select: { kind: true, mount: true } })
+  if (!x || x.mount) return
+  const sites: string[] = x.kind === 'site' ? [id] : []
+  let frontier = x.kind === 'folder' ? [id] : []
+  // Trashing marks only the folder, so its contents go offline and come back with it. Items
+  // trashed on their own stay in trash either way.
+  while (frontier.length) {
+    const children = await db.item.findMany({
+      where: { parent: { in: frontier }, trashed: null },
+      select: { id: true, kind: true },
+    })
+    sites.push(...children.filter((c) => c.kind === 'site').map((c) => c.id))
+    frontier = children.filter((c) => c.kind === 'folder').map((c) => c.id)
+  }
+  if (!sites.length) return
+  const live = await db.site.count({ where: { id: { in: sites }, live: { not: null } } })
+  if (live)
+    throw forbidden(
+      (x.kind === 'site' ? 'This site is published' : 'This folder holds a published site') +
+        (op === 'trash'
+          ? ', and moving it to trash takes it offline. Ask the person to unpublish it or move it to trash in DevDrive.'
+          : ', and restoring it puts it back online. Ask the person to restore it in DevDrive.'),
+    )
+}
 
 export const writeTools: Tools = (t, { me }) => {
   const write = { scope: 'drive.write' as const, writes: { destructive: false, idempotent: false } }
@@ -617,12 +648,13 @@ export const writeTools: Tools = (t, { me }) => {
   t('trash_item', {
     title: 'Move to trash',
     description:
-      'Moves an item to the trash. It can be restored with restore_item; agents can’t delete permanently. Public links to it stop working.',
+      'Moves an item to the trash. It can be restored with restore_item; agents can’t delete permanently. Public links to it stop working. Published sites, and folders holding one, can only be trashed by the person, because trash takes a site offline.',
     input: z.object({ item: ref }),
     scope: 'drive.write',
     writes: { destructive: true, idempotent: true },
     async run({ item }) {
       const id = await itemRef(me, item)
+      await keepSitesLive(id, 'trash')
       await command(me, { op: 'trash', id })
       return json({ item: await fresh(me, id) })
     },
@@ -630,11 +662,13 @@ export const writeTools: Tools = (t, { me }) => {
 
   t('restore_item', {
     title: 'Restore from trash',
-    description: 'Restores an item from the trash to where it was.',
+    description:
+      'Restores an item from the trash to where it was. Published sites in trash can only be restored by the person, because restoring puts them back online.',
     input: z.object({ item: ref }),
     ...idempotent,
     async run({ item }) {
       const id = await itemRef(me, item)
+      await keepSitesLive(id, 'restore')
       await command(me, { op: 'restore', id })
       return json({ item: await fresh(me, id) })
     },

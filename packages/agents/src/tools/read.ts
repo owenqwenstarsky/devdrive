@@ -5,6 +5,8 @@ import { db } from '../../../database/src/client'
 import { path as chainOf, quota, visible } from '../../../domain/src/access'
 import { command, list } from '../../../domain/src/items'
 import { mountsFor } from '../../../domain/src/mounts'
+import { siteStates } from '../../../domain/src/sites'
+import { sitesUrl } from '../../../domain/src/sitesConfig'
 import { Fault } from '../../../domain/src/policy'
 import { invalid } from '../../../domain/src/errors'
 import { readArchive, readBytes } from '../../../storage/src/backend'
@@ -235,7 +237,7 @@ export const readTools: Tools = (t, { me, agent }) => {
       'Finds items by name, tag and the text inside files, Docs, Sheets and Slides (every word must appear). Results are newest first, with a snippet of the matching text.',
     input: z.object({
       query: z.string().trim().min(1).max(200),
-      kind: z.enum(['folder', 'file', 'doc', 'sheet', 'slides', 'repo']).optional(),
+      kind: z.enum(['folder', 'file', 'doc', 'sheet', 'slides', 'repo', 'site']).optional(),
       location: z
         .string()
         .max(200)
@@ -316,6 +318,19 @@ export const readTools: Tools = (t, { me, agent }) => {
       } else if (x.kind === 'repo') {
         out.remote = (await db.repository.findUnique({ where: { item: x.id } }))?.remote ?? null
       } else {
+        if (x.kind === 'site') {
+          // Where it's published; the draft and its versions come from the site tools.
+          const origin = sitesUrl()
+          const state = origin && (await siteStates(db, [x.id], origin)).get(x.id)
+          if (state)
+            out.site = {
+              address: state.address,
+              published: state.live !== null,
+              live_version: state.live,
+              unpublished_changes: state.changed,
+              note: 'Read and change it with get_site, update_site and the other site tools.',
+            }
+        }
         const detail = (await command(me, { op: 'detail', id: x.id })) as {
           revisions: RevisionInfo[]
           comments: CommentInfo[]
@@ -368,6 +383,8 @@ export const readTools: Tools = (t, { me, agent }) => {
       if (x.kind === 'folder') throw new Fault(d.path + ' is a folder. Use list_folder.', 400, 'invalid')
       if (x.kind === 'repo')
         throw new Fault(d.path + ' is a Git repository. Use browse_repository.', 400, 'invalid')
+      if (x.kind === 'site')
+        throw new Fault(d.path + ' is a site. Use get_site with its id, ' + x.id + '.', 400, 'invalid')
       let body: string,
         format = 'text',
         complete = true,
@@ -501,6 +518,8 @@ export const readTools: Tools = (t, { me, agent }) => {
       const d = await describe(me, await itemRef(me, item))
       if (d.item.kind === 'folder' || d.item.kind === 'repo')
         throw new Fault('Folders and repositories have no versions here', 400, 'invalid')
+      if (d.item.kind === 'site')
+        throw new Fault('Sites keep published versions. Use list_site_versions.', 400, 'invalid')
       const detail = (await command(me, { op: 'detail', id: d.item.id })) as {
         revisions: RevisionInfo[]
         head: number

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import type { Props } from '../App'
 import {
+  action,
   bytes,
   RequestError,
   siteAction,
@@ -31,7 +32,14 @@ import { COPY_FAILED, copyText, downloadBlob } from '../../../ui/src/platform'
 import { renderSite } from '../../../sites/src/render'
 import { SANDBOX } from '../../../sites/src/headers'
 import { PREVIEW_PATH, PREVIEW_READY, PREVIEW_RENDER } from '../../../sites/src/preview'
-import { bytesOf, SITE_LIMIT, slugPattern, TITLE_MAX } from '../../../sites/src/rules'
+import {
+  bytesOf,
+  SITE_LIMIT,
+  slugPattern,
+  TITLE_MAX,
+  TITLE_RULE,
+  titleAllowed,
+} from '../../../sites/src/rules'
 import { formatNames, readSource, siteStatus } from './Sites'
 
 /** How long typing must pause before the draft saves. */
@@ -40,14 +48,19 @@ export const SAVE_DELAY = 1000
 export const PREVIEW_DELAY = 300
 
 type Status = 'saved' | 'pending' | 'saving' | 'failed' | 'stale'
-type Panel = 'versions' | 'settings' | 'delete' | 'unpublish'
+type Panel = 'versions' | 'settings' | 'trash' | 'unpublish'
 
 /** The server refused a change because the draft changed since this editor last loaded or saved it. */
 const isStale = (e: unknown): e is RequestError => e instanceof RequestError && e.code === 'stale_draft'
 /** Thrown once a conflict is shown in the callout, so callers stop without reporting an error. */
 const SHOWN = Symbol('shown')
 
-export function SiteEditor({ go, run, id }: Props & { id: string }) {
+/**
+ * The site editor. People who can edit the site's item change the draft and publish it; people who
+ * can only view it see the draft and its versions. Back returns to the folder it was opened from.
+ */
+export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: string }) {
+  const home = back || '/files'
   const [site, siteSet] = useState<SiteDetail>(),
     [missing, missingSet] = useState(false),
     [draft, draftSet] = useState(''),
@@ -241,8 +254,8 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
     return (
       <main>
         <Empty icon={Globe} title="This site isn’t available">
-          <p>It may have been deleted, or it belongs to someone else.</p>
-          <button onClick={() => go('/sites')}>Back to sites</button>
+          <p>It may have been moved to trash or deleted, or you no longer have access.</p>
+          <button onClick={() => go('/files')}>Back to all files</button>
         </Empty>
       </main>
     )
@@ -254,6 +267,9 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
     )
 
   const st = siteStatus(site)
+  // Servers that don't report access only sent sites to their owners.
+  const editable = (site.level ?? 3) >= 2,
+    owner = (site.level ?? 3) >= 3
   /** Runs an action, showing a conflict as the callout rather than as an error. */
   const act = (fn: () => Promise<unknown>) => {
     busySet(true)
@@ -334,12 +350,7 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
   return (
     <main className="site-editor">
       <div className="viewer-head">
-        <button
-          className="icon"
-          aria-label="Back to sites"
-          title="Back to sites"
-          onClick={() => go('/sites')}
-        >
+        <button className="icon" aria-label="Back" title="Back" onClick={() => go(home)}>
           <ArrowLeft />
         </button>
         <div className="title-block">
@@ -349,19 +360,22 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           </small>
         </div>
         <span className={'badge ' + st.tone}>{st.label}</span>
+        {!editable && <span className="badge">View only</span>}
         <div className="actions wrap">
-          <button
-            className="primary"
-            disabled={
-              busy ||
-              over ||
-              !!conflict ||
-              (site.live !== null && !site.changed && draft === savedRef.current)
-            }
-            onClick={() => void publish()}
-          >
-            <Upload /> Publish
-          </button>
+          {editable && (
+            <button
+              className="primary"
+              disabled={
+                busy ||
+                over ||
+                !!conflict ||
+                (site.live !== null && !site.changed && draft === savedRef.current)
+              }
+              onClick={() => void publish()}
+            >
+              <Upload /> Publish
+            </button>
+          )}
           {site.live !== null && (
             <>
               <a className="button" href={site.address} target="_blank" rel="noreferrer">
@@ -382,38 +396,44 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
         <button className="small" onClick={() => open('versions')} disabled={!site.versions}>
           <History /> Versions
         </button>
-        <button className="small" onClick={() => open('settings')}>
-          <Settings2 /> Settings
-        </button>
-        <button className="small" onClick={() => file.current?.click()} disabled={busy}>
-          <FileUp /> Replace from file
-        </button>
-        <input
-          ref={file}
-          type="file"
-          hidden
-          aria-label="Replacement file"
-          accept=".md,.markdown,.html,.htm,text/markdown,text/html"
-          onChange={(e) => {
-            const f = e.target.files?.[0]
-            e.target.value = ''
-            if (f) void replace(f)
-          }}
-        />
+        {editable && (
+          <>
+            <button className="small" onClick={() => open('settings')}>
+              <Settings2 /> Settings
+            </button>
+            <button className="small" onClick={() => file.current?.click()} disabled={busy}>
+              <FileUp /> Replace from file
+            </button>
+            <input
+              ref={file}
+              type="file"
+              hidden
+              aria-label="Replacement file"
+              accept=".md,.markdown,.html,.htm,text/markdown,text/html"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                e.target.value = ''
+                if (f) void replace(f)
+              }}
+            />
+          </>
+        )}
         <button
           className="small"
           onClick={() => downloadBlob(new Blob([draft], { type }), site.slug + ext)}
         >
           <Download /> Download source
         </button>
-        {site.live !== null && (
+        {editable && site.live !== null && (
           <button className="small" onClick={() => open('unpublish')} disabled={busy}>
             <EyeOff /> Unpublish
           </button>
         )}
-        <button className="small danger" onClick={() => open('delete')} disabled={busy}>
-          <Trash2 /> Delete
-        </button>
+        {owner && (
+          <button className="small danger" onClick={() => open('trash')} disabled={busy}>
+            <Trash2 /> Move to trash
+          </button>
+        )}
       </div>
       {conflict && (
         <div className="callout warn site-conflict" role="alert">
@@ -440,6 +460,7 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           <span className="sr-only">{formatNames[site.format]} source</span>
           <textarea
             value={draft}
+            readOnly={!editable}
             spellCheck={false}
             aria-invalid={over}
             placeholder={
@@ -496,6 +517,7 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
       {panel === 'versions' && (
         <Versions
           site={site}
+          editable={editable}
           run={run}
           close={() => open(undefined)}
           changed={(sum) => merge(sum)}
@@ -546,24 +568,31 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
           </p>
         </Confirm>
       )}
-      {panel === 'delete' && (
+      {panel === 'trash' && (
         <Confirm
-          title="Delete this site?"
-          confirm="Delete site"
+          title="Move this site to trash?"
+          confirm="Move to trash"
           danger
           close={() => open(undefined)}
           onConfirm={() =>
             void act(async () => {
+              await flush().catch(() => {})
               clearTimeout(timer.current)
               savedRef.current = draftRef.current
-              await siteAction('delete', { id })
-              go('/sites')
+              await action('trash', { id })
+              await refresh()
+              go(home)
             })
           }
         >
           <p>
-            “{site.title}”, its draft and every version are deleted for good, and{' '}
-            <span className="mono">{site.address}</span> stops working.
+            {site.live !== null ? (
+              <>
+                <span className="mono">{site.address}</span> stops working until “{site.title}” is
+                restored.{' '}
+              </>
+            ) : null}
+            Items in trash are deleted for good after {s.instance.retention} days.
           </p>
         </Confirm>
       )}
@@ -578,12 +607,15 @@ export function SiteEditor({ go, run, id }: Props & { id: string }) {
 
 function Versions({
   site,
+  editable,
   run,
   close,
   changed,
   restore,
 }: {
   site: SiteDetail
+  /** False for people who can only view the site: they can read versions but not use them. */
+  editable: boolean
   run: Props['run']
   close: () => void
   changed: (sum: SiteSummary) => void
@@ -609,9 +641,11 @@ function Versions({
           <pre className="site-version-source">{viewing.source}</pre>
           <div className="dialog-actions">
             <button onClick={() => view(undefined)}>Back to versions</button>
-            <button className="primary" onClick={() => void restore(viewing.number)}>
-              Copy to draft
-            </button>
+            {editable && (
+              <button className="primary" onClick={() => void restore(viewing.number)}>
+                Copy to draft
+              </button>
+            )}
           </div>
         </section>
       ) : !list ? (
@@ -645,14 +679,16 @@ function Versions({
                   >
                     View
                   </button>
-                  {!v.live && (
+                  {editable && !v.live && (
                     <button className="small" onClick={() => void rollback(v.number)}>
                       Make live
                     </button>
                   )}
-                  <button className="small" onClick={() => void restore(v.number)}>
-                    Copy to draft
-                  </button>
+                  {editable && (
+                    <button className="small" onClick={() => void restore(v.number)}>
+                      Copy to draft
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -674,7 +710,9 @@ function SiteSettings({
   save: (changes: { title: string; slug: string; format: FormDataEntryValue | null }) => Promise<unknown>
 }) {
   const [slug, slugSet] = useState(site.slug),
+    [title, titleSet] = useState(site.title),
     [busy, busySet] = useState(false)
+  const titleOk = titleAllowed(title.trim())
   const moving = site.live !== null && slug !== site.slug
   return (
     <Dialog title="Site settings" close={close}>
@@ -690,8 +728,22 @@ function SiteSettings({
       >
         <label>
           Title
-          <input name="title" required maxLength={TITLE_MAX} defaultValue={site.title} />
-          {site.format === 'markdown' && <small>Shown as the page title in the browser tab.</small>}
+          <input
+            name="title"
+            required
+            maxLength={TITLE_MAX}
+            value={title}
+            aria-invalid={!titleOk}
+            onChange={(e) => titleSet(e.target.value)}
+          />
+          {!titleOk ? (
+            <small className="danger-text">{TITLE_RULE}.</small>
+          ) : (
+            <small>
+              Also the site’s name in your files.
+              {site.format === 'markdown' && ' Shown as the page title in the browser tab.'}
+            </small>
+          )}
         </label>
         <label>
           Address
@@ -731,7 +783,7 @@ function SiteSettings({
           <button type="button" onClick={close}>
             Cancel
           </button>
-          <button className="primary" disabled={busy || !slugPattern.test(slug)}>
+          <button className="primary" disabled={busy || !titleOk || !slugPattern.test(slug)}>
             {busy ? 'Saving…' : 'Save'}
           </button>
         </div>

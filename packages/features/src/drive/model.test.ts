@@ -31,3 +31,4 @@ test('starred, shared and other views filter by flag, owner or nothing', () => {
   expect(filter(all, 'trash', undefined, 'me', '', '', 'Name')).toEqual([gone])
   expect(link({ ...x, kind: 'unknown' })).toBe('/preview/1')
 })
+test('sites open in the site editor', () => expect(link({ ...x, kind: 'site' })).toBe('/sites/1'))

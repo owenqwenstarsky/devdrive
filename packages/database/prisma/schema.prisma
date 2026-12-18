@@ -227,6 +227,8 @@ model Item {
   live      Boolean        @default(false)
   room      EditorRoom?
   updates   EditorUpdate[]
+  /// Set for kind 'site': the site's draft, address and published versions.
+  site      Site?
 
   @@index([owner, parent])
   @@index([mount, parent])
@@ -674,12 +676,14 @@ model TransferEntry {
 
 /// A single-document static site (Markdown or HTML) served by the sites service at
 /// /<owner handle>/<slug>. Separate from Drive items and repositories.
+/// A site is a Drive item of kind 'site' with the same id. The Item holds its name (the page
+/// title), folder, trash state, stars and sharing; this row holds what only sites have.
 model Site {
-  id         String        @id @default(uuid())
+  id         String        @id
+  /// Always the Item's owner. The site's address uses this account's handle.
   owner      String
   /// Unique per owner; the last segment of the site's address.
   slug       String
-  title      String
   /// markdown or html
   format     String
   /// Private working copy. Publishing copies it into a new SiteVersion.
@@ -693,6 +697,7 @@ model Site {
   created    DateTime      @default(now())
   edited     DateTime      @updatedAt
   versions   SiteVersion[]
+  item       Item          @relation(fields: [id], references: [id], onDelete: Cascade)
 
   @@unique([owner, slug])
   @@index([owner])

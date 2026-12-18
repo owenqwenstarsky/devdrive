@@ -70,38 +70,21 @@ it('shows the header and workspace navigation', async () => {
   expect(ui.$('#content')).not.toBeNull()
 })
 
-it('offers Sites after Repositories only when the server has them turned on', async () => {
+it('has no Sites page: sites are items in All files, found by search', async () => {
   const names = () => ui.$$('.workspace-nav button').map((b) => b.textContent)
-  const render = (sites: State['sites'], view = 'recent') =>
-    ui.render(
-      <Shell s={{ ...state(), sites }} go={go} view={view} tree={tree} logout={logout}>
-        <p />
-      </Shell>,
-    )
-  await render(undefined)
-  expect(names()).not.toContain('Sites')
-  await render({ url: 'https://sites.example.ts.net', enabled: false })
-  expect(names()).not.toContain('Sites')
-  await render({ url: 'https://sites.example.ts.net', enabled: true }, 'sites')
-  expect(names()).toEqual([
-    '',
-    'All files',
-    'Repositories',
-    'Sites',
-    'Recent',
-    'Starred',
-    'Shared',
-    'Trash',
-  ])
-  const sites = ui.$$('.workspace-nav button')[3]
-  expect(sites.getAttribute('aria-current')).toBe('page')
-  await ui.click(sites)
-  expect(go).toHaveBeenLastCalledWith('/sites')
-  // The ⌘K palette offers it too.
+  const sites: State['sites'] = { url: 'https://sites.example.ts.net', enabled: true }
+  const site = item({ id: 's1', name: 'Team page', kind: 'site', head: 0 })
+  await ui.render(
+    <Shell s={{ ...state([site]), sites }} go={go} view="files" tree={tree} logout={logout}>
+      <p />
+    </Shell>,
+  )
+  expect(names()).toEqual(['', 'All files', 'Repositories', 'Recent', 'Starred', 'Shared', 'Trash'])
   await ui.click(ui.$('[aria-label=Search]'))
-  await ui.type(ui.$<HTMLInputElement>('[aria-label="Find files or pages"]'), 'sites')
+  await ui.type(ui.$<HTMLInputElement>('[aria-label="Find files or pages"]'), 'team')
+  expect(ui.$('dialog .menu button')!.textContent).toContain('Site')
   await ui.click(ui.$('dialog .menu button'))
-  expect(go).toHaveBeenLastCalledWith('/sites')
+  expect(go).toHaveBeenLastCalledWith('/sites/s1')
 })
 
 it('hides navigation while focused on an editor', async () => {

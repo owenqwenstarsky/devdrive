@@ -34,6 +34,8 @@ import {
   LayoutTemplate,
   CopyPlus,
   Info,
+  Globe,
+  ExternalLink,
 } from 'lucide-react'
 import type { DragEvent, ReactNode } from 'react'
 import {
@@ -67,6 +69,7 @@ import { day, Notice, when } from '../../../ui/src/Parts'
 import { readStored, writeStored } from '../../../ui/src/platform'
 import { extractText } from '../../../editors/src/model/extractText'
 import { TemplatePicker, createFromTemplate, createWithBody } from '../../../editors/src/shell/Templates'
+import { NewSiteForm } from '../sites/Sites'
 const DRAG = 'application/x-devdrive-items'
 const conflictChoices: [Conflict, string, string][] = [
   ['keep', 'Keep both', 'Add a number to the new name'],
@@ -80,6 +83,7 @@ const icons = {
   sheet: Sheet,
   slides: Presentation,
   repo: GitBranch,
+  site: Globe,
 }
 const kinds = {
   folder: 'Folder',
@@ -88,6 +92,13 @@ const kinds = {
   sheet: 'Spreadsheet',
   slides: 'Presentation',
   repo: 'Repository',
+  site: 'Site',
+}
+/** A site's publishing state, short enough for a file row. */
+export function siteBadge(x: Item) {
+  if (!x.site) return null
+  if (x.site.live === null) return { label: 'Draft', tone: '' }
+  return x.site.changed ? { label: 'Live · changes', tone: 'warn' } : { label: 'Live', tone: 'ok' }
 }
 function Tile({ x }: { x: Item }) {
   const [text, set] = useState('')
@@ -433,6 +444,38 @@ export function Drive({
   }
   // Repositories live in the creator's own drive; the server rejects them in others' folders.
   const repoAllowed = !folder || folder.owner === s.me.id
+  // Sites live in My Drive, where Sites are set up and turned on.
+  const siteAllowed = !!s.sites?.enabled && !mount && !folder?.mount
+  /** The item type choice at the top of the New dialog. */
+  const kindPicker = (
+    <fieldset>
+      <legend>Type</legend>
+      <div className="kinds">
+        {Object.entries(kinds)
+          .filter(
+            ([k]) =>
+              // Mounted folders hold folders, documents, spreadsheets and presentations.
+              k !== 'file' && (k !== 'repo' || (!mount && repoAllowed)) && (k !== 'site' || siteAllowed),
+          )
+          .map(([k, v]) => {
+            const Icon = icons[k as keyof typeof icons]
+            return (
+              <label key={k} data-kind={k}>
+                <input
+                  type="radio"
+                  name="kind"
+                  value={k}
+                  checked={k === newKind}
+                  onChange={() => newKindSet(k)}
+                />
+                <Icon />
+                {v}
+              </label>
+            )
+          })}
+      </div>
+    </fieldset>
+  )
   const empty = (
     {
       repositories: ['No repositories yet', 'Use New to create a repository.'],
@@ -593,11 +636,13 @@ export function Drive({
         <div className="row wrap tools filters">
           <select aria-label="Type" value={kind} onChange={(e) => kindSet(e.target.value)}>
             <option value="">All types</option>
-            {Object.entries(kinds).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
+            {Object.entries(kinds)
+              .filter(([k]) => k !== 'site' || !!s.sites)
+              .map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
           </select>
           {(view === 'trash' || !!q) && !!s.mounts?.length && (
             <select aria-label="Location" value={place} onChange={(e) => placeSet(e.target.value)}>
@@ -806,6 +851,9 @@ export function Drive({
                       {day(x.updated)}
                     </time>
                     {x.size > 0 && <span>{bytes(x.size)}</span>}
+                    {siteBadge(x) && (
+                      <span className={'site-state ' + siteBadge(x)!.tone}>{siteBadge(x)!.label}</span>
+                    )}
                     {view === 'trash' && expiry(x) && (
                       <span title="Deleted permanently after this date">Deletes {day(expiry(x)!)}</span>
                     )}
@@ -950,6 +998,22 @@ export function Drive({
                 </button>
               </div>
             </>
+          ) : modal === 'New' && newKind === 'site' ? (
+            <NewSiteForm
+              origin={s.sites!.url}
+              handle={!folder || folder.owner === s.me.id ? s.me.handle : undefined}
+              parent={destination}
+              before={kindPicker}
+              close={() => show('')}
+              run={run}
+              created={(x) =>
+                void run(async () => {
+                  show('')
+                  await refresh()
+                  go('/sites/' + x.id)
+                })
+              }
+            />
           ) : modal === 'New' ? (
             <form
               onSubmit={(e) => {
@@ -966,33 +1030,7 @@ export function Drive({
                 })
               }}
             >
-              <fieldset>
-                <legend>Type</legend>
-                <div className="kinds">
-                  {Object.entries(kinds)
-                    .filter(
-                      ([k]) =>
-                        // Mounted folders hold folders, documents, spreadsheets and presentations.
-                        k !== 'file' && (k !== 'repo' || (!mount && repoAllowed)),
-                    )
-                    .map(([k, v]) => {
-                      const Icon = icons[k as keyof typeof icons]
-                      return (
-                        <label key={k} data-kind={k}>
-                          <input
-                            type="radio"
-                            name="kind"
-                            value={k}
-                            checked={k === newKind}
-                            onChange={() => newKindSet(k)}
-                          />
-                          <Icon />
-                          {v}
-                        </label>
-                      )
-                    })}
-                </div>
-              </fieldset>
+              {kindPicker}
               {newKind === 'repo' ? (
                 <label key="repo">
                   Repository name
@@ -1191,9 +1229,17 @@ export function Drive({
                             </button>
                           </>
                         )}
+                        {selectedOne.site && selectedOne.site.live !== null && (
+                          <a href={selectedOne.site.address} target="_blank" rel="noreferrer">
+                            <ExternalLink />
+                            Open published site
+                          </a>
+                        )}
                         {(selectedOne.mount
                           ? selectedOne.kind === 'file' && selectedOne.level > 1
-                          : selectedOne.head > 0 && selectedOne.level === 3) && (
+                          : (selectedOne.head > 0 ||
+                              (selectedOne.kind === 'site' && !!s.sites?.enabled)) &&
+                            selectedOne.level === 3) && (
                           <button onClick={() => show('Duplicate')}>
                             <Copy />
                             Duplicate

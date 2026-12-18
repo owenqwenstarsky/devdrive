@@ -344,6 +344,12 @@ export default function App() {
     window.addEventListener('popstate', pop)
     return () => window.removeEventListener('popstate', pop)
   }, [])
+  // Sites used to have a page of their own; they're in All files now.
+  useEffect(() => {
+    if (view !== 'sites' || id) return
+    history.replaceState({}, '', '/files')
+    path('/files')
+  }, [url])
   useEffect(() => {
     if (!s || !id || !mountedTarget(view, id)) return
     let live = true
@@ -458,7 +464,11 @@ export default function App() {
       {['admin', 'settings'].includes(view) ? (
         <Settings {...props} key={url} />
       ) : view === 'sites' ? (
-        <Sites {...props} key={id || 'sites'} />
+        id ? (
+          <Sites {...props} back={lastDrive.current} key={id} />
+        ) : (
+          <main />
+        )
       ) : id && !x && pending === id ? (
         <main className="center">
           <p className="row" role="status">

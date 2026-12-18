@@ -85,7 +85,7 @@ Git repositories can be browsed and compared, but agents can't push or merge.
 
 ## Sites
 
-On servers with [Sites](self-hosting/sites.md) set up, agents can make sites too: single Markdown or HTML pages at `<sites address>/<your handle>/<slug>`. They use the same rules as the Sites page, so sites made by agents are yours, count toward your storage, and appear in **Sites** in DevDrive.
+On servers with [Sites](self-hosting/sites.md) set up, agents can make sites too: single Markdown or HTML pages at `<sites address>/<your handle>/<slug>`. They use the same rules as the site editor, so sites made by agents are items in your files: they count toward your storage, and can be found, moved, renamed and shared like other items.
 
 | Scope | Tools |
 | --- | --- |
@@ -93,11 +93,12 @@ On servers with [Sites](self-hosting/sites.md) set up, agents can make sites too
 | `drive.write` | `create_site`, `update_site`, `set_site` (title, format and address), `restore_site_version` (copy a version into the draft) |
 | `sites.publish` | `publish_site`, `unpublish_site`, `rollback_site` (make an earlier version live) |
 
-- **Drafts are private.** Change your files is enough to create sites and change drafts. Nobody else sees a draft until it's published.
-- **Publishing needs Publish sites.** A published page can be opened by everyone who can reach sites on your network, under your name. The server tells agents to publish only when you ask, and never to put secrets or private files in a site. Moving a published site to a new address needs Publish sites too, because it changes what viewers reach.
+- **Drafts are shared like files.** Change your files is enough to create sites and change drafts. Only people a site, or a folder it's in, is shared with see the draft before it's published. `create_site` takes a `folder` to make the site there instead of in My Drive.
+- **Shared sites.** Agents can work on sites shared with you, with your access: `get_site` reports `can_edit`, and changing or publishing needs edit access. A site made in someone else's shared folder belongs to that folder's owner and uses their address.
+- **Publishing needs Publish sites.** A published page can be opened by everyone who can reach sites on your network, under the owner’s name. The server tells agents to publish only when you ask, and never to put secrets or private files in a site. Moving a published site to a new address needs Publish sites too, because it changes what viewers reach.
 - **Agents can start from your files.** `create_site` and `update_site` can take a Markdown or HTML file, another text file, or a Doc (as Markdown), with the same access checks as reading it.
 - **Pages are single documents.** Images must be data URLs or external addresses. Agents are told when a page refers to images it can't load, such as files in your drive. HTML scripts run in a sandbox; see [the Sites security model](self-hosting/sites.md#security-model).
-- **Agents can't delete sites.** They can unpublish them. Delete sites yourself in DevDrive.
+- **Agents can't delete sites, or trash published ones.** `trash_item` and `restore_item` refuse a published site, or a folder holding one, because that would take the page down or put it back online. Agents can unpublish a site first, or you can trash it yourself in DevDrive. Unpublished sites can be trashed like any item. `read_file` doesn't read sites; use `get_site`.
 - **The address may not work where the agent runs.** Sites are served to your tailnet, so check the page yourself.
 - **Sites turned off.** While an administrator has Sites turned off, agents can list your sites but can't read, change or publish them, as in the app.
 

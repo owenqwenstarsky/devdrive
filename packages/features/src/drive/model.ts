@@ -19,9 +19,14 @@ export const link = (x: Item) =>
   // A bare repository in a mounted folder has no files to browse, so it opens as a repository.
   (x.repo === 'bare'
     ? 'repositories'
-    : { repo: 'repositories', folder: 'files', doc: 'docs', sheet: 'sheets', slides: 'slides' }[
-        x.kind
-      ] || 'preview') +
+    : {
+        repo: 'repositories',
+        folder: 'files',
+        doc: 'docs',
+        sheet: 'sheets',
+        slides: 'slides',
+        site: 'sites',
+      }[x.kind] || 'preview') +
   '/' +
   x.id
 /** Repositories created in DevDrive, and Git repositories found in mounted folders. */
@@ -99,8 +104,8 @@ export function collisions(items: Item[], folder: string, names: string[]) {
 export type Target = { id: string | null; label: string; mount: string | null; group: string }
 /**
  * Destinations for Move to and Copy to across storage: My Drive and its folders, and the loaded
- * folders of every writable, available mount the person can add to. Folders inside the selection
- * are excluded. Copy omits My Drive when everything selected is already in My Drive, since
+ * folders of every writable, available mount the person can add to (not for sites, which stay in My
+ * Drive). Folders inside the selection are excluded. Copy omits My Drive when everything selected is already in My Drive, since
  * that's what Duplicate is for.
  */
 export function targets(
@@ -122,6 +127,8 @@ export function targets(
       if (f.kind === 'folder' && !f.mount && !f.trashed && f.owner === me && !inside(f))
         out.push({ id: f.id, label: label(f), mount: null, group: 'My Drive' })
   }
+  // Sites live only in My Drive.
+  if (moving.some((x) => x.kind === 'site')) return out
   for (const m of mounts) {
     if (m.level < 2 || !m.writable || !m.available) continue
     for (const f of items)

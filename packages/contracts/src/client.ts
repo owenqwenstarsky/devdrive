@@ -21,7 +21,11 @@ export type Item = {
   live?: boolean
   /** A Git repository found in a mounted folder: a work tree (.git directory) or a bare repository. */
   repo?: 'work' | 'bare' | null
+  /** Publishing state of a site (kind 'site'). Absent when the server has no sites address. */
+  site?: ItemSite
 }
+/** What Drive lists show about a site item. */
+export type ItemSite = Pick<SiteSummary, 'live' | 'changed' | 'address'>
 /** A mounted folder the current user can open. Level: Viewer 1, Editor 2, Administrator 3. */
 export type MountSummary = {
   id: string
@@ -349,9 +353,11 @@ export type WriteRequest = {
   label?: string
 }
 export type SiteFormat = 'markdown' | 'html'
-/** A site as its owner (or an administrator) sees it in lists. */
+/** A site as people with access (or an administrator) see it in lists. */
 export type SiteSummary = {
+  /** Also the id of the site's Drive item (kind 'site'). */
   id: string
+  /** The Drive item's name. */
   title: string
   slug: string
   format: SiteFormat
@@ -370,6 +376,11 @@ export type SiteSummary = {
    * (by an agent, or another window) isn't overwritten. Absent from servers older than this.
    */
   digest?: string
+  /**
+   * The caller's access, as for Drive items: 1 can view, 2 can edit and publish, 3 owner (can also
+   * share, move and trash it). Absent from the administrator's list of every site.
+   */
+  level?: number
 }
 /** One site with its draft, for the editor. */
 export type SiteDetail = SiteSummary & { draft: string; versions: number }
@@ -385,7 +396,11 @@ export type SiteVersionInfo = {
   live: boolean
 }
 /** A site in the administrator's list of every site. */
-export type SiteAdminRow = SiteSummary & { owner: { id: string; handle: string; email: string } }
+export type SiteAdminRow = SiteSummary & {
+  owner: { id: string; handle: string; email: string }
+  /** The site's item is in trash, directly or through a folder, so it isn't served. */
+  trashed: boolean
+}
 /** Typed error codes returned with failures. */
 export type ErrorCode =
   | 'stale_head'

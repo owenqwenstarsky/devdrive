@@ -1,11 +1,13 @@
-// Site tools: drafting (drive.write), publishing (sites.publish) and reading (drive.read) the person's
-// sites. Every call goes through siteCommand(), the same operations as the Sites page, so limits, quota,
-// the Sites-off rule and audit events are shared. Agents can't delete sites. Registered only when
-// SITES_URL is set.
+// Site tools: drafting (drive.write), publishing (sites.publish) and reading (drive.read) the sites the
+// person can open. Sites are Drive items of kind 'site', so access follows Drive's sharing, and the
+// item tools move, rename, star and trash them. Every call goes through siteCommand(), the same
+// operations as the site editor, so limits, quota, the Sites-off rule and audit events are shared.
+// Agents can't delete sites. Registered only when SITES_URL is set.
 import type { User } from '@prisma/client'
 import { z } from 'zod'
 import { db } from '../../../database/src/client'
 import { siteCommand, unchanged } from '../../../domain/src/sites'
+import { need } from '../../../domain/src/access'
 import { forbidden, tooLarge } from '../../../domain/src/errors'
 import { Fault } from '../../../domain/src/policy'
 import { readBytes } from '../../../storage/src/backend'
@@ -22,10 +24,14 @@ import {
 import { applyEdits, decodeText, PAGE_LINES, pageLines, splitLines, unifiedDiff } from '../content'
 import { describe, itemRef } from '../paths'
 import { nativeFile, nativeText } from '../native'
-import { DIFF_LIMIT, textEdits } from './write'
+import { DIFF_LIMIT, folderAt, textEdits } from './write'
 import { json, text, type Tools } from './define'
 
-const site = z.string().min(1).max(100).describe('A site id, from list_sites')
+const site = z
+  .string()
+  .min(1)
+  .max(100)
+  .describe('A site id, from list_sites. It is also the id of the site’s Drive item.')
 const expectedDraft = z
   .string()
   .regex(/^[0-9a-f]{64}$/, 'A draft_digest from get_site')
@@ -52,13 +58,13 @@ const number = z.int().min(1).describe('Version number, from list_site_versions'
 
 const HINTS = {
   unavailable:
-    'Check the site id with list_sites, and a from_item id or path with list_folder or search. Sites and items you can’t open look the same as ones that don’t exist.',
+    'Check the site id with list_sites, and a from_item id or path with list_folder or search. Sites and items you can’t open, and sites in trash, look the same as ones that don’t exist.',
   stale_draft:
     'The draft changed since you read it, perhaps in the DevDrive editor. Call get_site again, then redo your change against the new draft_digest.',
   conflict:
     'If a site already uses this address, choose another slug. Otherwise call get_site again, then retry.',
   forbidden:
-    'This needs a change in DevDrive, such as an administrator turning Sites back on, or the person allowing Publish sites. Tell the person.',
+    'This needs a change in DevDrive, such as edit access to the site, an administrator turning Sites back on, or the person allowing Publish sites. Tell the person.',
   too_large: 'A site can be at most 2,000,000 bytes. Make the page smaller.',
 }
 
@@ -76,6 +82,7 @@ const shape = (s: SiteSummary) => ({
   created: s.created,
   edited: s.edited,
   draft_digest: s.digest!,
+  can_edit: (s.level ?? 3) >= 2,
 })
 
 /** Images a single-page site can't load: anything but data URLs and http(s) addresses. */
@@ -137,7 +144,7 @@ export const siteTools: Tools = (t, { me, agent }) => {
   t('list_sites', {
     title: 'List sites',
     description:
-      'The person’s sites, most recently edited first: id, title, address, format, whether it’s published, and whether the draft has unpublished changes. A site is one Markdown or HTML page.',
+      'Sites the person can open, most recently edited first: their own and ones shared with them, directly or through a folder. Each has id, title, address, format, whether it’s published, whether the draft has unpublished changes, and can_edit (edit access lets you change and publish it). A site is one Markdown or HTML page, kept in the drive as an item of kind site.',
     input: z.object({}),
     hints: HINTS,
     async run() {
@@ -174,9 +181,19 @@ export const siteTools: Tools = (t, { me, agent }) => {
   t('create_site', {
     title: 'Create a site',
     description:
-      'Creates a site with a private draft from `source`, or from a drive item (`from_item`). It isn’t published; use publish_site when the person asks. The address is <sites address>/<handle>/<slug>; the slug defaults to one made from the title.',
+      'Creates a site with a private draft from `source`, or from a drive item (`from_item`), as an item in My Drive or in `folder`. It isn’t published; use publish_site when the person asks. The address is <sites address>/<handle>/<slug>; the slug defaults to one made from the title. A site created in a folder someone shared with the person belongs to that folder’s owner, so it uses their handle.',
     input: z.object({
-      title: z.string().min(1).max(TITLE_MAX),
+      title: z
+        .string()
+        .min(1)
+        .max(TITLE_MAX)
+        .describe('The page title, also the item’s name in the drive'),
+      folder: z
+        .string()
+        .min(1)
+        .max(4096)
+        .optional()
+        .describe('The folder to create it in, by id or path. Defaults to the top of My Drive.'),
       slug: z
         .string()
         .regex(slugPattern, 'Use lowercase letters, digits and hyphens')
@@ -200,7 +217,10 @@ export const siteTools: Tools = (t, { me, agent }) => {
       const f = a.format ?? item?.format
       if (!f) throw new Fault('Give format: markdown or html', 400, 'invalid')
       const body = item?.text ?? a.source ?? ''
+      const place = a.folder === undefined ? null : await folderAt(me, a.folder, false)
+      if (place?.mount) throw new Fault('Sites can only be created in My Drive', 400, 'invalid')
       const s = await sites<SiteDetail>('create', {
+        parent: place?.id ?? null,
         title: a.title,
         slug: a.slug ?? slugify(a.title),
         format: f,
@@ -276,9 +296,12 @@ export const siteTools: Tools = (t, { me, agent }) => {
       if (typeof a.site !== 'string' || typeof a.slug !== 'string') return null
       const s = await db.site.findUnique({
         where: { id: a.site },
-        select: { owner: true, live: true, slug: true },
+        select: { id: true, live: true, slug: true },
       })
-      return s && s.owner === me.id && s.live !== null && s.slug !== a.slug ? 'sites.publish' : null
+      if (!s || s.live === null || s.slug === a.slug) return null
+      // Only for sites the person can edit, so the challenge doesn't reveal other sites.
+      await need(db, me.id, s.id, 2)
+      return 'sites.publish'
     },
     async run(a) {
       if (a.title === undefined && a.slug === undefined && a.format === undefined)

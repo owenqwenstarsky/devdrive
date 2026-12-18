@@ -1573,6 +1573,9 @@ dialog form > button {
 [data-kind='folder'] {
   --tint: #c1c9dc;
 }
+[data-kind='site'] {
+  --tint: #b79cff;
+}
 .grid article {
   container-type: inline-size;
   border-radius: var(--radius-lg);
@@ -2650,7 +2653,13 @@ main > .tools {
   accent-color: var(--accent);
 }
 
-/* Sites: list rows and the split source/preview editor */
+/* Sites: Drive row state, admin list rows and the split source/preview editor */
+.meta small .site-state.ok {
+  color: var(--success);
+}
+.meta small .site-state.warn {
+  color: var(--warning);
+}
 .sites > div {
   flex-wrap: wrap;
 }

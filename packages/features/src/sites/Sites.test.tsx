@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
-// Sites: the unavailable states, the list of your sites, the New site dialog and the source reader.
+// Sites: the unavailable states, the editor route, the new site form (shown in Drive's New dialog)
+// and the source reader.
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bytes, type SiteSummary, type State } from '../../../contracts/src/client'
-import { when } from '../../../ui/src/Parts'
 import { SITE_LIMIT } from '../../../sites/src/rules'
 import { fakeApi, mount, polyfillDialog, state, type Call } from '../dom.test-utils'
-import { readSource, siteStatus, Sites } from './Sites'
+import { NewSiteForm, readSource, siteStatus, Sites } from './Sites'
 
 let ui: ReturnType<typeof mount>
 let restoreDialog: () => void
 let api: ReturnType<typeof fakeApi>
 let answers: Record<string, unknown>
 const go = vi.fn()
+const close = vi.fn()
+const created = vi.fn()
 const failures: string[] = []
 const run = vi.fn(async (fn: () => Promise<unknown>) => {
   try {
@@ -42,7 +44,7 @@ beforeEach(() => {
   ui = mount()
   restoreDialog = polyfillDialog()
   failures.length = 0
-  answers = { list: { sites: [] } }
+  answers = {}
   api = fakeApi((call: Call) => {
     const out = answers[call.body?.op]
     return typeof out === 'function' ? out(call) : (out ?? { ok: true })
@@ -55,7 +57,7 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-async function open(s: State, parts = ['sites']) {
+async function open(s: State, parts = ['sites', 's1']) {
   await ui.render(
     <Sites
       key={Math.random()}
@@ -104,75 +106,21 @@ describe('availability', () => {
   })
 })
 
-describe('list', () => {
-  it('shows a loading state, then an empty state that offers a new site', async () => {
-    let answer!: (v: unknown) => void
-    answers.list = () => new Promise((r) => (answer = r))
-    await open(withSites(on))
-    expect(ui.$('h1')!.textContent).toBe('Sites')
-    expect(ui.$('.lede .mono')!.textContent).toBe(on.url)
-    expect(ui.$('[role=status]')!.textContent).toBe('Loading…')
-    await act(async () => answer({ sites: [] }))
-    expect(ui.$('.empty h2')!.textContent).toBe('No sites yet')
-    await ui.click(ui.$('.empty button'))
-    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('New site')
-    await ui.click(ui.byText('Cancel'))
-    expect(ui.$('dialog')).toBeNull()
-    await ui.click(ui.$('.page-head button'))
-    expect(ui.$('dialog')).not.toBeNull()
-  })
-
-  it('lists sites with their status, opening live ones and editing any', async () => {
-    answers.list = {
-      sites: [
-        summary({ id: 'a', title: 'Draft page' }),
-        summary({ id: 'b', title: 'Live page', live: 3, format: 'html', address: 'https://s/me/b' }),
-        summary({ id: 'c', title: 'Changed page', live: 2, changed: true, address: 'https://s/me/c' }),
-      ],
-    }
-    await open(withSites(on))
-    const rows = ui.$$('.rows.sites > div')
-    expect(rows.map((r) => r.querySelector('.badge')!.textContent)).toEqual([
-      'Draft',
-      'Live · v3',
-      'Live · v2 · Unpublished changes',
-    ])
-    expect(rows.map((r) => r.querySelector('.badge')!.className)).toEqual([
-      'badge ',
-      'badge ok',
-      'badge warn',
-    ])
-    expect(rows[0].querySelector('.mono')!.textContent).toBe(summary().address)
-    expect(rows[1].querySelectorAll('small')[1].textContent).toBe(
-      'HTML · ' + bytes(2048) + ' · Edited ' + when(summary().edited),
+describe('new site form', () => {
+  async function form(options: { handle?: string; parent?: string | null } = {}) {
+    await ui.render(
+      <dialog open>
+        <NewSiteForm
+          origin={on.url}
+          handle={'handle' in options ? options.handle : 'me'}
+          parent={options.parent ?? null}
+          before={<p id="before">Type picker</p>}
+          close={close}
+          run={run}
+          created={created}
+        />
+      </dialog>,
     )
-    expect(rows[0].querySelectorAll('small')[1].textContent).toMatch(/^Markdown · /)
-    // Only published sites have a link to open.
-    expect(rows.map((r) => r.querySelector('a')?.getAttribute('href') ?? null)).toEqual([
-      null,
-      'https://s/me/b',
-      'https://s/me/c',
-    ])
-    expect(rows[1].querySelector('a')!.getAttribute('target')).toBe('_blank')
-    expect(rows[1].querySelector('a')!.getAttribute('rel')).toBe('noreferrer')
-    await ui.click(rows[1].querySelector<HTMLElement>('.row-link'))
-    expect(go).toHaveBeenLastCalledWith('/sites/b')
-    await ui.click([...rows[2].querySelectorAll('button')].find((b) => b.textContent === ' Edit'))
-    expect(go).toHaveBeenLastCalledWith('/sites/c')
-  })
-
-  it('hands a failed list to run', async () => {
-    answers.list = () => Response.json({ error: 'Sites are down' }, { status: 503 })
-    await open(withSites(on))
-    expect(failures).toEqual(['Sites are down'])
-    expect(ui.$('[role=status]')!.textContent).toBe('Loading…')
-  })
-})
-
-describe('new site', () => {
-  async function dialog() {
-    await open(withSites(on))
-    await ui.click(ui.$('.page-head button'))
     return {
       title: ui.$<HTMLInputElement>('dialog input[name=title]')!,
       slug: ui.$<HTMLInputElement>('dialog input[name=slug]')!,
@@ -183,8 +131,15 @@ describe('new site', () => {
     }
   }
 
+  it('shows what goes before it, and Cancel closes', async () => {
+    await form()
+    expect(ui.$('dialog form > #before')!.textContent).toBe('Type picker')
+    await ui.click(ui.byText('Cancel'))
+    expect(close).toHaveBeenCalled()
+  })
+
   it('suggests the address from the title until one is typed', async () => {
-    const d = await dialog()
+    const d = await form()
     expect(d.slug.value).toBe('site')
     expect(d.address()).toBe(on.url + '/me/site')
     // A title is required.
@@ -206,8 +161,17 @@ describe('new site', () => {
     expect(d.create.disabled).toBe(true)
   })
 
+  it('in someone else’s folder, says the site uses the folder owner’s address', async () => {
+    const d = await form({ handle: undefined, parent: 'f1' })
+    await ui.type(d.title, 'Notes')
+    expect(d.address()).toBe(on.url + '/…/notes')
+    expect(ui.$('dialog label:nth-of-type(3)')!.textContent).toContain(
+      'This folder’s owner owns sites created here, so the site uses their address.',
+    )
+  })
+
   it('rejects an invalid address', async () => {
-    const d = await dialog()
+    const d = await form()
     await ui.type(d.title, 'Notes')
     await ui.type(d.slug, '-notes')
     expect(d.slug.getAttribute('aria-invalid')).toBe('true')
@@ -217,10 +181,21 @@ describe('new site', () => {
     expect(d.create.disabled).toBe(true)
     // Submitting anyway (Enter) does nothing.
     await ui.submit(ui.$<HTMLFormElement>('dialog form'))
-    expect(api.posts().map((p) => p.op)).toEqual(['list'])
+    expect(api.posts()).toEqual([])
   })
 
-  it('creates a site and opens it in the editor', async () => {
+  it('rejects titles with slashes, since the title is the item’s name', async () => {
+    const d = await form()
+    expect(ui.$('dialog label:nth-of-type(2) small')!.textContent).toBe(
+      'Also the site’s name in your files.',
+    )
+    await ui.type(d.title, 'Q1/Q2')
+    expect(d.title.getAttribute('aria-invalid')).toBe('true')
+    expect(ui.$('dialog .danger-text')!.textContent).toBe('Titles can’t contain slashes.')
+    expect(d.create.disabled).toBe(true)
+  })
+
+  it('creates a site in the folder it was given', async () => {
     let release!: () => void
     answers.create = (call: Call) =>
       new Promise<void>((r) => (release = r)).then(() => ({
@@ -228,7 +203,7 @@ describe('new site', () => {
         draft: '',
         versions: 0,
       }))
-    const d = await dialog()
+    const d = await form({ parent: 'f1' })
     await ui.type(d.title, '  Launch plan ')
     await ui.change(d.format, 'html')
     await ui.submit(ui.$<HTMLFormElement>('dialog form'))
@@ -240,23 +215,24 @@ describe('new site', () => {
       slug: 'launch-plan',
       format: 'html',
       source: '',
+      parent: 'f1',
     })
-    expect(go).toHaveBeenLastCalledWith('/sites/new')
+    expect(created).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'new' }))
     expect(ui.byText('Create site')!.disabled).toBe(false)
   })
 
   it('re-enables Create after a failed create', async () => {
     answers.create = () => Response.json({ error: 'That address is taken' }, { status: 409 })
-    const d = await dialog()
+    const d = await form()
     await ui.type(d.title, 'Notes')
     await ui.submit(ui.$<HTMLFormElement>('dialog form'))
     expect(failures).toEqual(['That address is taken'])
-    expect(go).not.toHaveBeenCalled()
+    expect(created).not.toHaveBeenCalled()
     expect(ui.byText('Create site')!.disabled).toBe(false)
   })
 
   it('starts from a Markdown or HTML file, taking its format and name', async () => {
-    const d = await dialog()
+    const d = await form()
     expect(ui.$('dialog label small')!.textContent).toBe('Without a file the site starts empty.')
     await pick(d.file, [new File(['<h1>Hi</h1>'], 'Launch Page.html', { type: 'text/html' })])
     expect(d.format.value).toBe('html')
@@ -271,7 +247,7 @@ describe('new site', () => {
   })
 
   it('forgets the file when the choice is cleared', async () => {
-    const d = await dialog()
+    const d = await form()
     await pick(d.file, [new File(['# Notes'], 'notes.md')])
     await pick(d.file, [])
     await ui.submit(ui.$<HTMLFormElement>('dialog form'))
@@ -279,7 +255,7 @@ describe('new site', () => {
   })
 
   it('refuses files that are not Markdown or HTML, or are too large', async () => {
-    const d = await dialog()
+    const d = await form()
     await pick(d.file, [new File(['# Notes'], 'notes.md')])
     await pick(d.file, [new File(['x'], 'photo.png')])
     expect(ui.$('dialog [role=alert]')!.textContent).toBe(

@@ -98,16 +98,18 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-async function open(site: unknown = detail()) {
+const refresh = vi.fn(async () => {})
+async function open(site: unknown = detail(), back?: string) {
   answers.get = site
   await ui.render(
     <SiteEditor
       s={state()}
       go={go}
       parts={['sites', 's1']}
-      refresh={async () => {}}
+      refresh={refresh}
       run={run}
       share={vi.fn()}
+      back={back}
       id="s1"
     />,
   )
@@ -170,8 +172,13 @@ describe('loading', () => {
     expect(ui.$('.viewer-head a')).toBeNull()
     expect(ui.byText('Copy link')).toBeUndefined()
     expect(ui.byText('Unpublish')).toBeUndefined()
-    await ui.click(ui.$('[aria-label="Back to sites"]'))
-    expect(go).toHaveBeenLastCalledWith('/sites')
+    expect(ui.byText('View only', '.badge')).toBeUndefined()
+    // Back returns to All files, or to the folder the site was opened from.
+    await ui.click(ui.$('[aria-label="Back"]'))
+    expect(go).toHaveBeenLastCalledWith('/files')
+    await open(detail(), '/files/f1')
+    await ui.click(ui.$('[aria-label="Back"]'))
+    expect(go).toHaveBeenLastCalledWith('/files/f1')
   })
 
   it('shows a loading state until the site arrives', async () => {
@@ -187,8 +194,11 @@ describe('loading', () => {
     await open(fail('Not found', 404))
     expect(ui.$('.empty h2')!.textContent).toBe('This site isn’t available')
     expect(failures).toEqual([])
-    await ui.click(ui.byText('Back to sites'))
-    expect(go).toHaveBeenLastCalledWith('/sites')
+    expect(ui.$('.empty p')!.textContent).toBe(
+      'It may have been moved to trash or deleted, or you no longer have access.',
+    )
+    await ui.click(ui.byText('Back to all files'))
+    expect(go).toHaveBeenLastCalledWith('/files')
   })
 
   it('hands other load failures to run', async () => {
@@ -401,7 +411,7 @@ describe('publishing', () => {
     await ui.type(source(), '# Ready')
     await ui.click(tool('Publish'))
     expect(tool('Publish').disabled).toBe(true)
-    expect(tool('Delete').disabled).toBe(true)
+    expect(tool('Move to trash').disabled).toBe(true)
     expect(tool('Replace from file').disabled).toBe(true)
     await pub.release()
     expect(api.posts().slice(1)).toEqual([
@@ -473,32 +483,87 @@ describe('publishing', () => {
     expect(ui.$('.viewer-head a')).toBeNull()
   })
 
-  it('deletes after confirming, dropping unsaved typing', async () => {
-    await open()
-    await ui.type(source(), '# Gone')
-    await ui.click(tool('Delete'))
-    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Delete this site?')
-    expect(ui.$('dialog p')!.textContent).toBe(
-      '“Team notes”, its draft and every version are deleted for good, and ' +
-        address +
-        ' stops working.',
-    )
+  it('moves to trash after confirming, saving typing first, then goes back', async () => {
+    await open(detail(), '/files/f1')
+    await ui.type(source(), '# Kept')
+    await ui.click(tool('Move to trash'))
+    expect(ui.$('dialog')!.getAttribute('aria-label')).toBe('Move this site to trash?')
+    expect(ui.$('dialog p')!.textContent).toBe('Items in trash are deleted for good after 30 days.')
     await ui.click(ui.$('dialog .primary.danger'))
-    expect(api.posts().at(-1)).toEqual({ op: 'delete', id: 's1' })
-    expect(go).toHaveBeenLastCalledWith('/sites')
+    expect(api.posts().slice(1)).toEqual([
+      { op: 'save', id: 's1', source: '# Kept' },
+      { op: 'trash', id: 's1' },
+    ])
+    expect(refresh).toHaveBeenCalled()
+    expect(go).toHaveBeenLastCalledWith('/files/f1')
     await tick(SAVE_DELAY)
     await leave()
-    expect(saves()).toEqual([])
+    expect(saves()).toHaveLength(1)
   })
 
-  it('stays on the site when deleting fails', async () => {
-    answers.delete = fail('Forbidden', 403)
+  it('says a published site stops working while it’s in trash', async () => {
+    await open(live())
+    await ui.click(tool('Move to trash'))
+    expect(ui.$('dialog p')!.textContent).toBe(
+      address +
+        ' stops working until “Team notes” is restored. Items in trash are deleted for good after 30 days.',
+    )
+  })
+
+  it('stays on the site when moving to trash fails', async () => {
+    answers.trash = fail('Forbidden', 403)
     await open()
-    await ui.click(tool('Delete'))
+    await ui.click(tool('Move to trash'))
     await ui.click(ui.$('dialog .primary.danger'))
     expect(failures).toEqual(['Forbidden'])
     expect(go).not.toHaveBeenCalled()
-    expect(tool('Delete').disabled).toBe(false)
+    expect(tool('Move to trash').disabled).toBe(false)
+  })
+})
+
+describe('access', () => {
+  it('people who can view see the draft and versions but nothing to change them', async () => {
+    answers.versions = {
+      versions: [
+        {
+          number: 2,
+          format: 'markdown',
+          bytes: 3,
+          created: '2026-01-02T00:00:00Z',
+          author: 'me',
+          live: true,
+        },
+        {
+          number: 1,
+          format: 'markdown',
+          bytes: 3,
+          created: '2026-01-01T00:00:00Z',
+          author: 'me',
+          live: false,
+        },
+      ] satisfies SiteVersionInfo[],
+    }
+    await open(live({ level: 1 }))
+    expect(ui.byText('View only', '.badge')).toBeDefined()
+    expect(source().readOnly).toBe(true)
+    for (const text of ['Publish', 'Settings', 'Replace from file', 'Unpublish', 'Move to trash'])
+      expect(ui.byText(text), text).toBeUndefined()
+    expect(ui.byText('Download source')).toBeDefined()
+    expect(ui.byText('Copy link')).toBeDefined()
+    await ui.click(tool('Versions'))
+    expect(ui.byText('View')).toBeDefined()
+    expect(ui.byText('Make live')).toBeUndefined()
+    expect(ui.byText('Copy to draft')).toBeUndefined()
+  })
+
+  it('editors change and publish, and only the owner moves the site to trash', async () => {
+    await open(live({ level: 2, changed: true }))
+    expect(source().readOnly).toBe(false)
+    expect(tool('Publish').disabled).toBe(false)
+    expect(ui.byText('Settings')).toBeDefined()
+    expect(ui.byText('Unpublish')).toBeDefined()
+    expect(ui.byText('Move to trash')).toBeUndefined()
+    expect(ui.byText('View only', '.badge')).toBeUndefined()
   })
 })
 
@@ -676,7 +741,9 @@ describe('settings', () => {
     expect(field('title').value).toBe('Team notes')
     expect(field('slug').value).toBe('team-notes')
     expect(field('format').value).toBe('markdown')
-    expect(ui.$('dialog label small')!.textContent).toBe('Shown as the page title in the browser tab.')
+    expect(ui.$('dialog label small')!.textContent).toBe(
+      'Also the site’s name in your files. Shown as the page title in the browser tab.',
+    )
     expect(preview()).toBe(address)
     expect(ui.$('dialog [role=alert]')).toBeNull()
     await ui.type(field('slug'), 'New-Notes')
@@ -702,9 +769,18 @@ describe('settings', () => {
   it('does not warn when the site isn’t published', async () => {
     await open(detail({ format: 'html' }))
     await ui.click(tool('Settings'))
-    expect(ui.$('dialog label small')!.className).toBe('mono')
+    expect(ui.$('dialog label small')!.textContent).toBe('Also the site’s name in your files.')
     await ui.type(field('slug'), 'elsewhere')
     expect(ui.$('dialog [role=alert]')).toBeNull()
+  })
+
+  it('refuses titles with slashes, since the title is the item’s name', async () => {
+    await open()
+    await ui.click(tool('Settings'))
+    await ui.type(field('title'), 'a/b')
+    expect(field('title').getAttribute('aria-invalid')).toBe('true')
+    expect(ui.$('dialog .danger-text')!.textContent).toBe('Titles can’t contain slashes.')
+    expect(ui.byText('Save')!.disabled).toBe(true)
   })
 
   it('saves pending typing, then the settings', async () => {

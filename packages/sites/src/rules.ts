@@ -13,6 +13,10 @@ export const SITES_PER_USER = 200
  * digit. Handles start with a letter, so neither can collide with the service's `_health` path. */
 export const slugPattern = /^[a-z0-9][a-z0-9-]{0,62}$/
 export const TITLE_MAX = 120
+/** A site's title is its Drive item's name, so it follows the same rules as file names. */
+export const titleAllowed = (title: string) =>
+  !/[\\/\x00-\x1f]/.test(title) && title !== '.' && title !== '..'
+export const TITLE_RULE = 'Titles can’t contain slashes'
 
 /** UTF-8 length of a string, in the browser and in Node. */
 export const bytesOf = (text: string) => new TextEncoder().encode(text).length
