@@ -18,16 +18,12 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  /* Inside the app the title bar stays above the editor; the app sets --editor-top to its height. */
+  height: calc(100dvh - var(--editor-top, 0px));
   min-height: 0;
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-}
-/* The app header is hidden while editing, but keep the shell usable if it is ever shown. */
-.app-header ~ .editor-root,
-.workspace-nav ~ .editor-root {
-  height: calc(100dvh - var(--header));
 }
 @media (pointer: coarse) {
   .editor-root {

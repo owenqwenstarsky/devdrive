@@ -283,6 +283,9 @@ describe('startup', () => {
     expect(win.options).toMatchObject({
       width: 1380,
       height: 920,
+      // The app draws its own title bar; macOS keeps the traffic lights, centred in it.
+      titleBarStyle: 'hidden',
+      trafficLightPosition: { x: 16, y: 15 },
       webPreferences: {
         sandbox: true,
         contextIsolation: true,
@@ -309,6 +312,16 @@ describe('startup', () => {
     expect(electron.app.quit).toHaveBeenCalled()
     h.appEvents.activate()
     expect(win.show).toHaveBeenCalledTimes(2)
+  })
+
+  test('tells the page when the window enters or leaves full screen', () => {
+    win.webContents.send.mockClear()
+    win.handlers['enter-full-screen']()
+    win.handlers['leave-full-screen']()
+    expect(win.webContents.send.mock.calls).toEqual([
+      ['window', { fullScreen: true }],
+      ['window', { fullScreen: false }],
+    ])
   })
 
   test('closing hides the window until the app quits', () => {
