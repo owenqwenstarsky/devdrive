@@ -29,6 +29,7 @@ const register = (extra: object = {}) =>
     root: 'media',
     path: 'library',
     name: 'Library',
+    capacityBytes: 1e12,
     writable: true,
     members: [
       { user: 'editor', edit: true },
@@ -193,6 +194,16 @@ describe('saving', () => {
     fs.dir(lib)
     await manage(admin, { op: 'update', id: m.id, writable: false })
     await expect(save('admin', x.id, 2, doc('ro'))).rejects.toMatchObject({ status: 403 })
+  })
+  test('a mount without a capacity refuses saves and says why', async () => {
+    const m = await register()
+    const x = await newDoc(m)
+    memory.tables.mount[0].capacityBytes = null
+    await expect(save('admin', x.id, 1, doc('one'))).rejects.toMatchObject({
+      status: 403,
+      message: expect.stringMatching(/set a capacity/),
+    })
+    expect(fs.text(lib + '/Plan.devdoc')).toBe('')
   })
   test('invalid content is refused before the host is touched', async () => {
     const m = await register()
@@ -388,18 +399,19 @@ describe('limits', () => {
     expect(versionsOf(x.id)).toEqual(['2'])
   })
   test('the cap prunes the oldest unnamed versions, keeping named ones', async () => {
-    const { x } = await history(4, { versionShare: 1 })
+    const { x, mount } = await history(4, { versionShare: 1 })
     await act('editor', { op: 'label', id: x.id, base: 3, value: 'Named' })
     expect(versionsOf(x.id)).toEqual(['2', '3', '4'])
-    // A 1% cap with room for about two and a half versions of these documents.
-    fs.devices.get('1')!.total = Math.floor(doc('v1').length * 2.5 * 100)
+    // A 1% cap of the mount's capacity, with room for about two and a half versions of these
+    // documents. The disk's own size plays no part.
+    mount.capacityBytes = BigInt(Math.floor(doc('v1').length * 2.5 * 100))
     const r = await save('editor', x.id, 5, doc('v5'))
     expect(r.kept).toBe('version')
     expect(versionsOf(x.id)).toEqual(['3', '5'])
   })
   test('when the cap can’t be met the replaced content goes to trash', async () => {
-    const { x } = await history(2, { versionShare: 1 })
-    fs.devices.get('1')!.total = Math.floor(doc('v1').length * 0.5 * 100)
+    const { x, mount } = await history(2, { versionShare: 1 })
+    mount.capacityBytes = BigInt(Math.floor(doc('v1').length * 0.5 * 100))
     const r = await save('editor', x.id, 3, doc('v3'))
     expect(r.kept).toBe('trash')
     const [entry] = memory.tables.mountTrashEntry

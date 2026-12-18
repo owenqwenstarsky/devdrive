@@ -20,7 +20,15 @@ import {
 import { conflict, forbidden, hostChanged, invalid, staleHead, unavailable } from './errors'
 import { checkBody, editorFlags, formatInfo, upgradeForRestore } from './formats'
 import { authorizeChange } from './guards'
-import { check, Fault, isNativeKind, type Capabilities, type NativeKind } from './policy'
+import {
+  check,
+  checkMountWrites,
+  Fault,
+  isNativeKind,
+  mountWriteBlock,
+  type Capabilities,
+  type NativeKind,
+} from './policy'
 import { toCommentInfo } from './review'
 import * as mounted from '../../storage/src/mounted'
 import * as versions from '../../storage/src/versions'
@@ -212,10 +220,7 @@ export async function edit(me: User, command: EditCommand, x: Item, m: Mount) {
   const user = me.id
   const { caps } = await capable(db, user, x.id)
   const needEdit = () => {
-    if (!caps.edit)
-      throw forbidden(
-        m.writable ? 'You can view this file but not edit it' : 'This mounted folder is read-only',
-      )
+    if (!caps.edit) throw forbidden(mountWriteBlock(m) ?? 'You can view this file but not edit it')
   }
   switch (b.op) {
     case 'draft': {
@@ -281,7 +286,7 @@ export async function edit(me: User, command: EditCommand, x: Item, m: Mount) {
     }
     case 'restoreVersion': {
       needEdit()
-      check(m.writable, 'This mounted folder is read-only', 409)
+      checkMountWrites(m)
       check(b.head !== undefined, 'Reload version history and try again', 400, 'invalid')
       if (b.head !== x.head) throw staleHead(x.head, b.head)
       check(b.base !== x.head, 'This is already the current version', 400)
@@ -342,10 +347,7 @@ async function save(
   caps: Capabilities,
 ) {
   const user = me.id
-  if (!caps.edit)
-    throw forbidden(
-      m.writable ? 'You can view this file but not edit it' : 'This mounted folder is read-only',
-    )
+  if (!caps.edit) throw forbidden(mountWriteBlock(m) ?? 'You can view this file but not edit it')
   const kind = nativeOf(x)
   const answer = async (revision: number, format?: number) => {
     await write((tx) => clearSavedDraft(tx, x.id, user, b, revision, format))
@@ -370,7 +372,7 @@ async function save(
     return answer(existing.number, existing.format ?? undefined)
   }
   if (b.base !== x.head) throw staleHead(x.head, b.base)
-  check(m.writable, 'This mounted folder is read-only', 409)
+  checkMountWrites(m)
   const checked = checkBody(b.value, kind, { writer: b.writer, head: 0, flags: editorFlags() })
   const base = await mounted.connect(m)
   const state = await versions.live(base, x)

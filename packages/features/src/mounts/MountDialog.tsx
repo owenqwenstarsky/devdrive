@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Lock, PencilLine, ShieldCheck, TriangleAlert, UserPlus, X } from 'lucide-react'
 import {
+  bytes,
   mountAction,
   type Account,
   type MountMember,
@@ -22,7 +23,11 @@ type Settings = {
   versionDays: number
   versionShare: number
   sync: boolean
+  /** Required before registering or saving; null while the field is empty or invalid. */
+  capacityBytes: number | null
 }
+const GB = 1024 ** 3,
+  TB = 1024 ** 4
 const versionDefaults = { versions: true, versionCount: 30, versionDays: 30, versionShare: 10 }
 const steps = ['Choose a directory', 'Configure access', 'Review and confirm']
 
@@ -133,6 +138,47 @@ function Members({
   )
 }
 
+/** Capacity in GB or TB (binary, matching how sizes are shown). Empty or invalid input gives null. */
+function Capacity({ value, set }: { value: number | null; set: (n: number | null) => void }) {
+  const [unit, setUnit] = useState(value !== null && value >= TB ? TB : GB),
+    [text, setText] = useState(value === null ? '' : String(+(value / unit).toFixed(2)))
+  const apply = (t: string, u: number) => {
+    setText(t)
+    setUnit(u)
+    const n = Number(t)
+    set(t.trim() && Number.isFinite(n) && n > 0 ? Math.round(n * u) : null)
+  }
+  return (
+    <label>
+      Capacity
+      <span className="row">
+        <input
+          type="number"
+          required
+          min={0.01}
+          step="any"
+          inputMode="decimal"
+          value={text}
+          onChange={(e) => apply(e.target.value, unit)}
+        />
+        <select
+          aria-label="Capacity unit"
+          value={unit}
+          onChange={(e) => apply(text, Number(e.target.value))}
+        >
+          <option value={GB}>GB</option>
+          <option value={TB}>TB</option>
+        </select>
+      </span>
+      <small>
+        The most this folder may hold. Uploads and copies that would go over it are refused, and the
+        version history limit is a share of it. Some setups, such as Docker Desktop on a Mac, report the
+        wrong disk size, so DevDrive asks instead.
+      </small>
+    </label>
+  )
+}
+
 function Options({ v, set }: { v: Settings; set: (v: Settings) => void }) {
   return (
     <>
@@ -174,6 +220,7 @@ function Options({ v, set }: { v: Settings; set: (v: Settings) => void }) {
           </span>
         </label>
       </fieldset>
+      <Capacity value={v.capacityBytes} set={(capacityBytes) => set({ ...v, capacityBytes })} />
       {v.writable && (
         <label>
           Trash retention (days)
@@ -221,7 +268,7 @@ function Options({ v, set }: { v: Settings; set: (v: Settings) => void }) {
                 />
               </label>
               <label>
-                Disk limit (% of disk, 0 for none)
+                Space limit (% of capacity, 0 for none)
                 <input
                   type="number"
                   min={0}
@@ -234,7 +281,7 @@ function Options({ v, set }: { v: Settings; set: (v: Settings) => void }) {
           ) : null}
           <small className="muted">
             {v.versions
-              ? 'Saving, restoring or uploading a new version keeps the previous content in a hidden .devdrive folder on the same disk. Named versions are kept past the count and age limits. When the disk limit is reached, the oldest unnamed versions are removed first, then replaced content goes to trash instead.'
+              ? 'Saving, restoring or uploading a new version keeps the previous content in a hidden .devdrive folder on the same disk. Named versions are kept past the count and age limits. When the space limit is reached, the oldest unnamed versions are removed first, then replaced content goes to trash instead.'
               : 'Replaced content goes to trash instead of version history.'}
           </small>
         </fieldset>
@@ -309,6 +356,7 @@ export function MountDialog({
             versionDays: edit.versionDays ?? versionDefaults.versionDays,
             versionShare: edit.versionShare ?? versionDefaults.versionShare,
             sync: edit.sync ?? true,
+            capacityBytes: edit.capacityBytes ?? null,
           }
         : {
             name: '',
@@ -319,6 +367,7 @@ export function MountDialog({
             links: false,
             ...versionDefaults,
             sync: true,
+            capacityBytes: null,
           },
     ),
     [members, setMembers] = useState<MountMember[]>(edit?.members ?? []),
@@ -365,6 +414,8 @@ export function MountDialog({
       <form
         onSubmit={(e) => {
           e.preventDefault()
+          // Every mount needs a capacity, including existing ones edited before it was required.
+          if (step > 0 && v.capacityBytes === null) return
           if (edit || step === 2) void submit()
           else {
             if (step === 0 && !v.name) set({ ...v, name: where?.info.name || '' })
@@ -390,6 +441,8 @@ export function MountDialog({
               <dd>{v.name}</dd>
               <dt>Access</dt>
               <dd>{v.writable ? 'Read and write' : 'Read-only'}</dd>
+              <dt>Capacity</dt>
+              <dd>{v.capacityBytes === null ? 'Not set' : bytes(v.capacityBytes)}</dd>
               <dt>People</dt>
               <dd>
                 Administrators
@@ -420,7 +473,7 @@ export function MountDialog({
                         ' versions per file for ' +
                         v.versionDays +
                         ' days' +
-                        (v.versionShare ? ', up to ' + v.versionShare + '% of the disk' : '')
+                        (v.versionShare ? ', up to ' + v.versionShare + '% of the capacity' : '')
                       : 'Off · replaced content goes to trash'}
                   </dd>
                 </>
@@ -465,7 +518,11 @@ export function MountDialog({
           )}
           <button
             className="primary"
-            disabled={busy || (step === 0 && !!blocked) || (step > 0 && !v.name.trim())}
+            disabled={
+              busy ||
+              (step === 0 && !!blocked) ||
+              (step > 0 && (!v.name.trim() || v.capacityBytes === null))
+            }
           >
             {edit ? (
               <>

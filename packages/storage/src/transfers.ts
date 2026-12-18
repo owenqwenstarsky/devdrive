@@ -9,6 +9,7 @@ import { db, write } from '../../database/src/client'
 import { need } from '../../domain/src/access'
 import { stamp } from '../../domain/src/attribution'
 import { check, fresh, mountOwner, nextOffset } from '../../domain/src/policy'
+import { checkRoom } from './capacity'
 import { fs, fsFault } from './fs'
 import {
   connect,
@@ -44,10 +45,7 @@ export async function begin(
   const anchor = await need(db, user, target, 2)
   const m = await mountOf(db, anchor)
   const base = await connect(m)
-  const { free } = await fs()
-    .statfs(base)
-    .catch(() => ({ free: Infinity }))
-  check(b.size <= free, 'Not enough free space in this folder', 507)
+  await checkRoom(m, base, b.size, 'Not enough space in this mounted folder')
   return write(async (tx) => {
     const node = b.id ? await need(tx, user, b.id, 2) : null
     if (node) {

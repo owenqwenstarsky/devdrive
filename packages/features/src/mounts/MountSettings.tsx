@@ -110,6 +110,12 @@ export function MountSettings({
                     {m.links && ' · Public links allowed'}
                     {m.scanned && ' · Last full check ' + when(m.scanned)}
                   </small>
+                  {m.capacityBytes === null && (
+                    <small className="danger-text">
+                      No capacity set. Edit this mount to set one
+                      {m.writable ? '; until then nobody can change files in it.' : '.'}
+                    </small>
+                  )}
                   {m.error && !m.disabled && <small className="danger-text">{m.error}</small>}
                   {m.failed > 0 && (
                     <small className="danger-text">
@@ -159,24 +165,28 @@ export function MountSettings({
             <div>
               <h3>Mounted storage</h3>
               <p>
-                Reported separately from My Drive quotas, which never include mounted content. Mounts on
-                the same filesystem are counted once.
+                Each mount’s capacity and what DevDrive has recorded in it: indexed files, trash,
+                versions and uploads in progress. Separate from My Drive quotas, which never include
+                mounted content.
               </p>
             </div>
           </div>
           <div className="rows">
-            {data.filesystems.map((f, i) => (
-              <div key={i}>
-                <HardDrive />
-                <div className="main">
-                  <span>{f.mounts.join(', ')}</span>
-                  <small>
-                    {bytes(f.total - f.free)} used of {bytes(f.total)} · {bytes(f.free)} free
-                  </small>
+            {data.filesystems.map((f, i) => {
+              const used = f.used ?? f.total - f.free
+              return (
+                <div key={i}>
+                  <HardDrive />
+                  <div className="main">
+                    <span>{f.mounts.join(', ')}</span>
+                    <small>
+                      {bytes(used)} used of {bytes(f.total)} · {bytes(f.free)} free
+                    </small>
+                  </div>
+                  <progress aria-label="Capacity used" value={Math.min(used, f.total)} max={f.total} />
                 </div>
-                <progress aria-label="Capacity used" value={f.total - f.free} max={f.total} />
-              </div>
-            ))}
+              )
+            })}
             {data.mounts
               .filter((m) => m.writable)
               .map((m) => (
@@ -187,7 +197,7 @@ export function MountSettings({
                     <small>
                       {m.trashCount} {m.trashCount === 1 ? 'entry' : 'entries'} · {bytes(m.trashBytes)} ·
                       kept {m.retention} days
-                      {m.trashWarning && ' · Using more than 10% of the disk'}
+                      {m.trashWarning && ' · Using more than 10% of its capacity'}
                     </small>
                   </div>
                 </div>

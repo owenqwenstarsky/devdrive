@@ -6,9 +6,19 @@ import { z } from 'zod'
 import type { Item, Mount, User } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
 import { capable, event, members as people, mountRole, need, path } from './access'
-import { check, Fault, isNativeKind, mountLevel, mountOwner, name as validName } from './policy'
+import {
+  check,
+  Fault,
+  isNativeKind,
+  mountLevel,
+  mountOwner,
+  mountWrites,
+  name as validName,
+} from './policy'
 import { hash, secret } from '../../auth/src/server'
 import { toCommentInfo, wants, type Preference } from './review'
+import type { MountAdmin } from '../../contracts/src/client'
+import { room } from '../../storage/src/capacity'
 import { fs } from '../../storage/src/fs'
 import {
   hidden,
@@ -32,7 +42,8 @@ export const summary = (m: Mount, level: number, admin: boolean) => ({
   id: m.id,
   item: m.item,
   name: m.name,
-  writable: m.writable,
+  // Members see a mount without a capacity as read-only, because nobody can change it yet.
+  writable: mountWrites(m),
   available: m.available,
   seen: m.seen,
   level,
@@ -375,6 +386,7 @@ export async function targetsMount(b: { op: string; id: string; parent?: string 
 
 // Administration ---------------------------------------------------------------------------------
 
+const capacity = z.int().min(1).max(Number.MAX_SAFE_INTEGER)
 const settings = z.object({
   name: z.string().min(1).max(80),
   writable: z.boolean().default(false),
@@ -387,6 +399,8 @@ const settings = z.object({
   versionDays: z.int().min(1).max(3650).default(30),
   versionShare: z.int().min(0).max(90).default(10),
   sync: z.boolean().default(true),
+  /** Most bytes the mount may hold. Required: the disk's own figures aren't always true. */
+  capacityBytes: capacity,
 })
 /** Partial settings for update. No defaults, so omitted fields keep their current values. */
 const changes = z
@@ -403,6 +417,7 @@ const changes = z
     versionDays: z.int().min(1).max(3650),
     versionShare: z.int().min(0).max(90),
     sync: z.boolean(),
+    capacityBytes: capacity,
   })
   .partial()
 const member = z.object({ user: z.string().min(1), edit: z.boolean().default(false) })
@@ -444,11 +459,6 @@ async function candidate(rootName: string, rel: string, except?: string) {
     check(!clash, 'This directory overlaps the mounted folder “' + m.name + '”', 409)
   }
   return { r, rel: clean, real, st, writable: await fs().writable(real) }
-}
-async function capacity(abs: string) {
-  return fs()
-    .statfs(abs)
-    .catch(() => null)
 }
 async function mark(real: string, id: string) {
   try {
@@ -505,7 +515,6 @@ export async function manage(me: User, body: unknown) {
             name: r.name,
             available: ok,
             writable: ok && (await fs().writable(r.path)),
-            ...(ok ? await capacity(r.path) : {}),
           }
         }),
       )
@@ -550,7 +559,6 @@ export async function manage(me: User, body: unknown) {
         path: rel,
         name: rel ? rel.split('/').at(-1) : r.name,
         writable: await fs().writable(real),
-        ...(await capacity(real)),
         mount: here?.name ?? null,
         blocked: blocked.some((i) => overlaps(i, real)) ? 'Contains DevDrive internal storage' : null,
         directories: dirs,
@@ -569,7 +577,7 @@ export async function manage(me: User, body: unknown) {
     }
     case 'list': {
       const mounts = await db.mount.findMany({ include: { grants: true }, orderBy: { name: 'asc' } })
-      const filesystems = new Map<string, { total: number; free: number; mounts: string[] }>()
+      const filesystems: MountAdmin['filesystems'] = []
       const rows = []
       for (const m of mounts) {
         const users = await db.user.findMany({
@@ -581,13 +589,8 @@ export async function manage(me: User, body: unknown) {
           orderBy: { started: 'desc' },
         })
         const p = m.available && !m.disabled ? await mounted.probe(m) : null
-        const cap = p?.ok ? await capacity(p.base) : null
-        if (cap && p?.ok) {
-          const key = p.dev
-          const f = filesystems.get(key) ?? { ...cap, mounts: [] }
-          f.mounts.push(m.name)
-          filesystems.set(key, f)
-        }
+        const cap = await room(m, p?.ok ? p.base : null)
+        if (cap) filesystems.push({ ...cap, mounts: [m.name] })
         rows.push({
           ...m,
           grants: undefined,
@@ -604,7 +607,7 @@ export async function manage(me: User, body: unknown) {
       return {
         roots: parseRoots().map((r) => r.name),
         mounts: rows,
-        filesystems: [...filesystems.values()],
+        filesystems,
       }
     }
     case 'register': {
@@ -688,7 +691,9 @@ export async function manage(me: User, body: unknown) {
         if (
           (s.versionCount ?? m.versionCount) < m.versionCount ||
           (s.versionDays ?? m.versionDays) < m.versionDays ||
-          (s.versionShare ?? m.versionShare) !== m.versionShare
+          (s.versionShare ?? m.versionShare) !== m.versionShare ||
+          (s.capacityBytes !== undefined &&
+            (m.capacityBytes === null || s.capacityBytes < Number(m.capacityBytes)))
         )
           await enqueue(tx, 'mount-versions', m.id)
         // Turning public links off revokes every existing link in this mount.

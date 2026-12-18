@@ -137,13 +137,10 @@ export async function stageCopy(base: string, from: string): Promise<Omit<Staged
 
 // Limits -------------------------------------------------------------------------------------------
 
-/** Byte cap for all versions in a mount, or null when there is none. */
-async function cap(m: Mount, base: string) {
-  if (!m.versionShare) return null
-  const space = await fs()
-    .statfs(base)
-    .catch(() => null)
-  return space ? Math.floor((space.total * m.versionShare) / 100) : null
+/** Byte cap for all versions in a mount, as a share of its capacity, or null when there is none. */
+function cap(m: Mount) {
+  if (!m.versionShare || m.capacityBytes === null) return null
+  return Math.floor((Number(m.capacityBytes) * m.versionShare) / 100)
 }
 /** Bytes used by kept versions according to the database. */
 async function keptBytes(tx: Tx, mount: string) {
@@ -175,7 +172,7 @@ async function drop(base: string, row: Revision) {
  * Returns false when even that isn't enough (named versions are never removed to make room).
  */
 export async function makeRoom(m: Mount, base: string, incoming: number) {
-  const limit = await cap(m, base)
+  const limit = cap(m)
   if (limit === null) return true
   let used = await keptBytes(db, m.id)
   if (used + incoming <= limit) return true

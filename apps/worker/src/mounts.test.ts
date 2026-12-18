@@ -27,6 +27,7 @@ const register = (writable = true) =>
     root: 'media',
     path: 'library',
     name: 'Library',
+    capacityBytes: 1e12,
     writable,
   }) as Promise<Summary>
 async function scanAll(id: string) {
