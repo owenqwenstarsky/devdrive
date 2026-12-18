@@ -33,6 +33,7 @@ import type { Props } from './App'
 import { action, bytes, request, type Desktop, type DesktopUpdate } from '../../contracts/src/client'
 import { DEV_VERSION, type UpdateStatus } from '../../contracts/src/version'
 import { Confirm } from '../../ui/src/Shell'
+import { serverHost } from '../../ui/src/Servers'
 import {
   Avatar,
   CopyField,
@@ -1093,9 +1094,17 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                 </button>
               </div>
               <dl className="kv" style={{ gridTemplateColumns: 'auto 1fr' }}>
+                <dt>Server</dt>
+                <dd>{origin ? serverHost(origin) : '…'}</dd>
                 <dt>Local folder</dt>
                 <dd className="mono">{sync.root}</dd>
               </dl>
+              {desktop?.servers && (
+                <p className="muted">
+                  Only the server you’re viewing syncs. Other signed-in servers sync when you switch to
+                  them.
+                </p>
+              )}
             </section>
             <form
               className="card"

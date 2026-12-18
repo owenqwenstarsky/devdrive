@@ -3,8 +3,11 @@ import type { Desktop } from '../../../packages/contracts/src/client'
 import type { DesktopEditorCache } from '../../../packages/editors/src/collab/offline'
 const desktop: Desktop = {
   instance: () => ipcRenderer.invoke('drive', 'instance'),
-  connect: (url) => ipcRenderer.invoke('drive', 'connect', url),
-  logout: () => ipcRenderer.invoke('drive', 'logout'),
+  connect: (url, name) => ipcRenderer.invoke('drive', 'connect', url, name),
+  logout: (origin) => ipcRenderer.invoke('drive', 'logout', origin),
+  servers: () => ipcRenderer.invoke('drive', 'servers'),
+  switchServer: (origin) => ipcRenderer.invoke('drive', 'switch', origin),
+  renameServer: (origin, name) => ipcRenderer.invoke('drive', 'rename', origin, name),
   sync: (folders, paused) => ipcRenderer.invoke('drive', 'sync', folders, paused),
   agents: (action, tool) => ipcRenderer.invoke('drive', 'agents', action, tool),
   update: (op) => ipcRenderer.invoke('drive', 'update', op),

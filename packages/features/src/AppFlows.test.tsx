@@ -273,6 +273,80 @@ it('sends an existing desktop connection back to Connect when its session expire
   expect(api.calls.map((c) => c.url)).toEqual(['/api/v1/items'])
 })
 
+it('asks once for a name for a server signed in before names existed', async () => {
+  let servers: { origin: string; name?: string }[] = [{ origin: 'https://drive.test' }]
+  const renameServer = vi.fn(async (origin: string, name: string) => {
+    if (name === 'Taken') throw Error('You already have a server named Taken')
+    servers = [{ origin, name }]
+    return { active: origin, servers }
+  })
+  window.desktop = {
+    connect: vi.fn(),
+    instance: async () => 'https://drive.test',
+    logout: vi.fn(),
+    sync: vi.fn(),
+    servers: async () => ({ active: 'https://drive.test', servers }),
+    renameServer,
+  }
+  await ui.render(<App />)
+  expect(ui.$('h1')!.textContent).toBe('Name this server')
+  expect(ui.$('#drive')).toBeNull()
+  expect(api.calls).toEqual([])
+  const name = ui.$<HTMLInputElement>('input[name=name]')!
+  expect(name.value).toBe('drive.test')
+  await ui.type(name, 'Taken')
+  await ui.submit(ui.$('form') as HTMLFormElement)
+  expect(ui.$('[role=alert]')!.textContent).toBe('You already have a server named Taken')
+  await ui.type(name, 'Work')
+  await ui.submit(ui.$('form') as HTMLFormElement)
+  expect(renameServer).toHaveBeenLastCalledWith('https://drive.test', 'Work')
+  expect(ui.$('#drive')!.textContent).toBe('Team tree')
+})
+
+it('a named server opens straight away', async () => {
+  window.desktop = {
+    connect: vi.fn(),
+    instance: async () => 'https://drive.test',
+    logout: vi.fn(),
+    sync: vi.fn(),
+    servers: async () => ({
+      active: 'https://drive.test',
+      servers: [{ origin: 'https://drive.test', name: 'Work' }],
+    }),
+  }
+  await ui.render(<App />)
+  expect(ui.$('#drive')!.textContent).toBe('Team tree')
+})
+
+it('Connect fills in the server to sign in to again and offers the other servers', async () => {
+  const switchServer = vi.fn(async () => {})
+  const connect = vi.fn(async () => 'https://drive.test')
+  window.desktop = {
+    connect,
+    instance: async () => 'https://drive.test',
+    logout: vi.fn(),
+    sync: vi.fn(),
+    servers: async () => ({
+      active: 'https://drive.test',
+      servers: [
+        { origin: 'https://drive.test', name: 'Work' },
+        { origin: 'https://home.test', name: 'Home' },
+      ],
+    }),
+    switchServer,
+  }
+  answer = () => Response.json({ error: 'Sign in' }, { status: 401 })
+  await ui.render(<App />)
+  expect(ui.$('h1')!.textContent).toBe('Connect to DevDrive')
+  expect(ui.$('form > p')!.textContent).toBe('Sign in to Work again, or connect to another server.')
+  expect(ui.$<HTMLInputElement>('input[name=url]')!.value).toBe('https://drive.test')
+  expect(ui.$<HTMLInputElement>('input[name=name]')!.value).toBe('Work')
+  await ui.click(ui.byText('Home · home.test'))
+  expect(switchServer).toHaveBeenCalledWith('https://home.test')
+  await ui.submit(ui.$('form') as HTMLFormElement)
+  expect(connect).toHaveBeenCalledWith('https://drive.test', 'Work')
+})
+
 it('offers to try again when the workspace fails to load', async () => {
   answer = () => Response.json({ error: 'Database down' }, { status: 503 })
   await ui.render(<App />)
@@ -409,7 +483,7 @@ it('signs out of the web app', async () => {
   expect(loc.assign).toHaveBeenCalledWith('/login')
 })
 
-it('signs out of the desktop app and reloads', async () => {
+it('signs out of the desktop app, which reloads the window onto the next server itself', async () => {
   const logout = vi.fn(async () => {})
   window.desktop = {
     connect: vi.fn(),
@@ -420,8 +494,8 @@ it('signs out of the desktop app and reloads', async () => {
   await ui.render(<App />)
   const loc = fakeLocation('/files')
   await ui.click(ui.$('#logout'))
-  expect(logout).toHaveBeenCalled()
-  expect(loc.reload).toHaveBeenCalled()
+  expect(logout).toHaveBeenCalledWith()
+  expect(loc.reload).not.toHaveBeenCalled()
   expect(loc.assign).not.toHaveBeenCalled()
   expect(api.calls.some((c) => c.url === '/api/auth/sign-out')).toBe(false)
 })

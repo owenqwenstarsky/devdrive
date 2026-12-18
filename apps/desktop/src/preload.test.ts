@@ -28,16 +28,24 @@ test('exposes only the desktop and editor cache bridges', () => {
 test('desktop calls go through the drive channel', async () => {
   const desktop = exposed.get('desktop') as Desktop
   await desktop.instance()
-  await desktop.connect('https://drive.example')
+  await desktop.connect('https://drive.example', 'Work')
   await desktop.logout()
+  await desktop.logout('https://other.example')
+  await desktop.servers!()
+  await desktop.switchServer!('https://other.example')
+  await desktop.renameServer!('https://other.example', 'Home')
   await desktop.sync(['f1'], true)
   await desktop.agents!('setup', 'codex')
   await desktop.update!()
   await desktop.update!('install')
   expect(invoke.mock.calls).toEqual([
     ['drive', 'instance'],
-    ['drive', 'connect', 'https://drive.example'],
-    ['drive', 'logout'],
+    ['drive', 'connect', 'https://drive.example', 'Work'],
+    ['drive', 'logout', undefined],
+    ['drive', 'logout', 'https://other.example'],
+    ['drive', 'servers'],
+    ['drive', 'switch', 'https://other.example'],
+    ['drive', 'rename', 'https://other.example', 'Home'],
     ['drive', 'sync', ['f1'], true],
     ['drive', 'agents', 'setup', 'codex'],
     ['drive', 'update', undefined],

@@ -59,13 +59,14 @@ it('opens the workspace in the same renderer once desktop OAuth finishes', async
   try {
     await act(async () => root.render(<App />))
     const url = 'http://localhost:3100'
-    container.querySelector('input')!.value = url
+    container.querySelector<HTMLInputElement>('input[name=url]')!.value = url
+    container.querySelector<HTMLInputElement>('input[name=name]')!.value = 'Work'
     await act(async () => {
       container
         .querySelector('form')!
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     })
-    expect(connect).toHaveBeenCalledWith(url)
+    expect(connect).toHaveBeenCalledWith(url, 'Work')
     expect(fetch).not.toHaveBeenCalled()
     await act(async () => finish(url))
     expect(fetch).toHaveBeenCalledWith('/api/v1/items', expect.anything())

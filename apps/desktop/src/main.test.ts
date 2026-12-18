@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   modes: new Map<string, number>(),
   failWrite: false,
   origin: '',
+  servers: [] as { origin: string; name?: string }[],
   syncing: false,
   ready: undefined as undefined | ((...args: unknown[]) => unknown),
   appEvents: {} as Record<string, (...args: any[]) => any>,
@@ -137,14 +138,22 @@ vi.mock('electron', () => {
   }
 })
 
+// Signed-in servers as a small fake; the real list, tokens and file are tested in oauth.test.ts.
 vi.mock('./oauth', () => ({
   get origin() {
     return h.origin
   },
   authorized: vi.fn(),
   login: vi.fn(async (url: string) => url),
-  logout: vi.fn(async () => {}),
+  logout: vi.fn(async (target?: string) => {
+    const gone = target ?? h.origin
+    h.servers = h.servers.filter((s) => s.origin !== gone)
+    if (gone === h.origin) h.origin = ''
+  }),
   restore: vi.fn(async () => {}),
+  list: vi.fn(() => ({ active: h.origin, servers: h.servers })),
+  use: vi.fn(async (target: string) => void (h.origin = target)),
+  renameServer: vi.fn(async () => {}),
 }))
 // The real update state machine, with the download, unpack and install steps replaced.
 vi.mock('./updater', async (original) => ({
@@ -257,6 +266,10 @@ beforeEach(async () => {
   h.modes.clear()
   h.failWrite = false
   h.origin = 'https://drive.example'
+  h.servers = [
+    { origin: 'https://drive.example', name: 'Work' },
+    { origin: 'https://other.example', name: 'Home' },
+  ]
   h.syncing = false
   h.fromWebContents = null
   vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => Promise<void>) => {
@@ -442,20 +455,93 @@ describe('drive IPC', () => {
     expect(await call('unknown')).toBeUndefined()
   })
 
-  test('connect signs in with a valid URL and brings the window forward', async () => {
+  /** The window loading a new page, as a reload or loadURL does once the old page lets go. */
+  const loadPage = () => h.protocol!(new Request('drive://app/files'))
+
+  test('lists the signed-in servers', async () => {
+    expect(await call('servers')).toEqual({ active: 'https://drive.example', servers: h.servers })
+  })
+
+  test('connect signs in with a valid URL and name and brings the window forward', async () => {
     win.isMinimized.mockReturnValue(true)
-    expect(await call('connect', 'https://other.example')).toBe('https://other.example')
-    expect(oauth.login).toHaveBeenCalledWith('https://other.example')
+    expect(await call('connect', 'https://drive.example', 'Work')).toBe('https://drive.example')
+    expect(oauth.login).toHaveBeenCalledWith('https://drive.example', 'Work')
     expect(win.restore).toHaveBeenCalled()
     expect(win.show).toHaveBeenCalled()
     expect(win.focus).toHaveBeenCalled()
-    await expect(call('connect', 'not a url')).rejects.toThrow()
+    // Signing in again to the server already shown changes nothing else.
+    expect(contents.loadURL).not.toHaveBeenCalled()
+    expect(oauth.use).not.toHaveBeenCalled()
+    await expect(call('connect', 'not a url', 'Work')).rejects.toThrow()
+    await expect(call('connect', 'https://drive.example')).rejects.toThrow()
     expect(oauth.login).toHaveBeenCalledTimes(1)
+  })
+
+  test('connect while signed out makes the new server active straight away', async () => {
+    h.origin = ''
+    await call('connect', 'https://other.example', 'Home')
+    expect(oauth.use).toHaveBeenCalledWith('https://other.example')
+    expect(h.origin).toBe('https://other.example')
+    expect(contents.loadURL).not.toHaveBeenCalled()
+  })
+
+  test('connect while another server is shown moves the window once the page lets go', async () => {
+    await call('connect', 'https://other.example', 'Home')
+    expect(contents.loadURL).toHaveBeenCalledWith('drive://app/files')
+    // The old page keeps its server until the new page is requested.
+    expect(h.origin).toBe('https://drive.example')
+    await loadPage()
+    expect(oauth.use).toHaveBeenCalledWith('https://other.example')
+    expect(h.origin).toBe('https://other.example')
+    expect(filesystem.unwatch).toHaveBeenCalled()
+  })
+
+  test('switching applies when the next page loads, not before and not twice', async () => {
+    await call('switch', 'https://other.example')
+    expect(contents.loadURL).toHaveBeenCalledWith('drive://app/files')
+    expect(oauth.use).not.toHaveBeenCalled()
+    // Assets and API calls of the old page don't apply it.
+    await h.protocol!(new Request('drive://app/renderer.js'))
+    expect(oauth.use).not.toHaveBeenCalled()
+    await loadPage()
+    expect(oauth.use).toHaveBeenCalledTimes(1)
+    expect(h.origin).toBe('https://other.example')
+    expect(filesystem.unwatch).toHaveBeenCalledTimes(1)
+    await loadPage()
+    expect(oauth.use).toHaveBeenCalledTimes(1)
+  })
+
+  test('staying at the unsaved-changes question keeps the current server', async () => {
+    await call('switch', 'https://other.example')
+    dialog.showMessageBoxSync.mockReturnValueOnce(1)
+    contents.handlers['will-prevent-unload']({ preventDefault: vi.fn() })
+    await loadPage()
+    expect(oauth.use).not.toHaveBeenCalled()
+    expect(h.origin).toBe('https://drive.example')
+    // Leaving lets the switch through.
+    await call('switch', 'https://other.example')
+    dialog.showMessageBoxSync.mockReturnValueOnce(0)
+    contents.handlers['will-prevent-unload']({ preventDefault: vi.fn() })
+    await loadPage()
+    expect(h.origin).toBe('https://other.example')
+  })
+
+  test('switching needs a signed-in server and no running sync', async () => {
+    await expect(call('switch', 'not a url')).rejects.toThrow()
+    await expect(call('switch', 'https://unknown.example')).rejects.toThrow(
+      'Not signed in to that server',
+    )
+    await call('switch', 'https://drive.example')
+    h.syncing = true
+    await expect(call('switch', 'https://other.example')).rejects.toThrow(
+      'Wait for the current sync to complete',
+    )
+    expect(contents.loadURL).not.toHaveBeenCalled()
   })
 
   test('connect and logout wait for a running sync', async () => {
     h.syncing = true
-    await expect(call('connect', 'https://other.example')).rejects.toThrow(
+    await expect(call('connect', 'https://other.example', 'Home')).rejects.toThrow(
       'Wait for the current sync to complete',
     )
     await expect(call('logout')).rejects.toThrow('Wait for the current sync to complete')
@@ -463,10 +549,39 @@ describe('drive IPC', () => {
     expect(oauth.logout).not.toHaveBeenCalled()
   })
 
-  test('logout stops watching the sync folder and signs out', async () => {
+  test('renaming passes the server and name on and returns the list', async () => {
+    expect(await call('rename', 'https://other.example', 'Garage')).toEqual({
+      active: 'https://drive.example',
+      servers: h.servers,
+    })
+    expect(oauth.renameServer).toHaveBeenCalledWith('https://other.example', 'Garage')
+    await expect(call('rename', 'nope', 'Garage')).rejects.toThrow()
+    await expect(call('rename', 'https://other.example', 3)).rejects.toThrow()
+  })
+
+  test('signing out of another server leaves the window and sync alone', async () => {
+    h.syncing = true
+    await call('logout', 'https://other.example')
+    expect(oauth.logout).toHaveBeenCalledWith('https://other.example')
+    expect(filesystem.unwatch).not.toHaveBeenCalled()
+    expect(contents.loadURL).not.toHaveBeenCalled()
+    expect(h.origin).toBe('https://drive.example')
+    await expect(call('logout', 'not a url')).rejects.toThrow()
+  })
+
+  test('signing out of the shown server stops sync and moves to the next server', async () => {
     await call('logout')
     expect(filesystem.unwatch).toHaveBeenCalled()
-    expect(oauth.logout).toHaveBeenCalled()
+    expect(oauth.logout).toHaveBeenCalledWith('https://drive.example')
+    expect(contents.loadURL).toHaveBeenCalledWith('drive://app/files')
+    await loadPage()
+    expect(oauth.use).toHaveBeenLastCalledWith('https://other.example')
+    expect(h.origin).toBe('https://other.example')
+    // The last one leaves the Connect screen.
+    await call('logout', 'https://other.example')
+    await loadPage()
+    expect(oauth.use).toHaveBeenLastCalledWith('')
+    expect(h.origin).toBe('')
   })
 
   test('enabling sync for folders asks first and can be canceled', async () => {
@@ -864,20 +979,24 @@ describe('periodic sync', () => {
     await h.interval!()
     await h.interval!()
     expect(h.notifications).toHaveLength(1)
-    expect(h.notifications[0].options).toEqual({ title: 'DevDrive', body: 'upload · a.txt' })
+    expect(h.notifications[0].options).toEqual({ title: 'DevDrive · Work', body: 'upload · a.txt' })
     expect(h.notifications[0].show).toHaveBeenCalled()
-    expect(tray.setToolTip).toHaveBeenLastCalledWith('Up to date')
+    expect(tray.setToolTip).toHaveBeenLastCalledWith('Work · Up to date')
     vi.mocked(filesystem.sync).mockResolvedValue({ activity: [], status: 'Paused' } as never)
     await h.interval!()
     expect(h.notifications).toHaveLength(1)
-    expect(tray.setToolTip).toHaveBeenLastCalledWith('Paused')
+    expect(tray.setToolTip).toHaveBeenLastCalledWith('Work · Paused')
+    // A server without a name yet is shown by its address.
+    h.servers = [{ origin: 'https://drive.example' }]
+    await h.interval!()
+    expect(tray.setToolTip).toHaveBeenLastCalledWith('drive.example · Paused')
   })
 
   test('failures are shown in the tray and signed-out instances are skipped', async () => {
     const [tray] = h.trays
     vi.mocked(filesystem.sync).mockRejectedValue(Error('offline'))
     await h.interval!()
-    expect(tray.setToolTip).toHaveBeenLastCalledWith('Sync needs attention')
+    expect(tray.setToolTip).toHaveBeenLastCalledWith('Work · Sync needs attention')
     h.origin = ''
     vi.mocked(filesystem.sync).mockClear()
     await h.interval!()
@@ -1061,7 +1180,7 @@ describe('updates', () => {
     expect(messages()).toContain('This server needs a newer DevDrive')
     expect(messages().filter((m) => m === 'DevDrive 0.3.1 is available')).toHaveLength(2)
     dialog.showMessageBox.mockClear()
-    await h.ipc.drive({ senderFrame: contents.mainFrame }, 'connect', 'https://drive.example')
+    await h.ipc.drive({ senderFrame: contents.mainFrame }, 'connect', 'https://drive.example', 'Work')
     await flush()
     expect(messages()).not.toContain('This server needs a newer DevDrive')
   })
