@@ -52,7 +52,10 @@
   /* Layout */
   --gutter: clamp(18px, 3.5vw, 64px);
   --edge: max(var(--gutter), calc((100vw - 1712px) / 2));
-  --header: clamp(72px, 6.4vw, 100px);
+  --titlebar: 44px;
+  --sidebar: 236px;
+  --chrome: #111215;
+  --pop: #18191d;
   --control: 36px;
   --mono: var(--font-geist-mono, ui-monospace, monospace);
 
@@ -676,6 +679,17 @@ section.card {
 .rows button.row-link:enabled:hover {
   background: var(--raised);
 }
+.rows .main > button.row-link {
+  width: auto;
+  max-width: 100%;
+  padding: 0;
+  font-weight: 600;
+}
+.rows .main > button.row-link:enabled:hover {
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .rows-title {
   margin: 0 0 10px;
   font-size: 0.95rem;
@@ -1018,89 +1032,689 @@ legend {
 }
 
 /* --------------------------------------------------------------------------
-   App header and workspace navigation
+   App frame: title bar, sidebar and content
    -------------------------------------------------------------------------- */
 
-.app-header,
-.art {
-  background-image: url('../assets/alpine.png');
-  background-size: cover;
-  background-position: center 48%;
+.app-frame {
+  min-height: 100dvh;
 }
-.app-header {
+/* Full-height pages (the editors) fill the window under the title bar. */
+.app-content {
+  --editor-top: var(--titlebar);
+}
+.titlebar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  height: var(--titlebar);
+  padding: 0 10px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* Screens without the title bar still need somewhere to move the macOS window by. */
+.window-drag {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 70;
+  height: var(--titlebar);
+  -webkit-app-region: drag;
+}
+/* In the desktop app the bar moves the window; its controls stay clickable. */
+.titlebar.desktop {
+  -webkit-app-region: drag;
+}
+.titlebar.desktop :is(button, a, input, .popover) {
+  -webkit-app-region: no-drag;
+}
+/* macOS draws the traffic lights over the bar's left end. */
+.titlebar.inset {
+  padding-left: 84px;
+}
+.titlebar-start,
+.titlebar-end {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: var(--header);
-  padding: 0 var(--edge);
-  box-shadow:
-    inset 0 0 0 100vh #070b1526,
-    inset 28vw 0 100px -90px #020819cc,
-    inset -24vw 0 100px -90px #020819c9;
+  gap: 2px;
+  min-width: 0;
 }
-.brand {
-  font-size: 25px;
-  letter-spacing: -1px;
-  font-weight: 730;
+.titlebar-end {
+  justify-content: flex-end;
+  gap: 4px;
 }
-.brand svg {
-  width: 31px;
-  height: 31px;
-  stroke-width: 3;
-}
-.home {
-  padding: 0;
-  text-shadow: 0 2px 10px #000;
-  margin-right: auto;
-}
-.home:enabled:hover {
+.titlebar button {
+  flex: none;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--muted);
   background: transparent;
-  color: #ffdbbf;
+  border-color: transparent;
 }
-.brand span,
-.crumbs span,
-.crumbs h1,
-.menu span {
+.titlebar button.icon {
+  width: 30px;
+  padding: 0;
+}
+.titlebar button svg {
+  width: 18px;
+  height: 18px;
+}
+.titlebar button:enabled:hover,
+.titlebar button.pressed {
+  color: var(--text);
+  background: var(--hover);
+  border-color: transparent;
+}
+.titlebar button:disabled {
+  opacity: 0.35;
+}
+.titlebar-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.titlebar-title svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.titlebar-title span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.app-header button:not(.home) {
-  flex: none;
-  height: 36px;
-  padding: 0 10px;
-  justify-content: center;
-  background: #0c0f17bf;
-  backdrop-filter: blur(12px);
-  border-color: #ffffff40;
-  box-shadow: 0 2px 6px #0002;
-}
-.app-header button:not(.home):hover {
-  background: #20232ccc;
-  border-color: #ffffff66;
-}
-.app-header button.avatar {
-  padding: 0;
-  white-space: nowrap;
-  border-radius: 50%;
-  width: 36px;
-  font-size: 12px;
-  font-weight: 650;
-}
-.app-header .search {
-  width: clamp(180px, 19vw, 260px);
-  justify-content: flex-start;
+.titlebar .search {
+  width: clamp(150px, 17vw, 232px);
+  gap: 8px;
+  padding: 0 6px 0 10px;
+  margin-right: 6px;
   font-size: 13px;
-  color: #e2e4ea;
+  font-weight: 450;
+  color: var(--faint);
+  background: var(--sunken);
+  border-color: var(--line);
 }
-.search kbd {
+.titlebar .search:enabled:hover {
+  color: var(--muted);
+  background: var(--sunken);
+  border-color: var(--line-strong);
+}
+.titlebar .search svg {
+  width: 15px;
+  height: 15px;
+}
+.titlebar kbd,
+.popover kbd,
+.palette kbd {
   margin-left: auto;
-  color: #ddd;
-  border: 1px solid #ffffff40;
-  border-radius: 4px;
-  padding: 0 5px;
-  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--faint);
+  font: 500 11px/1.5 var(--font-geist-sans, system-ui, sans-serif);
 }
+.titlebar button.avatar {
+  width: 30px;
+  margin-left: 4px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 50%;
+  background: #2b2420;
+  color: #ffc6a3;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  box-shadow: inset 0 0 0 1px #ff762f40;
+}
+.titlebar button.avatar:enabled:hover,
+.titlebar button.avatar.pressed {
+  background: #3a2c24;
+  color: #ffd9c2;
+  box-shadow: inset 0 0 0 1px #ff762f80;
+}
+.anchor {
+  position: relative;
+  display: flex;
+}
+
+/* Popover menus under the title bar's buttons */
+.popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: -4px;
+  z-index: 60;
+  width: 280px;
+  max-height: calc(100dvh - var(--titlebar) - 24px);
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--pop);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  animation: pop 0.12s ease-out;
+  user-select: text;
+  -webkit-user-select: text;
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.popover .menu :is(button, a) {
+  padding: 7px 8px;
+  gap: 10px;
+  font-size: 13.5px;
+  border-radius: 7px;
+}
+.popover .menu svg {
+  width: 16px;
+  height: 16px;
+}
+.popover .menu .end {
+  margin-left: auto;
+}
+.popover .menu a svg.end {
+  width: 13px;
+  height: 13px;
+  color: var(--faint);
+}
+.popover .menu .danger {
+  margin-top: 0;
+}
+.popover .menu-divider {
+  margin: 5px -6px;
+}
+.popover .menu .profile {
+  padding: 8px 8px 12px;
+  margin: 0 -6px 5px;
+  padding-inline: 14px;
+}
+.popover .menu .profile .avatar-sm {
+  width: 34px;
+  height: 34px;
+  font-size: 12px;
+}
+.popover.notifications {
+  width: 380px;
+  padding: 0;
+}
+.popover.notifications .review-activity {
+  padding: 14px 14px 12px;
+  margin: 0;
+}
+.popover.notifications select {
+  width: 100%;
+  font-size: 13px;
+}
+.popover.notifications .menu {
+  padding: 10px 6px 6px;
+  border-top: 1px solid var(--line);
+}
+.popover.notifications .menu h3 {
+  padding: 0 8px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+/* ⌘K palette: a search field over a result list, near the top of the window */
+dialog.palette {
+  width: min(620px, 92vw);
+  margin-top: 12vh;
+  padding: 0;
+  overflow: hidden;
+}
+dialog.palette .dialog-heading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  margin: 0;
+}
+dialog.palette .menu {
+  max-height: min(520px, 70dvh);
+  overflow-y: auto;
+  padding: 0 6px 6px;
+}
+.palette-input {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 -6px 6px;
+  padding: 0 16px;
+  background: #141518;
+  border-bottom: 1px solid var(--line);
+}
+.palette-input > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+.menu .palette-input input,
+.palette-input input {
+  flex: 1;
+  min-height: 52px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 15px;
+  box-shadow: none;
+}
+.palette-input input:focus {
+  box-shadow: none;
+}
+dialog.palette .menu > button {
+  padding: 8px 10px;
+  font-size: 13.5px;
+}
+dialog.palette .menu > button:first-of-type {
+  background: var(--hover);
+}
+dialog.palette .menu > button:focus-visible,
+dialog.palette .menu > button:hover {
+  background: var(--pressed);
+}
+dialog.palette .menu > p {
+  padding: 22px 10px 18px;
+  border: 0;
+  text-align: center;
+}
+
+/* Keyboard shortcut sheet */
+.shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.shortcuts section {
+  margin: 0;
+  gap: 8px;
+}
+.shortcuts h3 {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.shortcuts dl {
+  display: flex;
+  flex-direction: column;
+}
+.shortcuts dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+}
+.shortcuts dl > div:last-child {
+  border-bottom: 0;
+}
+.shortcuts dt {
+  color: var(--text-2);
+}
+.shortcuts kbd {
+  display: inline-block;
+  min-width: 26px;
+  padding: 1px 7px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text-2);
+  font: 500 12px/1.6 var(--font-geist-sans, system-ui, sans-serif);
+  text-align: center;
+}
+
+/* About */
+.about {
+  gap: 18px;
+}
+.about-head {
+  gap: 14px;
+}
+.about-head strong {
+  display: block;
+  font-size: 15px;
+}
+.about-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #ff8a47, #e8591a);
+  box-shadow:
+    inset 0 1px 0 #ffffff40,
+    0 6px 18px #ff762f33;
+}
+.about-mark svg {
+  width: 24px;
+  height: 24px;
+  color: #fff;
+  stroke-width: 2.4;
+}
+.about .details {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+.about .details > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.about .details > div:last-child {
+  border-bottom: 0;
+}
+.about .details dt {
+  color: var(--muted);
+}
+.about .details dd {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  text-align: right;
+}
+.about .callout {
+  margin: 0;
+  font-size: 13px;
+}
+/* Body: sidebar beside the page */
+.app-body {
+  display: flex;
+  align-items: stretch;
+  min-height: calc(100dvh - var(--titlebar));
+}
+.app-content {
+  flex: 1;
+  min-width: 0;
+}
+.sidebar {
+  position: sticky;
+  top: var(--titlebar);
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: var(--sidebar);
+  height: calc(100dvh - var(--titlebar));
+  overflow-y: auto;
+  padding: 10px 10px 0;
+  background: var(--chrome);
+  border-right: 1px solid var(--line);
+}
+.collapsed .sidebar,
+.focused .sidebar {
+  display: none;
+}
+.workspace {
+  position: relative;
+  flex: none;
+  height: 64px;
+  margin-bottom: 12px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: url('../assets/alpine.png') center 48% / cover;
+}
+.workspace::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #05070dd9, #05070d73 70%, #05070d33);
+  transition: background-color 0.14s;
+}
+.workspace:enabled:hover {
+  border-color: var(--line-strong);
+}
+.workspace:enabled:hover::before {
+  background-color: #ffffff0d;
+}
+.workspace .brand {
+  position: relative;
+  gap: 8px;
+  font-size: 17px;
+  letter-spacing: -0.4px;
+  text-shadow: 0 1px 8px #000;
+}
+.workspace .brand svg {
+  width: 22px;
+  height: 22px;
+}
+.sidebar nav.sidebar-nav {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+  white-space: normal;
+}
+.sidebar :is(.sidebar-nav, .folder-list, .mount-tree) button {
+  width: 100%;
+  gap: 10px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: none;
+}
+.sidebar :is(.sidebar-nav, .folder-list, .mount-tree) button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar :is(.sidebar-nav, .folder-list, .mount-tree) button svg {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.sidebar :is(.sidebar-nav, .folder-list, .mount-tree) button:enabled:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.sidebar .sidebar-nav button.active,
+.sidebar :is(.folder-list, .mount-tree) button.chosen {
+  background: var(--accent-soft) !important;
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 600;
+}
+.sidebar .sidebar-nav button.active svg,
+.sidebar :is(.folder-list, .mount-tree) button.chosen svg {
+  color: var(--accent);
+}
+.sidebar-slot:empty {
+  display: none;
+}
+.sidebar-slot {
+  margin-top: 16px;
+}
+.sidebar .folders {
+  gap: 1px;
+  margin: 0;
+}
+.sidebar-heading,
+.sidebar .folders .sidebar-heading {
+  width: 100%;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 0;
+  background: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.sidebar-heading:enabled:hover {
+  color: var(--muted);
+  background: none;
+}
+.sidebar-heading .chevron {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.14s;
+}
+.sidebar-heading[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+.sidebar-subheading {
+  display: block;
+  margin: 12px 9px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.sidebar-empty {
+  padding: 4px 9px 2px;
+  color: var(--faint);
+}
+.sidebar .mount-tree .tree-node {
+  gap: 0;
+}
+.sidebar .mount-tree .tree-node button.toggle {
+  width: 22px;
+  flex: none;
+  padding: 6px 2px;
+  justify-content: center;
+}
+.sidebar .mount-tree .tree-node button.toggle svg {
+  width: 13px;
+  height: 13px;
+}
+.sidebar .mount-tree .add-mount {
+  color: var(--muted);
+  margin-top: 2px;
+}
+.sidebar-foot {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  padding: 12px 2px 14px;
+  background: linear-gradient(transparent, var(--chrome) 14px);
+}
+.storage {
+  padding: 10px 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.storage .row {
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.storage .row svg {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.storage small {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.storage progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin: 9px 0 0;
+  appearance: none;
+  border: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  background: #26282d;
+}
+.storage progress::-webkit-progress-bar {
+  background: #26282d;
+}
+.storage progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 99px;
+}
+.storage progress::-moz-progress-bar {
+  background: var(--accent);
+}
+.scrim {
+  display: none;
+}
+/* Narrow windows: the sidebar becomes a drawer over the page. */
+@media (max-width: 900px) {
+  .sidebar {
+    display: none;
+  }
+  .drawer .sidebar {
+    display: flex;
+    position: fixed;
+    left: 0;
+    top: var(--titlebar);
+    bottom: 0;
+    z-index: 35;
+    box-shadow: var(--shadow-lg);
+  }
+  .drawer .scrim {
+    display: block;
+    position: fixed;
+    inset: var(--titlebar) 0 0;
+    z-index: 34;
+    background: #0008;
+  }
+  .titlebar .search span,
+  .titlebar .search kbd {
+    display: none;
+  }
+  .titlebar .search {
+    width: 30px;
+    padding: 0;
+    justify-content: center;
+    margin-right: 0;
+    background: transparent;
+    border-color: transparent;
+  }
+}
+@media (max-width: 560px) {
+  .titlebar-title {
+    display: none;
+  }
+  .titlebar {
+    grid-template-columns: auto 1fr;
+  }
+}
+
+/* Generic tab rows (repository tabs and other in-page navigation) */
 nav {
   border-bottom: 1px solid var(--line);
   padding: 0 var(--edge);
@@ -1124,13 +1738,6 @@ nav button.active {
 }
 nav button.active svg {
   color: var(--accent);
-}
-.workspace-nav {
-  background: #111215;
-  gap: clamp(6px, 1.5vw, 24px);
-}
-.workspace-nav button:first-child {
-  padding-inline: 0 10px;
 }
 main nav,
 aside nav {
@@ -1371,7 +1978,7 @@ dialog form > button {
   max-width: none;
 }
 .art {
-  background-position: 29% center;
+  background: url('../assets/alpine.png') 29% center / cover;
   box-shadow: inset -50px 0 100px #0003;
 }
 .login form {
@@ -1419,7 +2026,7 @@ dialog form > button {
 
 .drive,
 .settings {
-  min-height: calc(100dvh - var(--header) - 51px);
+  min-height: calc(100dvh - var(--titlebar));
 }
 .folders h3 {
   color: var(--muted);
@@ -1684,6 +2291,15 @@ dialog form > button {
   margin: 0 6px;
   color: #767a83;
 }
+/* Parts keep their width; only the last one gives way, with an ellipsis. */
+.meta small > * {
+  flex: none;
+}
+.meta small > :last-child {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .grid .meta {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
@@ -1706,6 +2322,48 @@ dialog form > button {
   border-radius: var(--radius-lg);
   background: var(--panel);
   margin-top: 14px;
+}
+/* Column labels over the list; the sortable ones sort it. Columns match .list small. */
+.list-head {
+  display: grid;
+  grid-template-columns: 1fr 112px 100px 78px 43px;
+  align-items: center;
+  margin: 14px 0 -8px;
+  padding: 0 14px 0 41px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.list-head > * {
+  justify-self: start;
+}
+.list-head > :nth-child(4) {
+  justify-self: end;
+}
+.list-head button {
+  gap: 4px;
+  padding: 2px 4px;
+  margin-left: -4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.list-head > :nth-child(4).flat {
+  margin: 0 -4px 0 0;
+}
+.list-head button:enabled:hover,
+.list-head button.sorted {
+  color: var(--text-2);
+  background: none;
+}
+.list-head button svg {
+  width: 13px;
+  height: 13px;
+}
+@media (max-width: 760px) {
+  .list-head {
+    display: none;
+  }
 }
 .list:empty {
   display: none;
@@ -2312,18 +2970,43 @@ dialog form > button {
    Settings and administration
    -------------------------------------------------------------------------- */
 
+/* The section's own pages, beside the app sidebar: a lighter list in the same style. */
+.split.settings > aside {
+  width: 216px;
+  padding: 24px 10px;
+  background: none;
+}
 .settings > aside > button {
   gap: 10px;
+  margin-bottom: 1px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 13.5px;
 }
 .settings > aside > button svg {
+  width: 16px;
+  height: 16px;
   color: var(--muted);
+}
+.settings > aside > button.chosen,
+.settings > aside > button.chosen:hover {
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 600;
 }
 .settings > aside > button.chosen svg {
   color: var(--accent);
 }
 .settings > aside h2 {
-  font-size: 1.05rem;
-  margin: 2px 10px 18px;
+  margin: 0 9px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.settings > aside hr {
+  margin: 12px 9px;
 }
 .settings > main {
   max-width: 980px;
@@ -2666,7 +3349,7 @@ main > .tools {
 .site-editor {
   display: flex;
   flex-direction: column;
-  min-height: calc(100dvh - var(--header) - 52px);
+  min-height: calc(100dvh - var(--titlebar));
 }
 .site-editor .viewer-head {
   margin-bottom: 12px;
@@ -2752,6 +3435,12 @@ main > .tools {
   .list small > span:first-child {
     display: none;
   }
+  .list-head {
+    grid-template-columns: 1fr 90px 68px 43px;
+  }
+  .list-head > :nth-child(2) {
+    display: none;
+  }
   .selection {
     order: 1;
   }
@@ -2768,37 +3457,12 @@ main > .tools {
 @media (max-width: 760px) {
   :root {
     --gutter: 16px;
-    --header: 64px;
   }
   h1 {
     font-size: 1.5rem;
   }
-  .app-header {
-    gap: 7px;
-  }
-  .app-header .search {
-    font-size: 0;
-    width: 36px;
-    gap: 0;
-    justify-content: center;
-  }
-  .search kbd {
-    display: none;
-  }
-  .brand {
-    font-size: 20px;
-    gap: 7px;
-  }
-  .brand svg {
-    width: 26px;
-    height: 26px;
-  }
   nav {
     gap: 9px;
-  }
-  .workspace-nav button {
-    font-size: 13px;
-    gap: 6px;
   }
   .login {
     grid-template-columns: 1fr;

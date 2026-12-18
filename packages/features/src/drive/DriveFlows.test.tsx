@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Item, State } from '../../../contracts/src/client'
 import { fakeApi, item, mount, polyfillDialog, state, type Call } from '../dom.test-utils'
 import { Drive } from './Drive'
+import { SidebarSlot } from '../../../ui/src/Shell'
 
 let ui: ReturnType<typeof mount>
 let restoreDialog: () => void
@@ -179,7 +180,7 @@ it('swallows failed previews', async () => {
   expect(failures).toEqual([])
 })
 
-it('shows the folder tree sorted by path with storage usage', async () => {
+it('shows the folder tree sorted by path', async () => {
   const items = [
     folder({ id: 'b', name: 'Beta' }),
     folder({ id: 'a2', name: 'Inner', parent: 'a' }),
@@ -189,15 +190,15 @@ it('shows the folder tree sorted by path with storage usage', async () => {
   ]
   await open(items, ['files', 'a2'], { tree: true, max: 4096 })
   const tree = ui.$$('.folders button')
-  expect(tree.map((b) => b.textContent)).toEqual([' All files', 'Alpha', 'Inner', 'Beta'])
-  expect(tree[2].className).toBe('chosen')
+  expect(tree.map((b) => b.textContent)).toEqual(['Alpha', 'Inner', 'Beta'])
+  expect(tree[1].className).toBe('chosen')
+  expect(tree[1].getAttribute('aria-current')).toBe('page')
   expect(tree[0].className).toBe('')
-  expect(ui.$<HTMLProgressElement>('progress')!.max).toBe(4096)
-  expect(ui.$('.folders small')!.textContent).toBe('1 KB / 4 KB')
-  await ui.click(tree[3])
+  // Nested folders are indented under their parents.
+  expect(tree[1].style.paddingLeft).toBe('24px')
+  expect(tree[0].style.paddingLeft).toBe('10px')
+  await ui.click(tree[2])
   expect(go).toHaveBeenLastCalledWith('/files/b')
-  await ui.click(tree[0])
-  expect(go).toHaveBeenLastCalledWith('/files')
   // Breadcrumbs lead back up through the parents.
   const crumbs = ui.$$('.crumbs button')
   expect(crumbs.map((b) => b.textContent)).toEqual(['All files', 'Alpha'])
@@ -208,9 +209,49 @@ it('shows the folder tree sorted by path with storage usage', async () => {
   expect(go).toHaveBeenLastCalledWith('/files')
 
   await open(items, ['files'], { tree: true })
-  expect(ui.$('progress')).toBeNull()
-  expect(ui.$('.folders small')!.textContent).toBe('1 KB / Unlimited')
-  expect(ui.$('.folders button')!.className).toBe('chosen')
+  expect(ui.$$('.folders .chosen')).toHaveLength(0)
+  // Without folders the list says where they will appear.
+  await open([], ['files'], { tree: true })
+  expect(ui.$('.folders .sidebar-empty')!.textContent).toBe('Folders you create appear here.')
+  // Folded away, the list is not shown at all on its own.
+  await open(items, ['files'], { tree: false })
+  expect(ui.$('.folders')).toBeNull()
+})
+
+it('puts the folder list in the app sidebar, under a heading that folds it', async () => {
+  const toggleTree = vi.fn()
+  const items = [folder({ id: 'a', name: 'Alpha' })]
+  const slot = document.createElement('div')
+  document.body.append(slot)
+  const render = (tree: boolean) =>
+    ui.render(
+      <SidebarSlot.Provider value={slot}>
+        <Drive
+          s={state(items)}
+          go={go}
+          parts={['files']}
+          tree={tree}
+          toggleTree={toggleTree}
+          refresh={refresh}
+          run={run}
+          share={share}
+        />
+      </SidebarSlot.Provider>,
+    )
+  await render(true)
+  // The list renders into the sidebar, not beside the files.
+  expect(ui.$('.folders')).toBeNull()
+  const heading = slot.querySelector<HTMLButtonElement>('.sidebar-heading')!
+  expect(heading.getAttribute('aria-expanded')).toBe('true')
+  expect(slot.querySelector('.folder-list')!.textContent).toBe('Alpha')
+  await ui.click(heading)
+  expect(toggleTree).toHaveBeenCalledTimes(1)
+  // Folded, only the heading stays.
+  await render(false)
+  expect(slot.querySelector('.sidebar-heading')!.getAttribute('aria-expanded')).toBe('false')
+  expect(slot.querySelector('.folder-list')).toBeNull()
+  await ui.render(null)
+  slot.remove()
 })
 
 it.each([

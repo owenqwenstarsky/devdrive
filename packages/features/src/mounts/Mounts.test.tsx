@@ -78,7 +78,7 @@ const button = (label: string) =>
 async function render(s: State, parts: string[], tree = false) {
   await act(async () =>
     root.render(
-      <Shell s={s} go={go} view={parts[0]} tree={vi.fn()} logout={vi.fn()}>
+      <Shell s={s} go={go} view={parts[0]} logout={vi.fn()}>
         <Drive
           s={s}
           go={go}

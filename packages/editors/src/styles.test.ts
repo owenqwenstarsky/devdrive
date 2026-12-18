@@ -66,7 +66,6 @@ describe('editor stylesheets', () => {
     const scoped = [
       /^\.editor-root(?![\w-])/,
       /^:where\(\.editor-root\)/,
-      /^\.(app-header|workspace-nav) ~ \.editor-root$/,
       // The template picker is also rendered by Drive; review and live classes carry a prefix.
       /^\.ed-template(s|-grid)?(?![\w-])/,
       /^\.(review|live)-[\w-]+/,

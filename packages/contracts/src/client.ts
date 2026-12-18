@@ -450,6 +450,13 @@ export type Desktop = {
   update?: (op?: 'check' | 'install' | 'restart') => Promise<DesktopUpdate>
   /** Calls the listener on every update state change, such as download progress. Returns an unsubscribe. */
   onUpdate?: (listener: (update: DesktopUpdate) => void) => () => void
+  /**
+   * The operating system the app runs on (`darwin` on macOS). macOS windows hide the system title
+   * bar, so the app's own title bar leaves room for the traffic lights. Absent in older apps.
+   */
+  platform?: string
+  /** Calls the listener when the window enters or leaves full screen. Returns an unsubscribe. */
+  onWindow?: (listener: (state: { fullScreen: boolean }) => void) => () => void
 }
 declare global {
   interface Window {

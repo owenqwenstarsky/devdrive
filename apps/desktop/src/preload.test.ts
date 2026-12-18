@@ -56,6 +56,17 @@ test('update events reach the listener without the IPC event, until it unsubscri
   expect(listeners.get('update')!.size).toBe(0)
 })
 
+test('reports the platform and forwards full screen changes until the listener unsubscribes', () => {
+  const desktop = exposed.get('desktop') as Desktop
+  expect(desktop.platform).toBe(process.platform)
+  const heard = vi.fn()
+  const stop = desktop.onWindow!(heard)
+  for (const fn of listeners.get('window')!) fn({ sender: 'ipc' }, { fullScreen: true })
+  expect(heard.mock.calls).toEqual([[{ fullScreen: true }]])
+  stop()
+  expect(listeners.get('window')!.size).toBe(0)
+})
+
 test('editor cache calls go through the editor-cache channel', async () => {
   invoke.mockClear()
   const cache = exposed.get('desktopEditorCache') as DesktopEditorCache

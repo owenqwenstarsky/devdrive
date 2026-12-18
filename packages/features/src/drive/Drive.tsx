@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useContext } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Folder,
   File,
@@ -64,7 +65,7 @@ import {
   type Target,
 } from './model'
 import { Transfers } from './Transfers'
-import { Dialog } from '../../../ui/src/Shell'
+import { Dialog, SidebarSlot } from '../../../ui/src/Shell'
 import { day, Notice, when } from '../../../ui/src/Parts'
 import { readStored, writeStored } from '../../../ui/src/platform'
 import { extractText } from '../../../editors/src/model/extractText'
@@ -149,10 +150,17 @@ export function Drive({
   parts,
   share,
   tree,
+  toggleTree,
   listing,
   more,
   explore,
-}: Props & { tree: boolean }) {
+}: Props & {
+  /** Whether the sidebar's folder list is open. */
+  tree: boolean
+  /** Opens or folds the folder list; without it the list has no heading. */
+  toggleTree?: () => void
+}) {
+  const slot = useContext(SidebarSlot)
   const [view = 'files', id] = parts,
     [layout, layoutSet] = useState(() => readStored('layout') || 'grid'),
     [sort, sortSet] = useState('Modified'),
@@ -499,6 +507,66 @@ export function Drive({
     'Nothing here yet',
     canCreate ? 'Drop files here or use New to create your first item.' : 'This folder is empty.',
   ]
+  const showMounts = !!s.mounts?.length || s.me.admin
+  /**
+   * The folder list. Inside the app it sits in the sidebar under the pages, folding away with its
+   * heading; rendered on its own (without the app's sidebar) it is a side panel.
+   */
+  const folderTree = (
+    <section className="folders" aria-label="Folders">
+      {toggleTree && (
+        <button className="sidebar-heading" aria-expanded={tree} onClick={toggleTree}>
+          <ChevronRight className="chevron" />
+          <span>Folders</span>
+        </button>
+      )}
+      {tree && (
+        <div className="folder-list">
+          {folders
+            .slice()
+            .sort((a, b) =>
+              trail(folders, a.id)
+                .map((x) => x.name)
+                .join('/')
+                .localeCompare(
+                  trail(folders, b.id)
+                    .map((x) => x.name)
+                    .join('/'),
+                ),
+            )
+            .map((x) => (
+              <button
+                className={x.id === id ? 'chosen' : ''}
+                aria-current={x.id === id ? 'page' : undefined}
+                key={x.id}
+                title={x.name}
+                style={{ paddingLeft: (Math.min(6, trail(folders, x.id).length) - 1) * 14 + 10 }}
+                onClick={() => go(link(x))}
+                {...dropTarget(x)}
+              >
+                <Folder />
+                <span>{x.name}</span>
+              </button>
+            ))}
+          {!folders.length && <small className="sidebar-empty">Folders you create appear here.</small>}
+        </div>
+      )}
+      {tree && showMounts && (
+        <div className="mount-tree">
+          <span className="sidebar-subheading">Mounted folders</span>
+          {s.mounts?.map((m) => {
+            const root = s.items.find((t) => t.id === m.item)
+            return root ? <div key={m.id}>{branch(root, 0)}</div> : null
+          })}
+          {s.me.admin && (
+            <button className="add-mount" onClick={() => go('/admin/storage/add')}>
+              <FolderPlus /> Add mount
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  )
   return (
     <div
       className={'split drive' + (dropping ? ' dropping' : '')}
@@ -525,61 +593,7 @@ export function Drive({
         void run(() => send(e.dataTransfer.files))
       }}
     >
-      {tree && (
-        <aside className="folders" aria-label="Folders">
-          <span className="aside-label">Folders</span>
-          <button className={!id && view === 'files' ? 'chosen' : ''} onClick={() => go('/files')}>
-            <FolderOpen /> All files
-          </button>
-          {folders
-            .slice()
-            .sort((a, b) =>
-              trail(folders, a.id)
-                .map((x) => x.name)
-                .join('/')
-                .localeCompare(
-                  trail(folders, b.id)
-                    .map((x) => x.name)
-                    .join('/'),
-                ),
-            )
-            .map((x) => (
-              <button
-                className={x.id === id ? 'chosen' : ''}
-                key={x.id}
-                style={{ paddingLeft: Math.min(6, trail(folders, x.id).length) * 14 + 10 }}
-                onClick={() => go(link(x))}
-              >
-                <Folder />
-                {x.name}
-              </button>
-            ))}
-          {(!!s.mounts?.length || s.me.admin) && (
-            <details className="mount-tree" open>
-              <summary className="aside-label">Mounted folders</summary>
-              {s.mounts?.map((m) => {
-                const root = s.items.find((t) => t.id === m.item)
-                return root ? <div key={m.id}>{branch(root, 0)}</div> : null
-              })}
-              {s.me.admin && (
-                <button className="add-mount" onClick={() => go('/admin/storage/add')}>
-                  <FolderPlus /> Add mount
-                </button>
-              )}
-            </details>
-          )}
-          <hr />
-          <h3 className="row">
-            <HardDrive size={15} /> Storage
-          </h3>
-          {s.usage.max > 0 && (
-            <progress aria-label="Storage used" value={s.usage.used} max={s.usage.max} />
-          )}
-          <small>
-            {bytes(s.usage.used)} / {s.usage.max ? bytes(s.usage.max) : 'Unlimited'}
-          </small>
-        </aside>
-      )}
+      {slot ? createPortal(folderTree, slot) : tree && folderTree}
       <main>
         <Transfers version={transfers} refresh={refresh} run={run} />
         <div className="row drive-heading">
@@ -753,6 +767,32 @@ export function Drive({
               )}
             </div>
           )
+        )}
+        {layout === 'list' && rows.length > 0 && (
+          <div className="list-head" role="group" aria-label="Sort by">
+            {(
+              [
+                ['Name', 'Name'],
+                ['Kind', ''],
+                ['Modified', 'Modified'],
+                ['Size', 'Largest'],
+              ] as const
+            ).map(([label, by]) =>
+              by ? (
+                <button
+                  key={label}
+                  className={'flat' + (sort === by ? ' sorted' : '')}
+                  aria-pressed={sort === by}
+                  onClick={() => sortSet(by)}
+                >
+                  {label}
+                  {sort === by && <ChevronDown aria-hidden />}
+                </button>
+              ) : (
+                <span key={label}>{label}</span>
+              ),
+            )}
+          </div>
         )}
         <div
           className={layout}
