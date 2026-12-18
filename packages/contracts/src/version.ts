@@ -1,16 +1,20 @@
 /**
  * Release versions and the compatibility contract between the server and the desktop app.
  *
- * Releases are cut by CI on every green push to master as `<major>.<minor>.<run number>`, where
- * major.minor come from the root package.json. Server images and the desktop app of one release
- * share that version. Builds outside CI report `dev` and never take part in version comparisons.
+ * CI cuts a release on every green push to master. scripts/release.mjs numbers it: the latest
+ * release bumped by the change files in .changes/ that haven't shipped yet, or a patch when there
+ * are none. Server images and the desktop app of one release share that version. Builds outside CI
+ * report `dev` and never take part in version comparisons.
  *
- * Keep MIN_DESKTOP and MIN_SERVER current: AGENTS.md explains when to raise them.
+ * Don't edit MIN_DESKTOP or MIN_SERVER by hand. To raise one, add a change file that says
+ * `raises: min-desktop` or `raises: min-server` (AGENTS.md says when). The release workflow works
+ * out the real minimums and stamps them over these lines in release builds. The values written
+ * here are floors from before change files existed, and what development builds use.
  */
 
-/** Oldest desktop app this server works with. Raise it when the server breaks older apps. */
+/** Oldest desktop app this server works with. A floor: release builds carry the real value. */
 export const MIN_DESKTOP = '0.3.0'
-/** Oldest server this desktop app works with. Raise it when the app needs newer server behaviour. */
+/** Oldest server this desktop app works with. A floor: release builds carry the real value. */
 export const MIN_SERVER = '0.4.0'
 /** GitHub repository whose releases carry the server images and the desktop app. */
 export const RELEASE_REPO = 'owenqwenstarsky/devdrive'

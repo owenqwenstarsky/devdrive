@@ -1,6 +1,6 @@
 # Upgrades
 
-Every change merged to `master` that passes CI is published as a release, for example `0.1.57`. Each release has prebuilt server images on GitHub Container Registry (`ghcr.io/owenqwenstarsky/devdrive-{migrate,web,worker,git}`, for linux/amd64 and linux/arm64) and a macOS app. A server runs the release named by `DEVDRIVE_VERSION` in `.env`.
+Every change merged to `master` that passes CI is published as a release, for example `0.4.19`. Most releases raise the last number. The middle number rises, and the last one restarts at 0 (for example `0.5.0`), when servers and desktop apps from before it no longer work fully together. The app and Administration → Instance then say which side to update. Each release has prebuilt server images on GitHub Container Registry (`ghcr.io/owenqwenstarsky/devdrive-{migrate,web,worker,git}`, for linux/amd64 and linux/arm64) and a macOS app. A server runs the release named by `DEVDRIVE_VERSION` in `.env`.
 
 ## Finding out about updates
 
@@ -12,7 +12,7 @@ From the DevDrive checkout on the server, run:
 
 ```sh
 scripts/update            # newest release
-scripts/update 0.1.57     # a specific release
+scripts/update 0.4.19     # a specific release
 ```
 
 It shows what will happen and asks before doing anything. Then it:

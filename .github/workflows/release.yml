@@ -8,7 +8,11 @@ name: Release
 #   - server images on GHCR, ghcr.io/owenqwenstarsky/devdrive-{migrate,web,worker,git}, for
 #     linux/amd64 and linux/arm64, tagged <version> and, once the release is published, latest.
 #     compose.yaml and scripts/update rely on these names.
-# <version> is <major>.<minor> from the root package.json plus this workflow's run number.
+# <version> comes from scripts/release.mjs: the latest vX.Y.Z tag bumped by the change files in
+# .changes/ that no release contains yet (patch when there are none). It also works out
+# MIN_DESKTOP and MIN_SERVER, which the build jobs stamp into packages/contracts/src/version.ts.
+# Runs never overlap (see concurrency). A run that fails after pushing images publishes no tag, so
+# the next run reuses its number and replaces those unpublished <version> images.
 #
 # Further jobs can be added after `version` and listed in `publish.needs`.
 
@@ -34,18 +38,15 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      min_desktop: ${{ steps.version.outputs.min_desktop }}
+      min_server: ${{ steps.version.outputs.min_server }}
     steps:
+      # Full history and every tag: the version and minimums are worked out from them.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - id: version
-        run: |
-          base=$(node -p 'require("./package.json").version')
-          if ! [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Root package.json version '$base' is not <major>.<minor>.<patch>"
-            exit 1
-          fi
-          version="$(echo "$base" | cut -d. -f1-2).${{ github.run_number }}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Release version: $version" >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/release.mjs plan --release "$GITHUB_SHA"
 
   desktop:
     name: Package desktop (macOS arm64)
@@ -54,13 +55,17 @@ jobs:
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      MIN_DESKTOP: ${{ needs.version.outputs.min_desktop }}
+      MIN_SERVER: ${{ needs.version.outputs.min_server }}
       CSC_IDENTITY_AUTO_DISCOVERY: false
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
-      # Workspace-only change so app.getVersion() reports the release version; never committed.
+      # Workspace-only changes so app.getVersion() reports the release version and the app carries
+      # this release's minimums; never committed.
       - run: npm pkg set version="$VERSION"
         working-directory: apps/desktop
+      - run: node scripts/release.mjs stamp "$MIN_DESKTOP" "$MIN_SERVER"
       - run: pnpm --filter @drive/desktop bundle
       - run: pnpm exec electron-builder --mac --arm64 --publish never
         working-directory: apps/desktop
@@ -108,9 +113,17 @@ jobs:
       packages: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      MIN_DESKTOP: ${{ needs.version.outputs.min_desktop }}
+      MIN_SERVER: ${{ needs.version.outputs.min_server }}
       PREFIX: ghcr.io/owenqwenstarsky/devdrive
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      # Workspace-only, before the build context is read, so the server reports this release's
+      # minimums; never committed.
+      - run: node scripts/release.mjs stamp "$MIN_DESKTOP" "$MIN_SERVER"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:

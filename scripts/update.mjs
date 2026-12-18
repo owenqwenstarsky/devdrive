@@ -50,7 +50,7 @@ export function parseArgs(argv) {
     else if (arg === '--allow-downgrade') options.allowDowngrade = true
     else if (arg === '--help' || arg === '-h') options.help = true
     else if (!arg.startsWith('-') && version === undefined) {
-      if (!parseVersion(arg)) throw Error('Not a release version: ' + arg + ' (expected e.g. 0.1.57)')
+      if (!parseVersion(arg)) throw Error('Not a release version: ' + arg + ' (expected e.g. 0.4.19)')
       version = clean(arg)
     } else throw Error('Unknown option: ' + arg + '\n\n' + USAGE)
   }
