@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, readlink, readdir, rm, writeFile, mkdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as contracts from '../packages/contracts/src/version'
 import {
@@ -11,6 +14,7 @@ import {
   readEnv,
   rollbackSteps,
   setEnv,
+  system,
 } from './update.mjs'
 
 describe('versions', () => {
@@ -125,7 +129,9 @@ function fake(over = {}) {
     async run(cmd, args, env = {}) {
       const line = [cmd, ...args].join(' ')
       calls.push(Object.keys(env).length ? line + ' ' + JSON.stringify(env) : line)
-      if (over.fail?.test(line)) throw Error(line + ' exited with 1')
+      const failure = over.fail?.test(line) && Error(line + ' exited with 1')
+      if (failure && over.failWith && !env.DOCKER_CONFIG) failure.stderr = over.failWith
+      if (failure && (!env.DOCKER_CONFIG || over.failAgain)) throw failure
       if (line === 'docker compose up -d')
         running = over.startsAs ?? readEnv(files['.env']).DEVDRIVE_VERSION
     },
@@ -151,6 +157,8 @@ function fake(over = {}) {
     },
     write: async (f, t) => void (files[f] = t),
     mkdir: async (d) => void calls.push('mkdir ' + d),
+    dockerConfigWithoutLogins: async () => '/tmp/docker-x',
+    remove: async (p) => void calls.push('remove ' + p),
     log: (l = '') => lines.push(l),
     confirm: async () => over.confirm ?? true,
     sleep: async (ms) => void (clock += ms),
@@ -225,6 +233,32 @@ describe('main', () => {
     expect(error.message).toContain('backups/pre-0.1.5-')
     expect(io.calls.at(-1)).toBe('docker compose stop -t 120 web worker git')
   })
+  it('pulls without a login when Docker can’t read its credentials', async () => {
+    const keychain =
+      'error getting credentials - err: exit status 1, out: `keychain cannot be accessed because the current session does not allow user interaction.`\n'
+    const io = fake({ fail: /compose pull/, failWith: keychain })
+    await main([], io)
+    const pull = 'docker compose pull --quiet migrate web worker git'
+    expect(io.calls.slice(3, 6)).toEqual([
+      pull + ' {"DEVDRIVE_VERSION":"0.1.5"}',
+      pull + ' {"DEVDRIVE_VERSION":"0.1.5","DOCKER_CONFIG":"/tmp/docker-x"}',
+      'remove /tmp/docker-x',
+    ])
+    expect(io.lines.join('\n')).toContain('without a login')
+    expect(io.lines.join('\n')).toContain('DevDrive 0.1.5 is running.')
+
+    const again = fake({ fail: /compose pull/, failWith: keychain, failAgain: true })
+    const error = await main([], again).catch((e) => e)
+    expect(error.message).toContain('security unlock-keychain')
+    expect(again.calls.at(-1)).toBe('remove /tmp/docker-x')
+    expect(again.calls).not.toContain('mkdir backups')
+  })
+  it('stops on other pull failures without retrying', async () => {
+    const io = fake({ fail: /compose pull/, failWith: 'manifest unknown\n' })
+    await expect(main([], io)).rejects.toThrow('compose pull')
+    expect(io.calls.filter((c) => c.includes('compose pull'))).toHaveLength(1)
+    expect(io.calls).not.toContain('mkdir backups')
+  })
   it('stops writers when Compose fails or the new version never answers', async () => {
     const up = fake({ fail: /compose up/ })
     await expect(main([], up)).rejects.toThrow('Starting 0.1.5 failed')
@@ -232,5 +266,47 @@ describe('main', () => {
     const silent = fake({ startsAs: '0.1.1' })
     await expect(main([], silent)).rejects.toThrow('did not answer on port 3000 within 3 minutes')
     expect(silent.calls.at(-1)).toBe('docker compose stop -t 120 web worker git')
+  })
+})
+
+describe('system', () => {
+  it('copies the Docker config without credential helpers and links the rest', async () => {
+    const source = await mkdtemp(join(tmpdir(), 'devdrive-test-'))
+    const saved = process.env.DOCKER_CONFIG
+    let dir
+    try {
+      await mkdir(join(source, 'contexts'))
+      await writeFile(
+        join(source, 'config.json'),
+        JSON.stringify({
+          auths: { 'ghcr.io': {} },
+          credsStore: 'desktop',
+          credHelpers: { 'ghcr.io': 'osxkeychain' },
+          currentContext: 'desktop-linux',
+        }),
+      )
+      process.env.DOCKER_CONFIG = source
+      dir = await system.dockerConfigWithoutLogins()
+      expect(JSON.parse(await readFile(join(dir, 'config.json'), 'utf8'))).toEqual({
+        auths: { 'ghcr.io': {} },
+        currentContext: 'desktop-linux',
+      })
+      expect(await readlink(join(dir, 'contexts'))).toBe(join(source, 'contexts'))
+      await system.remove(dir)
+      expect(await readdir(source)).toEqual(expect.arrayContaining(['config.json', 'contexts']))
+      expect(JSON.parse(await readFile(join(source, 'config.json'), 'utf8')).credsStore).toBe('desktop')
+    } finally {
+      if (saved === undefined) delete process.env.DOCKER_CONFIG
+      else process.env.DOCKER_CONFIG = saved
+      await rm(source, { recursive: true, force: true })
+      if (dir) await rm(dir, { recursive: true, force: true })
+    }
+  })
+  it('keeps the error output of a failed command when asked', async () => {
+    const error = await system
+      .run('sh', ['-c', 'echo "error getting credentials" >&2; exit 3'], {}, { keepErrors: true })
+      .catch((e) => e)
+    expect(error.message).toContain('exited with 3')
+    expect(error.stderr).toContain('error getting credentials')
   })
 })

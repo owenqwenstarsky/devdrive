@@ -6,7 +6,9 @@
 // (the migrate service runs first), then wait until the server reports the new version. On a
 // failure after the backup, writers are stopped again and rollback steps are printed.
 import { spawn } from 'node:child_process'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { pathToFileURL } from 'node:url'
 
@@ -145,18 +147,81 @@ export function rollbackSteps({ previousCommit, previousVersion, backup }) {
   ].join('\n')
 }
 
+// Docker prints this when a credential helper fails, for example when the macOS keychain is
+// locked because the session came in over SSH.
+const CREDENTIAL_ERROR = /error getting credentials/i
+const PULL = ['compose', 'pull', '--quiet', 'migrate', 'web', 'worker', 'git']
+
+/**
+ * Downloads the release images. The images are public, so when Docker can't read its saved
+ * registry logins, it tries once more with a Docker config that has no credential helpers.
+ */
+async function pullImages(io, target) {
+  try {
+    return await io.run('docker', PULL, { DEVDRIVE_VERSION: target }, { keepErrors: true })
+  } catch (e) {
+    if (!CREDENTIAL_ERROR.test(e.stderr ?? '')) throw e
+  }
+  io.log(
+    'Docker couldn’t read its saved registry logins (on macOS, usually because the keychain is locked in an SSH session). The images are public, so downloading them again without a login…',
+  )
+  const dir = await io.dockerConfigWithoutLogins()
+  try {
+    await io.run('docker', PULL, { DEVDRIVE_VERSION: target, DOCKER_CONFIG: dir })
+  } catch (e) {
+    throw Error(
+      e.message +
+        '\n\nNothing was changed. If your Docker needs a registry login for these images, unlock the keychain with\n  security unlock-keychain ~/Library/Keychains/login.keychain-db\nand run scripts/update again.',
+    )
+  } finally {
+    await io.remove(dir).catch(() => {})
+  }
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 /** Real process, network, file and terminal access. Tests pass their own. */
 export const system = {
-  run(cmd, args, env = {}) {
+  /** Runs a command on this terminal. With keepErrors, a failure's error carries its stderr. */
+  run(cmd, args, env = {}, { keepErrors = false } = {}) {
     return new Promise((resolve, reject) => {
-      const child = spawn(cmd, args, { stdio: 'inherit', env: { ...process.env, ...env } })
+      const child = spawn(cmd, args, {
+        stdio: keepErrors ? ['inherit', 'inherit', 'pipe'] : 'inherit',
+        env: { ...process.env, ...env },
+      })
+      let stderr = ''
+      child.stderr?.on('data', (d) => {
+        process.stderr.write(d)
+        stderr = (stderr + d).slice(-16384)
+      })
       child.on('error', reject)
-      child.on('exit', (code) =>
-        code === 0 ? resolve() : reject(Error(cmd + ' ' + args.join(' ') + ' exited with ' + code)),
+      child.on('close', (code) =>
+        code === 0
+          ? resolve()
+          : reject(
+              Object.assign(Error(cmd + ' ' + args.join(' ') + ' exited with ' + code), { stderr }),
+            ),
       )
     })
   },
+  /**
+   * A temporary copy of the Docker config without credential helpers, so pulls go out without a
+   * login. Everything else (contexts, CLI plugins) is linked from the real config directory.
+   */
+  async dockerConfigWithoutLogins() {
+    const source = process.env.DOCKER_CONFIG || join(homedir(), '.docker')
+    const dir = await mkdtemp(join(tmpdir(), 'devdrive-docker-'))
+    let config = {}
+    try {
+      config = JSON.parse(await readFile(join(source, 'config.json'), 'utf8'))
+    } catch {}
+    delete config.credsStore
+    delete config.credHelpers
+    await writeFile(join(dir, 'config.json'), JSON.stringify(config, null, 2), { mode: 0o600 })
+    for (const name of await readdir(source).catch(() => []))
+      if (name !== 'config.json') await symlink(join(source, name), join(dir, name))
+    return dir
+  },
+  remove: (path) => rm(path, { recursive: true, force: true }),
   capture(cmd, args, env = {}) {
     return new Promise((resolve, reject) => {
       const child = spawn(cmd, args, {
@@ -274,9 +339,7 @@ export async function main(argv, io = system) {
     throw Error('Release tag v' + target + ' was not found. Nothing was changed.')
   }
   io.log('Downloading the ' + target + ' images (the current version keeps running)…')
-  await io.run('docker', ['compose', 'pull', '--quiet', 'migrate', 'web', 'worker', 'git'], {
-    DEVDRIVE_VERSION: target,
-  })
+  await pullImages(io, target)
 
   const previousCommit = (await io.capture('git', ['rev-parse', 'HEAD'])).trim()
   let stopped = false
