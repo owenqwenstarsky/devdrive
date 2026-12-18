@@ -82,7 +82,7 @@ Sites, their drafts and versions are stored in PostgreSQL, so `scripts/backup` i
 
 ## Troubleshooting
 
-- **New doesn't offer Site:** Sites are turned off, the open folder is a mounted folder, or `SITES_URL` is unset, isn't a bare `https://host` origin, or has the same origin as `PUBLIC_URL`. Administration → Sites shows setup steps when the server has no usable address. Recreate the web service after changing `.env` (`docker compose up -d`).
+- **New doesn't offer Site:** Sites are turned off, the open folder is a mounted folder, or `SITES_URL` is unset, isn't a bare `http://host` or `https://host` origin, or has the same origin as `PUBLIC_URL`. Administration → Sites shows setup steps when the server has no usable address. Recreate the web service after changing `.env` (`docker compose up -d`).
 - **The address doesn't resolve or connect:** check `tailscale serve status`, that the host is tagged and approved on the Services page, that the client is v1.86.0 or later, and that your grant covers the viewer. Linux clients older than v1.94 may need `sudo tailscale set --accept-routes` to reach Services.
 - **Certificate errors:** HTTPS certificates must be turned on for the tailnet. The first request can take a few seconds while Tailscale issues the certificate.
 - **Every site is a 404:** Sites are turned off in Administration → Sites, or the site isn't published or is in trash (check the folders above it too). `docker compose ps sites` should show the service as healthy.
