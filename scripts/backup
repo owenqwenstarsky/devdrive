@@ -9,16 +9,21 @@ docker compose stop -t 120 web worker git
 # Archives a service's directory through its existing container, with the image that container
 # already runs. compose.yaml may name an image this machine doesn't have yet: a release that isn't
 # pulled, or `latest` on an install that was built from source. Without a container, start one.
+# Arguments after the directory go to tar, such as --exclude.
 archive() {
-  id=$(docker compose ps -aq "$1" | head -n 1)
+  service=$1
+  dir=$2
+  shift 2
+  id=$(docker compose ps -aq "$service" | head -n 1)
   if [ -n "$id" ]; then
-    docker run --rm --volumes-from "$id" "$(docker inspect -f '{{.Image}}' "$id")" tar -C "$2" -cf - .
+    docker run --rm --volumes-from "$id" "$(docker inspect -f '{{.Image}}' "$id")" tar -C "$dir" "$@" -cf - .
   else
-    docker compose run --rm --no-deps -T "$1" tar -C "$2" -cf - .
+    docker compose run --rm --no-deps -T "$service" tar -C "$dir" "$@" -cf - .
   fi
 }
 docker compose exec -T db pg_dump -U drive -Fc drive > "$out/db.dump"
-archive worker /data/files > "$out/files.tar"
+# Videos' partial downloads and staging files are left out; they're rebuilt by downloading again.
+archive worker /data/files --exclude=./.youtube/work --exclude=./.youtube/tmp > "$out/files.tar"
 archive git /data/git > "$out/git.tar"
 docker compose images > "$out/images.txt"
 cp packages/database/prisma/schema.prisma "$out/schema.prisma"

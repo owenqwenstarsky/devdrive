@@ -10,6 +10,8 @@ import { rpc, complete } from '../../../packages/domain/src/git'
 import { expire, isMountJob, run as runMount, supervise, watchers } from './mounts'
 import { runTransfer } from '../../../packages/storage/src/crossing'
 import { pruneAgentClients } from '../../../packages/auth/src/agents'
+import { realDeps } from './youtube/deps'
+import { startYoutube } from './youtube/loop'
 const day = 86400000
 async function enqueue(tx: Tx, type: string, key: string) {
   await tx.job.upsert({ where: { type_key: { type, key } }, create: { type, key }, update: {} })
@@ -62,11 +64,12 @@ export async function cleanup() {
   })
 }
 // Lease and run the next due job. Returns false when no job is due. Failed jobs retry with
-// exponential backoff and are marked failed after the sixth attempt.
+// exponential backoff and are marked failed after the sixth attempt. YouTube jobs (`yt-*`) belong to
+// the YouTube loop, which holds them while YouTube work is paused.
 export async function tick() {
   const job = await write(async (tx) => {
     const candidate = await tx.job.findFirst({
-      where: { failed: false, due: { lte: new Date() } },
+      where: { failed: false, due: { lte: new Date() }, NOT: { type: { startsWith: 'yt-' } } },
       orderBy: { due: 'asc' },
     })
     if (!candidate) return
@@ -109,12 +112,13 @@ export async function tick() {
   return true
 }
 // The worker loop: cleanup at most once a minute, mount supervision every 30 seconds, jobs until
-// SIGTERM, then close watchers and disconnect.
+// SIGTERM, then stop the YouTube loop (see youtube/loop.ts), close watchers and disconnect.
 export async function run() {
   let stop = false,
     last = 0,
     watched = 0
   process.on('SIGTERM', () => (stop = true))
+  const stopYoutube = startYoutube(realDeps())
   while (!stop) {
     try {
       if (Date.now() - last > 60000) {
@@ -131,6 +135,7 @@ export async function run() {
       await sleep(5000)
     }
   }
+  await stopYoutube()
   watchers.close()
   await db.$disconnect()
 }

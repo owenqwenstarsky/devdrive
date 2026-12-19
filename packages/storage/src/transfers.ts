@@ -28,7 +28,8 @@ import { record, settle } from './operations'
 import { trash } from './trash'
 import { replace } from './versions'
 
-const staging = (base: string, id: string) => {
+/** Where an upload into a mounted folder is staged before it's placed. */
+export const staging = (base: string, id: string) => {
   check(/^[a-f0-9-]{36}$/.test(id), 'Invalid upload', 400)
   return join(base, RESERVED, 'uploads', id + '.part')
 }

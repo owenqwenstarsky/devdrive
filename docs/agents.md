@@ -1,6 +1,6 @@
 # AI agents
 
-DevDrive has an MCP server, so coding agents such as Claude Code and Codex can work with your drive. An agent can find, read and search your files. If you allow it, it can also change files, share them, and draft and publish [sites](#sites). It acts as you, with your access, and only after you approve it in DevDrive.
+DevDrive has an MCP server, so coding agents such as Claude Code and Codex can work with your drive. An agent can find, read and search your files. If you allow it, it can also change files, share them, draft and publish [sites](#sites), and archive [YouTube videos](#videos). It acts as you, with your access, and only after you approve it in DevDrive.
 
 The server is at `<PUBLIC_URL>/mcp` and uses Streamable HTTP. Agents sign in with OAuth, so they never see your password and you can disconnect each one on its own.
 
@@ -112,6 +112,20 @@ A draft has one current text and no history, so DevDrive stops you and an agent 
 
 The site's versions list shows who published each version, for example "ann via Claude Code".
 
+## Videos
+
+While [Videos](self-hosting/youtube.md) is turned on, agents can work with your YouTube archive. They see the same videos you see in Videos: ones you archived, and ones others archived into folders shared with you.
+
+| Access | Tools |
+| --- | --- |
+| `drive.read` | `search_videos` (by words in titles, descriptions and transcripts, by channel, or the latest archived), `get_video` (details, chapters and the transcript with timestamps, in pages of 200 lines) |
+| `drive.write` | `archive_youtube` (archive a video, or follow a channel or playlist, with the same choices as **Add** in Videos) |
+
+- **Transcripts come from saved subtitles.** `get_video` prefers written subtitles to automatic captions. A video archived without subtitles has no transcript.
+- **Archiving uses your storage.** Downloads run in the background into your library folder, or the `folder` the agent names, and appear in **Videos → Downloads**, marked as made through the agent. The server tells agents to archive only what you ask for.
+- **Each video is a file.** An archived video is also a file in your drive, so the file tools can find, read the details of, move and share it. Agents can't remove videos from your archive; use **Remove** in Videos.
+- **Videos turned off.** When an administrator turns Videos off, agents don't see these tools.
+
 ## Keeping changes safe
 
 - **Nothing an agent does to your files is permanent.** Changing content makes a new version, and the replaced content stays in version history. Trash can be restored, and agents can't empty it or delete anything permanently. Site drafts are the exception: they have no history, so a replaced draft is gone unless it was published (see [Drafts edited by you and an agent](#drafts-edited-by-you-and-an-agent)).
@@ -128,6 +142,7 @@ The site's versions list shows who published each version, for example "ann via 
 - `read_sheet` returns up to 10,000 cells at a time.
 - A site can be up to 2,000,000 bytes, as in the app. `get_site` and `read_site_version` return up to 2,000 lines (256 KB) at a time.
 - Public links made by agents last 24 hours.
+- `get_video` returns up to 1,000 transcript lines at a time (200 by default).
 
 ## Staying signed in and disconnecting
 

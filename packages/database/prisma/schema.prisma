@@ -201,6 +201,8 @@ model Instance {
   agents    Boolean @default(true)
   /// Sites are published only while this is on and SITES_URL is set.
   sites     Boolean @default(true)
+  /// People may archive YouTube videos (the Videos section). Administrators can turn this off.
+  youtube   Boolean @default(true)
 }
 
 model Invitation {
@@ -338,7 +340,7 @@ model Release {
 }
 
 model QueueEntry {
-  id          Int     @id @default(autoincrement())
+  id          Int       @id @default(autoincrement())
   item        String
   number      Int
   author      String
@@ -726,4 +728,265 @@ model SiteVersion {
   target  Site     @relation(fields: [site], references: [id], onDelete: Cascade)
 
   @@id([site, number])
+}
+
+// YouTube archive (docs/youtube-archive-plan.md). Archived videos are ordinary Drive files of kind
+// 'file'; these tables hold what YouTube knows about them, people's subscriptions (sources), their
+// copies of each video and where they stopped watching. Channel, video, playlist and asset rows are
+// public metadata shared by everyone who archives the same thing.
+
+/// Server-wide YouTube settings and downloader state (one row, id 1).
+model YoutubeConfig {
+  id            Int       @id @default(1)
+  /// Downloads running at once.
+  concurrency   Int       @default(2)
+  /// Random pause between downloads, in seconds, between pauseMin and pauseMax.
+  pauseMin      Int       @default(5)
+  pauseMax      Int       @default(20)
+  /// Seconds yt-dlp waits between requests during extraction.
+  requestPause  Float     @default(1)
+  /// Download speed limit passed to yt-dlp, such as "8M". Null is unlimited.
+  rateLimit     String?
+  maxBytes      BigInt    @default(21474836480)
+  maxSeconds    Int       @default(43200)
+  /// Downloads per 24 hours across the server. 0 is unlimited.
+  dailyLimit    Int       @default(0)
+  /// Install new stable yt-dlp releases once their signature checks out.
+  autoUpdate    Boolean   @default(true)
+  /// Administrator pause of all YouTube work.
+  paused        Boolean   @default(false)
+  /// Automatic backoff after YouTube asked for bot confirmation or limited requests.
+  pausedUntil   DateTime?
+  pauseReason   String?
+  backoffLevel  Int       @default(0)
+  /// Netscape cookie file an administrator uploaded, for age-restricted and members-only videos and
+  /// bot checks. Never sent back by any API; the worker gives each yt-dlp run a temporary copy.
+  cookies       String?
+  /// When the administrator uploaded the cookie file, and how many cookies it holds.
+  cookiesAt     DateTime?
+  cookieCount   Int       @default(0)
+  toolVersion   String?
+  toolChecked   DateTime?
+  toolError     String?
+  /// ffmpeg's version and the JavaScript runtime yt-dlp uses, as the worker last saw them.
+  ffmpegVersion String?
+  runtime       String?
+}
+
+/// A stored thumbnail, channel image, subtitle file, info.json or comment list, kept in
+/// BLOB_ROOT/.youtube/assets/<id>. Assets never change after they are written.
+model YoutubeAsset {
+  id      String   @id @default(uuid())
+  type    String
+  bytes   Int
+  created DateTime @default(now())
+}
+
+model YoutubeChannel {
+  /// UC… channel id.
+  id          String   @id
+  handle      String?
+  title       String
+  description String   @default("")
+  subscribers BigInt?
+  avatar      String?
+  banner      String?
+  refreshed   DateTime @default(now())
+}
+
+model YoutubeVideo {
+  /// 11-character video id.
+  id           String            @id
+  channel      String?
+  /// Channel title as listed, for videos whose channel hasn't been fetched.
+  channelName  String            @default("")
+  title        String
+  description  String            @default("")
+  /// Upload time: approximate (from a listing) until the video is probed.
+  published    DateTime?
+  approximate  Boolean           @default(true)
+  duration     Int?
+  /// video, short or live
+  kind         String            @default("video")
+  liveStatus   String?
+  views        BigInt?
+  likes        BigInt?
+  tags         String[]          @default([])
+  /// [{ start, end, title }] in seconds.
+  chapters     Json?
+  /// SponsorBlock segments: [{ start, end, category }] in seconds.
+  sponsor      Json?
+  thumbSmall   String?
+  thumb        String?
+  info         String?
+  comments     String?
+  /// public, unlisted, private, removed or unavailable
+  availability String            @default("public")
+  /// When DevDrive first noticed the video was no longer on YouTube.
+  goneSince    DateTime?
+  checked      DateTime?
+  created      DateTime          @default(now())
+  subtitles    YoutubeSubtitle[]
+
+  @@index([channel, published])
+}
+
+model YoutubeSubtitle {
+  video  String
+  lang   String
+  auto   Boolean
+  name   String
+  /// Original WebVTT asset, and the cleaned cues the player and transcript use.
+  key    String
+  clean  String
+  target YoutubeVideo @relation(fields: [video], references: [id], onDelete: Cascade)
+
+  @@id([video, lang, auto])
+}
+
+model YoutubePlaylist {
+  id          String   @id
+  channel     String?
+  title       String
+  description String   @default("")
+  refreshed   DateTime @default(now())
+}
+
+model YoutubePlaylistEntry {
+  playlist String
+  video    String
+  position Int
+  removed  DateTime?
+
+  @@id([playlist, video])
+  @@index([playlist, position])
+}
+
+/// A person's subscription to a channel or playlist.
+model YoutubeSource {
+  id          String    @id @default(uuid())
+  owner       String
+  /// channel or playlist
+  kind        String
+  /// UC… channel id or playlist id. Null until the worker resolves the link.
+  remote      String?
+  /// Canonical URL built from the link that was pasted.
+  input       String
+  title       String    @default("")
+  /// Destination folder item. Null saves to the library folder.
+  folder      String?
+  /// Channel tabs included: videos, shorts, streams.
+  tabs        String[]  @default(["videos", "streams"])
+  /// Existing videos to download: all, since, latest or none.
+  backfill    String    @default("none")
+  since       DateTime?
+  latest      Int?
+  /// Download new uploads as they appear.
+  follow      Boolean   @default(true)
+  preset      String    @default("compatible")
+  height      Int       @default(1080)
+  /// Subtitle languages. Empty uses the library setting.
+  subLangs    String[]  @default([])
+  autoSubs    Boolean   @default(true)
+  comments    Boolean   @default(false)
+  sponsor     Boolean   @default(false)
+  include     String?
+  exclude     String?
+  minSeconds  Int?
+  maxSeconds  Int?
+  keepLatest  Int?
+  keepDays    Int?
+  watchedDays Int?
+  /// Minutes between checks for new uploads.
+  interval    Int       @default(180)
+  paused      Boolean   @default(false)
+  /// resolving, ready or error
+  state       String    @default("resolving")
+  error       String?
+  /// Approximate number of videos found by the last full listing.
+  count       Int       @default(0)
+  checked     DateTime?
+  fullChecked DateTime?
+  due         DateTime  @default(now())
+  created     DateTime  @default(now())
+
+  @@unique([owner, kind, remote])
+  @@index([owner])
+  @@index([due])
+}
+
+/// One person's copy of one video. state: listed, queued, downloading, done, failed, ignored, deleted.
+model YoutubeCopy {
+  id       String    @id @default(uuid())
+  owner    String
+  video    String
+  /// Source that found it; null for videos archived one at a time.
+  source   String?
+  /// Destination folder, resolved when the copy is queued.
+  folder   String?
+  /// The Drive file, once archived, and the mounted folder it's in (null for My Drive).
+  item     String?
+  mount    String?
+  state    String    @default("listed")
+  /// 2 one-off, 1 new upload, 0 backfill. Higher runs first.
+  priority Int       @default(0)
+  preset   String    @default("compatible")
+  height   Int       @default(1080)
+  /// Download phase and progress while downloading. Never written to the change feed.
+  phase    String?
+  progress Float?
+  speed    Float?
+  eta      Int?
+  bytes    BigInt?
+  width    Int?
+  heightPx Int?
+  vcodec   String?
+  acodec   String?
+  error    String?
+  /// Readable failure class, such as private or too_large.
+  reason   String?
+  attempts Int       @default(0)
+  due      DateTime  @default(now())
+  lease    String?
+  queued   DateTime?
+  finished DateTime?
+  created  DateTime  @default(now())
+
+  @@unique([owner, video])
+  @@index([state, priority, due])
+  @@index([item])
+  @@index([source, state])
+  @@index([owner, state])
+  @@index([mount])
+}
+
+/// Where a person stopped watching a video, and whether they finished it.
+model YoutubeProgress {
+  user     String
+  video    String
+  position Float
+  duration Float
+  watched  Boolean  @default(false)
+  updated  DateTime @updatedAt
+
+  @@id([user, video])
+  @@index([user, updated])
+}
+
+/// A person's library preferences and download pause.
+model YoutubeSettings {
+  user      String   @id
+  /// Library root folder item. Null creates My Drive/YouTube on first use.
+  folder    String?
+  preset    String   @default("compatible")
+  height    Int      @default(1080)
+  subLangs  String[] @default(["en"])
+  autoSubs  Boolean  @default(true)
+  autoplay  Boolean  @default(true)
+  /// SponsorBlock in the player: off, mark or skip.
+  sponsor   String   @default("off")
+  /// Percent watched at which a video counts as watched.
+  watchedAt Int      @default(92)
+  /// The person paused their own downloads.
+  paused    Boolean  @default(false)
 }

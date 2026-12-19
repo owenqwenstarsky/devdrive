@@ -66,6 +66,10 @@ vi.mock('../../../packages/domain/src/mounts', () => ({
 vi.mock('../../../packages/domain/src/sites', () => ({
   siteCommand: vi.fn(async (_user: unknown, body: unknown) => ({ site: body })),
 }))
+vi.mock('../../../packages/domain/src/youtube', () => ({
+  videoCommand: vi.fn(async (_user: unknown, body: unknown) => ({ video: body })),
+  videoAsset: vi.fn(async (_user: unknown, id: string) => new Response('asset ' + id)),
+}))
 vi.mock('../../../packages/storage/src/local', async () => {
   const { Fault } = await import('../../../packages/domain/src/policy')
   return {
@@ -87,6 +91,7 @@ const storage = {
 }
 const mounts = await import('../../../packages/domain/src/mounts')
 const sites = await import('../../../packages/domain/src/sites')
+const videos = await import('../../../packages/domain/src/youtube')
 const route = await import('../app/api/v1/[...path]/route')
 
 const ORIGIN = { origin: 'https://drive.example' }
@@ -206,6 +211,24 @@ describe('mounted folders', () => {
     h.user = new Fault('Sign in', 401)
     expect((await call('POST', 'sites', { op: 'list' })).status).toBe(401)
     expect(sites.siteCommand).not.toHaveBeenCalled()
+  })
+
+  test('video commands and assets need a session; commands need the same origin', async () => {
+    expect(await (await call('POST', 'videos', { op: 'home' })).json()).toEqual({
+      video: { op: 'home' },
+    })
+    expect(videos.videoCommand).toHaveBeenCalledWith({ id: 'u1' }, { op: 'home' })
+    expect(await (await call('GET', 'video-assets/abc')).text()).toBe('asset abc')
+    expect(videos.videoAsset).toHaveBeenCalledWith({ id: 'u1' }, 'abc')
+    // An asset needs an id.
+    expect((await call('GET', 'video-assets')).status).toBe(404)
+    vi.mocked(videos.videoCommand).mockClear()
+    const foreign = await call('POST', 'videos', { op: 'home' }, { origin: 'https://evil.example' })
+    expect(foreign.status).toBe(403)
+    h.user = new Fault('Sign in', 401)
+    expect((await call('POST', 'videos', { op: 'home' })).status).toBe(401)
+    expect((await call('GET', 'video-assets/abc')).status).toBe(401)
+    expect(videos.videoCommand).not.toHaveBeenCalled()
   })
 })
 

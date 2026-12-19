@@ -69,6 +69,8 @@ beforeEach(() => {
 
 describe('discovery', () => {
   test('every read tool is listed, read-only and closed-world, with the server’s instructions', async () => {
+    // With Videos off; videos.test.ts covers its tools and paragraph.
+    await memory.db.instance.update({ where: { id: 1 }, data: { youtube: false } })
     const { body } = await rpc('editor', 'tools/list', {})
     const all = body.result.tools as { name: string; annotations: Record<string, boolean> }[]
     // Write and share tools are listed too (write.test.ts); they're not read-only.

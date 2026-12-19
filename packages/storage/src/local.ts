@@ -164,8 +164,10 @@ export async function download(user: string, id: string, r: Request) {
 }
 const types: Record<string, string> = {
   mp4: 'video/mp4',
+  m4v: 'video/mp4',
   webm: 'video/webm',
   mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
   wav: 'audio/wav',
   png: 'image/png',
   jpg: 'image/jpeg',

@@ -11,6 +11,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 - [Mounted folders](docs/self-hosting/mounted-folders.md)
 - [AI agents](docs/agents.md): connect Claude Code, Codex and other MCP clients to your drive and sites
 - [Sites](docs/self-hosting/sites.md): publish Markdown and HTML pages to your tailnet
+- [Videos](docs/self-hosting/youtube.md): archive YouTube videos, channels and playlists into your drive and watch them there
 - [Upgrades](docs/self-hosting/upgrades.md): `scripts/update` installs the newest release, and the desktop app updates itself
 - [Troubleshooting](docs/self-hosting/troubleshooting.md)
 - [Desktop packaging](docs/desktop.md)
@@ -19,6 +20,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 - [AI agents plan](docs/agents-mcp-plan.md)
 - [Sites plan](docs/sites-plan.md)
 - [Sites for AI agents plan](docs/agents-sites-plan.md)
+- [YouTube archive plan](docs/youtube-archive-plan.md)
 - [Coverage and remaining work](docs/status.md)
 
 ## Source map
@@ -27,7 +29,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 | --- | --- |
 | apps/web | Next.js entry, API handlers and streaming Git gateway |
 | apps/git | Git RPC, SSH and bare repository storage |
-| apps/worker | Preview indexing, cleanup, merge recovery and mounted-folder reconciliation |
+| apps/worker | Preview indexing, cleanup, merge recovery, mounted-folder reconciliation and YouTube downloads |
 | apps/sites | Read-only server for published sites, exposed as a Tailscale Service |
 | apps/desktop | Packaged renderer, OAuth loopback, credential vault, filesystem and agent setup |
 | packages/database | Prisma schema, SQL migrations and write serialization |
@@ -36,6 +38,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 | packages/contracts, features, ui | Shared API, screens, components and artwork |
 | packages/editors, sync | Native document formats, calculation and sync planning |
 | packages/sites | Site rendering, sandbox headers and limits shared by the server, sites service and UI |
+| packages/youtube | YouTube link parsing, yt-dlp arguments and output, subtitles, error classes and archive rules |
 
 For local code work use Node 24 and pnpm 10.34.5 at the root. Install with `pnpm install --frozen-lockfile --ignore-scripts`, then `pnpm generate`. Schema changes require regenerating the client. Run `pnpm check`, `pnpm lint`, `pnpm format:check` and `pnpm test`, or `pnpm test:coverage` for an HTML report in `coverage/`. No database or running server is needed for these checks. The test suite substitutes memory adapters for storage, authentication and Git operations.
 

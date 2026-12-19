@@ -52,6 +52,28 @@ describe('mounted search indexing', () => {
     await browse(user('admin'), m.item, new URLSearchParams())
     expect(await work()).toBe(0)
   })
+  test('an archived YouTube video indexes what is known about it, not its bytes', async () => {
+    fs.file(lib + '/clip.mp4', 'binary video')
+    const m = await register()
+    await browse(user('admin'), m.item, new URLSearchParams())
+    const x = memory.tables.item.find((i) => i.name === 'clip.mp4')!
+    memory.tables.youtubeVideo.push({
+      id: 'a'.repeat(11),
+      title: 'A talk',
+      channelName: 'Speaker',
+      tags: [],
+      description: '',
+    } as never)
+    memory.tables.youtubeCopy.push({
+      id: 'c1',
+      owner: 'admin',
+      video: 'a'.repeat(11),
+      state: 'done',
+      item: x.id,
+    } as never)
+    await run('mount-index', m.id + ':' + x.id + ':' + x.head)
+    expect(text('clip.mp4')).toBe('A talk\nSpeaker')
+  })
   test('a change on the host is indexed again; stale or offline work is skipped', async () => {
     const m = await register()
     await browse(user('admin'), m.item, new URLSearchParams())

@@ -37,6 +37,7 @@ import {
   Info,
   Globe,
   ExternalLink,
+  MonitorPlay,
 } from 'lucide-react'
 import type { DragEvent, ReactNode } from 'react'
 import {
@@ -873,6 +874,7 @@ export function Drive({
                     {x.name}
                   </button>
                   {x.star && <Star className="favorite" fill="currentColor" aria-label="Starred" />}
+                  {x.video && <MonitorPlay className="state" aria-label="Archived YouTube video" />}
                   {isRoot(x) && !mountOf(x)?.writable && (
                     <Lock className="state" aria-label="Read-only" />
                   )}

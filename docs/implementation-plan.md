@@ -93,6 +93,12 @@ Administrators expose host directories configured as named MOUNT_ROOTS to all ad
 
 **Acceptance** — In-memory database and filesystem doubles cover roles, revocation, read-only enforcement, traversal and link escapes, reserved paths, overlapping roots, replacement files, conflicts, failed trash moves, restore, retention, disconnection, unexpected filesystems, reconnection without mass deletion, pagination and bounded background work. Host filesystem, watcher and container behavior remain a separate gate.
 
+### 9. Videos (YouTube archive)
+
+People archive YouTube videos, channels and playlists into their drive and watch them in a Videos section. Archived videos are ordinary Drive files; metadata, subtitles and thumbnails live in their own tables and an asset store, and the worker downloads in a separate loop. The design, its phases and the deviations made while building it are in [the YouTube archive plan](youtube-archive-plan.md), and operations are documented in [youtube.md](self-hosting/youtube.md).
+
+**Acceptance** — In-memory doubles cover link parsing, argument building, error classes, subtitle cleanup, queueing and leases, imports into managed and mounted storage, visibility through sharing, retention, the tool updater's signature and checksum checks, the API, the agent tools and the UI. Running yt-dlp, ffmpeg and YouTube, and building the worker image, remain a separate gate.
+
 ## Data model and invariants
 
 | Prisma entities | Ownership and integrity |

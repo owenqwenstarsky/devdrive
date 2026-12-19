@@ -11,6 +11,7 @@ import { browse, manage, publicFile } from '../../../../../../packages/domain/sr
 import { serverVersion, updateChecker } from '../../../../../../packages/domain/src/updates'
 import { siteCommand } from '../../../../../../packages/domain/src/sites'
 import { sitesUrl } from '../../../../../../packages/domain/src/sitesConfig'
+import { videoAsset, videoCommand } from '../../../../../../packages/domain/src/youtube'
 
 // Uses node:fs, Prisma and per-request auth: never cache or prerender.
 export const dynamic = 'force-dynamic'
@@ -71,6 +72,8 @@ async function handle(r: Request) {
         return json({ ...(await consentClient(client)), sites: sitesUrl() !== null })
       }
       if (route === 'browse' && id) return json(await browse(user, id, url.searchParams))
+      // Thumbnails, subtitles and saved comments of archived videos.
+      if (route === 'video-assets' && id) return await videoAsset(user, id)
       if (['items', 'search', 'changes'].includes(route)) return json(await list(user, url.searchParams))
     }
     if (route === 'uploads' && id)
@@ -80,6 +83,7 @@ async function handle(r: Request) {
     if (route === 'git') return json(await gitAction(user.id, await body()))
     if (route === 'mounts') return json(await manage(user, await body()))
     if (route === 'sites') return json(await siteCommand(user, await body()))
+    if (route === 'videos') return json(await videoCommand(user, await body()))
     if (['items', 'shares'].includes(route)) return json(await command(user, await body()))
     throw new Fault('Unknown route', 404)
   } catch (e) {

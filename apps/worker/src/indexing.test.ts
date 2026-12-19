@@ -43,6 +43,8 @@ vi.mock('node:fs/promises', () => ({
     }
   },
 }))
+const video = vi.hoisted(() => ({ text: null as string | null }))
+vi.mock('./youtube/text', () => ({ videoText: async () => video.text }))
 vi.mock('../../../packages/storage/src/local', () => ({
   entries: async () => ['a.txt', 'b/c.md'],
   file: (key: string) => '/nonexistent/' + key,
@@ -51,6 +53,7 @@ vi.mock('../../../packages/storage/src/local', () => ({
 beforeEach(() => {
   state.upserts = []
   state.head = 1
+  video.text = null
 })
 const index = async (body: string | null, key: string | null = null, name = 'x') => {
   state.rev = { body, key, target: { head: 1, name } }
@@ -136,6 +139,13 @@ test('a file that cannot be read fails the job', async () => {
 test('other binary files index as empty without being read', async () => {
   disk.opened = []
   expect(await index(null, 'k', 'photo.png')).toBe('')
+  expect(disk.opened).toEqual([])
+})
+
+test('an archived YouTube video indexes what is known about it instead of its bytes', async () => {
+  disk.opened = []
+  video.text = 'Title\nChannel\nwhat was said'
+  expect(await index(null, 'k', 'clip.mp4')).toBe('Title\nChannel\nwhat was said')
   expect(disk.opened).toEqual([])
 })
 

@@ -16,6 +16,7 @@ import {
   Globe,
   Mail,
   Monitor,
+  MonitorPlay,
   Pause,
   Play,
   RefreshCw,
@@ -49,6 +50,7 @@ import { MountSettings } from './mounts/MountSettings'
 import { AgentsSettings } from './agents/AgentsSettings'
 import { MountSync } from './mounts/MountSync'
 import { AdminSites } from './sites/AdminSites'
+import { AdminVideos } from './videos/AdminVideos'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null; admin?: boolean }[]
   events: { created: string; action: string; actor: string }[]
@@ -78,6 +80,11 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     lede: 'Markdown and HTML pages people publish to your tailnet.',
     Icon: Globe,
   },
+  videos: {
+    title: 'Videos',
+    lede: 'Archiving YouTube videos, channels and playlists into people’s drives.',
+    Icon: MonitorPlay,
+  },
   backups: {
     title: 'Backups',
     lede: 'Protect your data with regular off-server backups.',
@@ -105,7 +112,7 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: Bot,
   },
 }
-const adminTabs = ['instance', 'users', 'storage', 'git', 'sites', 'backups', 'logs']
+const adminTabs = ['instance', 'users', 'storage', 'git', 'sites', 'videos', 'backups', 'logs']
 /** Readable names for audit actions. Unknown actions show their code. */
 export const actionLabels: Record<string, string> = {
   invite: 'Created an invitation',
@@ -723,6 +730,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
               </section>
             ) : tab === 'sites' ? (
               <AdminSites s={s} run={run} refresh={refresh} />
+            ) : tab === 'videos' ? (
+              <AdminVideos s={s} run={run} refresh={refresh} />
             ) : tab === 'git' ? (
               <section className="card">
                 <div className="card-head">

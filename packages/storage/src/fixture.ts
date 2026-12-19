@@ -32,6 +32,7 @@ export function setup() {
     retention: 30,
     banner: '',
     sites: true,
+    youtube: true,
   })
   return fs
 }
