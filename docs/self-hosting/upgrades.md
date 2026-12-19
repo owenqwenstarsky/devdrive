@@ -69,3 +69,12 @@ Migration `0008_sites` adds the `Site` and `SiteVersion` tables and an `Instance
 Migration `0011_sites_as_items` makes every site an item in its owner's files. For each existing site it adds an item with the same id at the top of the owner's My Drive, named after the site's title, with slashes and control characters replaced by `-`. It then links each site to its item, so deleting the item deletes the site, and drops the old `Site.title` column, because the item's name is now the title. Addresses, drafts, versions and what is live don't change. It's safe on a live install and needs no manual step. Sites in a mounted folder aren't possible, so the migration never touches mounts.
 
 Release 0.3 needs desktop apps from 0.3, and desktop apps from 0.3 need a 0.3 server, because the Sites page moved into All files and sites are now opened, created and trashed as items. Update the server and the desktop apps together; each warns while the other is too old. Rolling back to 0.2 after this migration means restoring the pre-update backup, as described above.
+
+## Videos (migration 0013)
+
+Migration `0013_youtube_archive` adds the tables behind [Videos](youtube.md) and an `Instance.youtube` column that defaults to on. It only adds things and changes no existing rows, so it's safe on a live install and needs no manual step.
+
+- Videos is on for everyone after the upgrade. Turn it off in **Administration → Videos** if you don't want it.
+- The worker image is larger, because it now includes ffmpeg and yt-dlp. The `sites` service reuses that image.
+- `compose.yaml` adds a `tools` volume for verified yt-dlp updates, and the `YOUTUBE_TOOL_UPDATES` setting. If you keep your own copy of `compose.yaml`, add both to the worker, or the worker keeps updates only until it's recreated. On servers that can't reach GitHub, set `YOUTUBE_TOOL_UPDATES=0` in `.env`.
+- Desktop apps of any version keep working: the Videos page appears only when the server reports it, and older apps simply don't show it.

@@ -14,6 +14,7 @@ import {
   LoaderCircle,
   Pencil,
   Trash2,
+  MonitorPlay,
 } from 'lucide-react'
 import { Code } from '../../../ui/src/Code'
 import { day, when } from '../../../ui/src/Parts'
@@ -22,6 +23,7 @@ import type { Open } from '../App'
 import { action, bytes, media, detail, upload, type Detail } from '../../../contracts/src/client'
 import { link } from '../drive/model'
 import { Comments, History } from './Discussion'
+import { VideoPreview } from '../videos/VideoPreview'
 import { backTarget } from '../../../editors/src/Editors'
 const icons = {
   folder: Folder,
@@ -42,7 +44,7 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
     ? 'image'
     : /^(mp4|webm)$/.test(ext)
       ? 'video'
-      : /^(mp3|wav)$/.test(ext)
+      : /^(mp3|wav|m4a)$/.test(ext)
         ? 'audio'
         : ext
   const reload = async () => set(await detail(x.id))
@@ -72,6 +74,11 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
           </small>
         </div>
         <div className="actions">
+          {x.video && s.videos?.enabled && (
+            <button className="primary" onClick={() => go('/videos/watch/' + x.video!.id)}>
+              <MonitorPlay /> Open in Videos
+            </button>
+          )}
           <a className="button" href={url + '&save'}>
             <Download /> Download
           </a>
@@ -91,6 +98,8 @@ export function Viewer({ x, s, go, refresh, run, share, back }: Open) {
         <div className="preview">
           {type === 'image' ? (
             <img src={url} alt={x.name} />
+          ) : x.video && s.videos?.enabled && (type === 'video' || type === 'audio') ? (
+            <VideoPreview id={x.video.id} src={url} audio={type === 'audio'} />
           ) : type === 'video' ? (
             <video controls src={url} />
           ) : type === 'audio' ? (

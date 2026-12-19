@@ -33,6 +33,7 @@ import {
   Info,
   Bug,
   ExternalLink,
+  MonitorPlay,
   type LucideIcon,
 } from 'lucide-react'
 import { createContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
@@ -57,9 +58,13 @@ const pageIcons = [Folder, GitBranch, Clock3, Star, Users, HardDrive, Trash2]
  * Drive items, so they're in All files rather than a page of their own.
  */
 export function pages(s: State) {
-  return views
+  const list = views
     .map((name, i) => ({ name, route: routes[i], Icon: pageIcons[i] }))
     .filter((p) => p.route !== 'mounts' || !!s.mounts?.length || s.me.admin)
+  // Videos (the YouTube archive) sits above Trash when the server has it turned on.
+  if (s.videos?.enabled)
+    list.splice(list.length - 1, 0, { name: 'Videos', route: 'videos', Icon: MonitorPlay })
+  return list
 }
 const kindNames: Record<string, string> = {
   folder: 'Folder',
@@ -278,6 +283,7 @@ function settingsPages(admin: boolean) {
       ['git', 'Git access'],
       ['backups', 'Backups'],
       ['logs', 'Logs and activity'],
+      ['videos', 'Videos and YouTube archiving'],
     ])
       pages.push({ name, url: '/admin/' + page, Icon: Settings, hint: 'Administration' })
   return pages

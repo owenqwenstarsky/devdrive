@@ -16,6 +16,11 @@ export async function purgeItem(tx: Tx, item: string, enqueue: (key: string) => 
   await tx.editorRoom.deleteMany({ where: { item } })
   await tx.preview.deleteMany({ where: { item } })
   await tx.shareLink.deleteMany({ where: { item } })
+  // An archived YouTube video whose file is purged is no longer archived, and isn't downloaded again.
+  await tx.youtubeCopy.updateMany({
+    where: { item },
+    data: { state: 'deleted', item: null, mount: null },
+  })
   await tx.item.delete({ where: { id: item } })
   await tx.change.create({ data: { action: 'purge', actor: 'worker', item } })
 }

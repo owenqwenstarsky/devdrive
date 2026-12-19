@@ -41,10 +41,10 @@ async function backup(env = {}) {
   return { calls, read }
 }
 
-it('archives volumes through the existing containers and their own images', async () => {
+it('archives volumes through the existing containers and their own images, without partial downloads', async () => {
   const { calls, read } = await backup({ DEVDRIVE_BACKUP_KEEP_STOPPED: '1' })
   expect(calls).toContain(
-    'run --rm --volumes-from worker-id sha256:worker-image tar -C /data/files -cf - .',
+    'run --rm --volumes-from worker-id sha256:worker-image tar -C /data/files --exclude=./.youtube/work --exclude=./.youtube/tmp -cf - .',
   )
   expect(calls).toContain('run --rm --volumes-from git-id sha256:git-image tar -C /data/git -cf - .')
   expect(calls.some((c) => c.startsWith('compose run'))).toBe(false)
@@ -58,7 +58,9 @@ it('archives volumes through the existing containers and their own images', asyn
 
 it('starts fresh containers when none exist, and restarts writers afterwards', async () => {
   const { calls, read } = await backup({ FAKE_NO_CONTAINERS: '1' })
-  expect(calls).toContain('compose run --rm --no-deps -T worker tar -C /data/files -cf - .')
+  expect(calls).toContain(
+    'compose run --rm --no-deps -T worker tar -C /data/files --exclude=./.youtube/work --exclude=./.youtube/tmp -cf - .',
+  )
   expect(calls).toContain('compose run --rm --no-deps -T git tar -C /data/git -cf - .')
   expect(await read('files.tar')).toBe('archive of /data/files')
   expect(calls.at(-1)).toBe('compose start git worker web')

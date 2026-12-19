@@ -23,6 +23,8 @@ export type Item = {
   repo?: 'work' | 'bare' | null
   /** Publishing state of a site (kind 'site'). Absent when the server has no sites address. */
   site?: ItemSite
+  /** Set when this file is an archived YouTube video: the video id, for opening it in Videos. */
+  video?: { id: string }
 }
 /** What Drive lists show about a site item. */
 export type ItemSite = Pick<SiteSummary, 'live' | 'changed' | 'address'>
@@ -133,6 +135,11 @@ export type State = {
    * the Sites section stays hidden there.
    */
   sites?: { url: string; enabled: boolean }
+  /**
+   * The Videos section (YouTube archive). Absent on servers without it, so older servers never show
+   * it; `enabled` is the administrator's switch.
+   */
+  videos?: { enabled: boolean }
   cursor: number
   next: string | null
 }

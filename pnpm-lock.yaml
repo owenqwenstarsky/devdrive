@@ -190,6 +190,8 @@ importers:
 
   packages/ui: {}
 
+  packages/youtube: {}
+
 packages:
 
   '@babel/helper-string-parser@7.29.20':

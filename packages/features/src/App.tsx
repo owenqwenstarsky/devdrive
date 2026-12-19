@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { FileQuestion, LoaderCircle, RotateCcw, UserPlus } from 'lucide-react'
+import { FileQuestion, LoaderCircle, MonitorPlay, RotateCcw, UserPlus } from 'lucide-react'
 import {
   action,
   browse,
@@ -26,6 +26,7 @@ import { Editors } from '../../editors/src/Editors'
 import { Settings } from './Settings'
 import { Consent, signInFailure } from './Consent'
 import { Sites } from './sites/Sites'
+import { Videos } from './videos/Videos'
 export type Props = {
   s: State
   go: (url: string) => void
@@ -54,7 +55,7 @@ export const roleLabels: Record<Role, string> = {
 }
 export type Open = Props & { x: Item }
 /** Views whose second path part names one of their own pages or records, never a Drive item. */
-const pageViews = ['admin', 'settings', 'sites']
+const pageViews = ['admin', 'settings', 'sites', 'videos']
 /**
  * Reads an invitation link (`/join#code=…&email=…`). The code travels in the fragment, which
  * browsers never send to the server or write to its logs.
@@ -534,6 +535,17 @@ export default function App() {
           <Sites {...props} back={lastDrive.current} key={id} />
         ) : (
           <main />
+        )
+      ) : view === 'videos' ? (
+        s.videos?.enabled ? (
+          <Videos {...props} />
+        ) : (
+          <main>
+            <Empty icon={MonitorPlay} title="Videos are turned off">
+              <p>An administrator can turn on YouTube archiving in Administration → Videos.</p>
+              <button onClick={() => go('/files')}>Back to all files</button>
+            </Empty>
+          </main>
         )
       ) : id && !x && pending === id ? (
         <main className="center">

@@ -82,6 +82,9 @@ vi.mock('./mounts', () => ({
 }))
 vi.mock('../../../packages/storage/src/crossing', () => ({ runTransfer: vi.fn(async () => false) }))
 vi.mock('../../../packages/auth/src/agents', () => ({ pruneAgentClients: vi.fn(async () => 0) }))
+const youtube = vi.hoisted(() => ({ stop: vi.fn(async () => {}) }))
+vi.mock('./youtube/deps', () => ({ realDeps: () => ({}) }))
+vi.mock('./youtube/loop', () => ({ startYoutube: vi.fn(() => youtube.stop) }))
 
 const { db, write } = await import('../../../packages/database/src/client')
 const { indexRevision } = await import('./indexing')
@@ -92,6 +95,7 @@ const { setTimeout: sleep } = await import('node:timers/promises')
 const mounts = await import('./mounts')
 const { runTransfer } = await import('../../../packages/storage/src/crossing')
 const { pruneAgentClients } = await import('../../../packages/auth/src/agents')
+const { startYoutube } = await import('./youtube/loop')
 const { cleanup, tick, run } = await import('./jobs')
 const calls = (name: string) => h.calls.filter(([n]) => n === name).map(([, args]) => args)
 
@@ -206,7 +210,10 @@ describe('tick', () => {
   test('returns false when no job is due', async () => {
     expect(await tick()).toBe(false)
     expect(calls('job.findFirst')).toEqual([
-      { where: { failed: false, due: { lte: new Date(NOW) } }, orderBy: { due: 'asc' } },
+      {
+        where: { failed: false, due: { lte: new Date(NOW) }, NOT: { type: { startsWith: 'yt-' } } },
+        orderBy: { due: 'asc' },
+      },
     ])
   })
 
@@ -312,6 +319,12 @@ describe('run', () => {
     expect(mounts.supervise).toHaveBeenCalledTimes(1)
     expect(mounts.watchers.close).toHaveBeenCalled()
     expect(db.$disconnect).toHaveBeenCalled()
+    // The YouTube loop runs beside the job loop and is stopped before disconnecting.
+    expect(startYoutube).toHaveBeenCalledTimes(1)
+    expect(youtube.stop).toHaveBeenCalledTimes(1)
+    expect(youtube.stop.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(db.$disconnect).mock.invocationCallOrder[0],
+    )
   })
 
   test('runs jobs back to back and cleans up at most once a minute', async () => {

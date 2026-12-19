@@ -55,10 +55,12 @@ const callAs = (tool: string, args: object, scopes: string[]) =>
   rpc('editor', 'tools/call', { name: tool, arguments: args }, scopes, tool)
 const stored = (id: string) => memory.tables.site.find((s) => s.id === id)!
 
-beforeEach(() => {
+beforeEach(async () => {
   reset()
   vi.stubEnv('PUBLIC_URL', 'https://drive.test')
   vi.stubEnv('SITES_URL', 'https://sites.test')
+  // Videos off, so the instructions are the Sites ones alone (videos.test.ts covers both).
+  await memory.db.instance.update({ where: { id: 1 }, data: { youtube: false } })
 })
 afterEach(() => vi.unstubAllEnvs())
 

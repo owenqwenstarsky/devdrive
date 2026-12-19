@@ -54,9 +54,13 @@ services:
     image: ghcr.io/owenqwenstarsky/devdrive-worker:${DEVDRIVE_VERSION:-latest}
     environment:
       <<: [*common, *mounts]
+      # Set to 0 on servers that can't reach GitHub (docs/self-hosting/youtube.md).
+      YOUTUBE_TOOL_UPDATES: ${YOUTUBE_TOOL_UPDATES:-1}
     depends_on: *deps
     volumes:
       - blobs:/data/files
+      # Verified yt-dlp updates for Videos. Rebuilt on its own, so it isn't backed up.
+      - tools:/data/tools
       # Mounted folders: keep these identical to the web service. Use :ro for read-only roots.
       # - /mnt/media:/mounts/media:ro
       # - /mnt/storage:/mounts/storage:rw
@@ -109,3 +113,4 @@ volumes:
   database:
   blobs:
   repositories:
+  tools:

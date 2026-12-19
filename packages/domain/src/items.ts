@@ -27,6 +27,7 @@ import { reviewCommand, reviewOps, toCommentInfo } from './review'
 import { liveCommand, liveOps, roomSignals } from './live'
 import { sitesUrl } from './sitesConfig'
 import { duplicateSite, siteStates, siteTitle } from './sites'
+import { videoMarkers } from './youtubeScope'
 const int32 = z.int().min(0).max(2147483647)
 const spec = z.object({
   op: z.string(),
@@ -104,9 +105,22 @@ export async function list(me: User, p: URLSearchParams) {
             sites,
           )
         : new Map()
+      // Archived YouTube videos carry their video id, so opening one plays it in Videos.
+      const videos = instance.youtube
+        ? await videoMarkers(
+            tx,
+            listed.items.filter((x) => x.kind === 'file').map((x) => x.id),
+          )
+        : new Map<string, string>()
       return {
         ...listed,
-        items: listed.items.map((x) => (states.has(x.id) ? { ...x, site: states.get(x.id) } : x)),
+        items: listed.items.map((x) => {
+          const extra = {
+            ...(states.has(x.id) && { site: states.get(x.id) }),
+            ...(videos.has(x.id) && { video: { id: videos.get(x.id)! } }),
+          }
+          return Object.keys(extra).length ? { ...x, ...extra } : x
+        }),
         me: { id, handle, admin, email },
         mounts: await mountsFor(tx, me),
         instance,
@@ -114,6 +128,7 @@ export async function list(me: User, p: URLSearchParams) {
         cursor,
         // Only servers with a sites address offer Sites; clients hide the section otherwise.
         ...(sites && { sites: { url: sites, enabled: instance.sites } }),
+        videos: { enabled: instance.youtube },
       }
     },
     { isolationLevel: 'RepeatableRead' },
