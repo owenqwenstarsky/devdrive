@@ -76,14 +76,19 @@ describe('running a CLI', () => {
   test('a terminal is a console window that is waited for', () => {
     const args = ['mcp', 'login', 'devdrive']
     const start = 'start "DevDrive sign-in" /wait '
+    const end = ' & call exit %^errorlevel%'
     expect(launchInTerminal(CLAUDE, args, env)).toEqual({
       file: CMD,
-      args: ['/d', '/s', '/v:off', '/c', `"${start}"${CLAUDE}" mcp login devdrive"`],
+      args: ['/d', '/s', '/v:off', '/c', `"${start}"${CLAUDE}" mcp login devdrive${end}"`],
       verbatim: true,
     })
     const script = NPM + '\\claude.cmd'
     expect(launchInTerminal(script, args, env).args.at(-1)).toBe(
-      `"${start}"${CMD}" /d /s /v:off /c ""${script}" mcp login devdrive""`,
+      `"${start}"${CMD}" /d /s /v:off /c ""${script}" mcp login devdrive"${end}"`,
+    )
+    // The first cmd.exe sees the path outside quotes, so it must not act on what is in it.
+    expect(launchInTerminal('C:\\a & (b)\\claude.cmd', args, env).args.at(-1)).toContain(
+      '/c ""C:\\a ^& ^(b^)\\claude.cmd" mcp',
     )
   })
 })
@@ -146,7 +151,11 @@ describe('Settings → Agents on Windows', () => {
     const lines = vi.mocked(system.start).mock.calls.map((c) => [c[0], c[1].at(-1), c[3]])
     expect(lines).toEqual([
       [CMD, `""${CODEX}" mcp login devdrive"`, true],
-      [CMD, `"start "DevDrive sign-in" /wait "${CLAUDE}" mcp login devdrive"`, true],
+      [
+        CMD,
+        `"start "DevDrive sign-in" /wait "${CLAUDE}" mcp login devdrive & call exit %^errorlevel%"`,
+        true,
+      ],
     ])
   })
   test('works from the usual places when the registry can’t be read', async () => {

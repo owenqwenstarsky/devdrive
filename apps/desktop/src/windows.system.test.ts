@@ -96,8 +96,12 @@ else process.exit(Number(REPORT_EXIT))
   test('a .cmd file signs in inside a real terminal, and its exit code comes back', async () => {
     const report = reporting('terminal-cmd', 3)
     const c = launchInTerminal(script('claude'), ['mcp', 'login', 'devdrive'], env)
-    expect((await start(c, report.env).done).code).toBe(3)
-    expect(report.read()).toMatchObject({ tty: true, args: ['mcp', 'login', 'devdrive'] })
+    const { code, output } = await start(c, report.env).done
+    expect({ code, output, ...(report.written() && report.read()) }).toMatchObject({
+      code: 3,
+      tty: true,
+      args: ['mcp', 'login', 'devdrive'],
+    })
   })
 
   test('so does an .exe file', async () => {
@@ -105,8 +109,12 @@ else process.exit(Number(REPORT_EXIT))
     // Node itself, reporting before it looks for a script called "mcp".
     const NODE_OPTIONS = '--require "' + join(root, 'report.cjs').replaceAll('\\', '/') + '"'
     const c = launchInTerminal(process.execPath, ['mcp', 'login', 'devdrive'], env)
-    expect((await start(c, { ...report.env, NODE_OPTIONS }).done).code).toBe(4)
-    expect(report.read()).toMatchObject({ tty: true, args: ['login', 'devdrive'] })
+    const { code, output } = await start(c, { ...report.env, NODE_OPTIONS }).done
+    expect({ code, output, ...(report.written() && report.read()) }).toMatchObject({
+      code: 4,
+      tty: true,
+      args: ['login', 'devdrive'],
+    })
   })
 
   test.each([

@@ -81,12 +81,22 @@ export function launch(file: string, args: string[], env: NodeJS.ProcessEnv): Co
 }
 /**
  * How to run a CLI that needs a terminal: in a console window of its own, which closes when the CLI
- * ends. `start /wait` passes on the exit code.
+ * ends. `start /wait` keeps its exit code only in ERRORLEVEL, so that is read afterwards: `call`
+ * expands it a second time, once `start` is done.
+ *
+ * A .cmd file needs a second cmd.exe inside the window. The first one reads that whole line too, and
+ * its quotes pair up so that the file's path falls outside them, where characters such as `&` need a
+ * caret. The path arrives at the second one without the carets, in quotes.
  */
 export function launchInTerminal(file: string, args: string[], env: NodeJS.ProcessEnv): Command {
   const cmd = systemProgram(env, 'cmd.exe')
+  const text = line(file, args)
   const program = isScript(file)
-    ? ['"' + cmd + '"', ...shell(line(file, args))].join(' ')
-    : line(file, args)
-  return { file: cmd, args: shell('start "DevDrive sign-in" /wait ' + program), verbatim: true }
+    ? ['"' + cmd + '"', ...shell(text.replace(file, () => file.replace(/[&|<>()^]/g, '^$&')))].join(' ')
+    : text
+  return {
+    file: cmd,
+    args: shell('start "DevDrive sign-in" /wait ' + program + ' & call exit %^errorlevel%'),
+    verbatim: true,
+  }
 }
