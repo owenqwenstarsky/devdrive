@@ -12,9 +12,55 @@ These instructions have not been deployment-tested. Tailscale Services were in p
 - A site in trash, or in a folder in trash, isn't served. Restoring it puts its live version back online. When the trash retention period ends, the site, its draft and its versions are deleted.
 - The `sites` Compose service serves each site's live version at `/<handle>/<slug>`. It only reads PostgreSQL. Its port is published on host loopback (`127.0.0.1:3100` by default).
 - The host's Tailscale client serves that port to the tailnet as a [Tailscale Service](https://tailscale.com/docs/features/tailscale-services) named `svc:sites`. The Service has its own name and Tailscale address. No extra machine joins the tailnet.
-- Markdown is rendered to a themed page (GitHub-flavoured Markdown, highlighted code, light and dark) when it is published. HTML is served exactly as written. A document can be up to 2,000,000 bytes. Drafts and stored versions count toward the owner's storage quota.
+- Markdown is rendered to a themed page (GitHub-flavoured Markdown, highlighted code, light and dark) when it is published. It can include [HTML and CSS](#html-and-css-in-markdown-sites). HTML is served exactly as written. A document can be up to 2,000,000 bytes. Drafts and stored versions count toward the owner's storage quota.
 - [AI agents](../agents.md#sites) connected over MCP can make sites for the person who approved them, with the same rules. Drafting needs their **Change your files** access. Publishing, unpublishing and making an earlier version live need **Publish sites**, which is off unless the person ticks it. Agents can't delete sites, and can't trash or restore a published one. The site tools exist only while `SITES_URL` is set.
 - The site editor and agents check that a draft hasn't changed since they read it, so neither overwrites the other. When it has, the editor shows a warning and lets the person load the latest draft or keep theirs.
+
+## HTML and CSS in Markdown sites
+
+HTML in a Markdown site goes into the page as written, and the editor's preview shows it as you type.
+
+**CSS.** Put it in a `<style>` block anywhere in the page. Your CSS wins over the built-in theme, whatever selectors the theme uses. The page's content is inside `<main>`. The theme's colours are variables: `--bg`, `--fg` (text), `--muted`, `--line` (borders), `--soft` (code and table headings), `--link` and `--mark`.
+
+```html
+<style>
+  :root { --link: #b4530a; }
+  @media (prefers-color-scheme: dark) { :root { --link: #ffb45c; } }
+  main { max-width: 64rem; }
+  .card { padding: 1rem; border: 1px solid var(--line); border-radius: 8px; }
+</style>
+
+# Release plan
+
+<div class="card">
+
+This is still **Markdown**, because of the blank lines around it.
+
+</div>
+```
+
+A variable set outside a media query applies in light and dark, so set both, as above, when one value doesn't suit both.
+
+**Diagrams.** Paste an `<svg>` drawing as it is. To draw from text, load a library, for example Mermaid:
+
+```html
+<pre class="mermaid">
+flowchart LR
+  Draft --> Preview --> Publish
+</pre>
+
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'
+  mermaid.initialize({ startOnLoad: true })
+</script>
+```
+
+Things to know:
+
+- Start embedded HTML on its own line, with a blank line before it. A blank line inside it returns to Markdown, where lines indented by four spaces or more become code. `<style>`, `<script>`, `<pre>` and `<svg>` are exceptions: they are kept whole up to their closing tag.
+- To show a tag instead of using it, put it in backticks or a code block, or write `&lt;` for `<`. Text such as `<name>` is otherwise read as a tag and disappears.
+- Scripts run in the sandbox described below. Pages embedded with `<iframe>` run in it too, so ones that need cookies or storage, such as some video players, may not work.
+- Older releases showed HTML in Markdown as text. Pages published then stay as they were until someone changes the draft and publishes it again.
 
 ## Security model
 
@@ -23,7 +69,7 @@ These instructions have not been deployment-tested. Tailscale Services were in p
 - Unpublished, trashed, deleted and unknown addresses all get the same 404, and so does every address while Sites are turned off.
 - A draft is visible only to people the site, or a folder it's in, is shared with. Sharing with edit access lets that person publish under the owner's address.
 - Tailscale Services don't support Funnel, so sites can't be reached from the public internet. Who on the tailnet can reach them is set by your tailnet policy.
-- Published HTML runs whatever scripts its author wrote, so viewers should open sites only from people they trust.
+- Published pages, Markdown ones included, run whatever scripts their author wrote, so viewers should open sites only from people they trust.
 
 ## Requirements
 

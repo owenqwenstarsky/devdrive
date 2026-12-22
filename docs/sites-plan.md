@@ -24,7 +24,7 @@ People publish a single Markdown or HTML document from DevDrive to a stable addr
 4. **URLs:** `/<handle>/<slug>`. The owner chooses the slug, which is unique per owner.
 5. **JavaScript:** allowed, isolated. Pages run with `allow-scripts` and without `allow-same-origin`, in an opaque origin. Scripts, forms, popups, `fetch` and CDN scripts work. `localStorage`, `IndexedDB` and cookies don't, and no site can read or change another's data.
 6. **History:** edits go to a private draft. **Publish** creates a numbered version and makes it live. Past versions are kept so the owner can view one and roll back to it.
-7. **Markdown:** GitHub-flavoured (tables, task lists, strikethrough, autolinks, footnotes), syntax-highlighted code, a built-in light and dark theme. Raw HTML inside Markdown is shown as text.
+7. **Markdown:** GitHub-flavoured (tables, task lists, strikethrough, autolinks, footnotes), syntax-highlighted code, a built-in light and dark theme. Raw HTML inside Markdown is shown as text (changed later; see [Deviations](#deviations-from-this-plan)).
 8. **No index:** `/` on the sites host is a short "DevDrive Sites" page with no list of sites. People find sites through shared links.
 9. **Limits:** 2,000,000 bytes per document. Drafts and stored versions count toward the owner's storage quota.
 
@@ -235,7 +235,8 @@ Neither question changes the code. They only affect the operator steps.
 
 ## Deviations from this plan
 
-- **Markdown rendering without React.** Next.js refuses `react-dom/server` in route handlers, so `renderSite` doesn't use `react-markdown`. It runs `unified` with `remark-parse`, `remark-gfm` and `remark-rehype`, then serializes with `hast-util-to-html`. It keeps react-markdown's rules: raw HTML becomes text, and links and images with unsafe protocols lose their address (`safeUrl`). The file is `packages/sites/src/render.ts`.
+- **HTML in Markdown.** Later releases put HTML inside Markdown into the page as written, styles and scripts included, instead of showing it as text. Markdown sites are served in the same sandbox as HTML sites, so they gain nothing HTML sites didn't have. See [Sites](self-hosting/sites.md#html-and-css-in-markdown-sites).
+- **Markdown rendering without React.** Next.js refuses `react-dom/server` in route handlers, so `renderSite` doesn't use `react-markdown`. It runs `unified` with `remark-parse`, `remark-gfm` and `remark-rehype`, then serializes with `hast-util-to-html`. As in react-markdown, links and images with unsafe protocols lose their address (`safeUrl`). The file is `packages/sites/src/render.ts`.
 - **Extra dependencies.** Besides `remark-gfm` 4.0.1, the root `package.json` now lists `hast-util-to-html` 9.0.7 and `@types/hast` 3.0.5 (dev). It also lists `unified` 11.0.5, `remark-parse` 11.0.0 and `remark-rehype` 11.1.2. Those three were already installed through `react-markdown`, at the same versions.
 - **Digests.** `Site.digest` and `SiteVersion.digest` (SHA-256 of format and source) let lists show "Unpublished changes" without loading every source.
 - **Admin switch.** The switch is the admin-only `enable` op on `/api/v1/sites`, not an optional field on the `config` op, which requires every instance field. Rows for `sitesOn` and `sitesOff` appear in the activity log.

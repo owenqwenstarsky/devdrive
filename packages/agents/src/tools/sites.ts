@@ -202,7 +202,9 @@ export const siteTools: Tools = (t, { me, agent }) => {
       format: format
         .optional()
         .describe('markdown or html. Taken from the file name of from_item when not given.'),
-      source: source.optional().describe('The page, in the format given'),
+      source: source
+        .optional()
+        .describe('The page, in the format given. Markdown can include HTML and <style> blocks.'),
       from_item: fromItem.optional(),
       tab,
     }),

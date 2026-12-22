@@ -3,8 +3,13 @@
 //
 // Markdown goes through unified (remark-parse, remark-gfm, remark-rehype) to an HTML syntax tree,
 // which is serialized with hast-util-to-html. No React: Next.js doesn't allow react-dom/server in
-// route handlers. As in react-markdown, raw HTML inside Markdown becomes text, and links and images
-// with unsafe protocols lose their address.
+// route handlers.
+//
+// HTML inside Markdown goes into the page as written, styles and scripts included, so authors can
+// restyle the page and embed diagrams. That gives Markdown sites no more power than HTML sites have:
+// both are served and previewed in the sandbox in headers.ts, with an opaque origin. Never put this
+// output into DevDrive's own pages. Links and images written in Markdown syntax still lose their
+// address when its protocol is unsafe; images can also be data URLs.
 import type { Element, ElementContent, Root, RootContent } from 'hast'
 import { toHtml } from 'hast-util-to-html'
 import { common, createLowlight } from 'lowlight'
@@ -13,11 +18,13 @@ import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { unified } from 'unified'
 import type { SiteFormat } from './rules'
+import remarkSvgBlock from './svgBlock'
 
 const syntax = createLowlight(common)
 const markdown = unified()
   .use(remarkParse)
   .use(remarkGfm)
+  .use(remarkSvgBlock)
   .use(remarkRehype, { allowDangerousHtml: true })
 
 const safeProtocol = /^(https?|ircs?|mailto|xmpp)$/i
@@ -32,16 +39,18 @@ export function safeUrl(value: string) {
   return safeProtocol.test(value.slice(0, colon)) ? value : ''
 }
 
+/** An image inside the page itself, which is how a single-document site carries its own images. */
+const dataImage = /^data:image\//i
+
 function clean(nodes: (RootContent | ElementContent)[], parent?: Element) {
-  nodes.forEach((node, i) => {
-    if (node.type === 'raw') {
-      nodes[i] = { type: 'text', value: node.value }
-      return
-    }
+  nodes.forEach((node) => {
     if (node.type !== 'element') return
     for (const key of ['href', 'src'])
-      if (typeof node.properties[key] === 'string')
-        node.properties[key] = safeUrl(node.properties[key] as string)
+      if (typeof node.properties[key] === 'string') {
+        const url = node.properties[key] as string
+        const image = node.tagName === 'img' && key === 'src' && dataImage.test(url)
+        node.properties[key] = image ? url : safeUrl(url)
+      }
     if (node.tagName === 'code' && parent?.tagName === 'pre') highlight(node)
     clean(node.children, node)
   })
@@ -57,11 +66,11 @@ function highlight(code: Element) {
   code.children = syntax.highlight(lang, text).children as ElementContent[]
 }
 
-/** GitHub-flavoured Markdown as an HTML fragment. */
+/** GitHub-flavoured Markdown, with any HTML in it, as an HTML fragment. Only for sandboxed pages. */
 export function renderMarkdown(source: string) {
   const tree = markdown.runSync(markdown.parse(source)) as Root
   clean(tree.children)
-  return toHtml(tree)
+  return toHtml(tree, { allowDangerousHtml: true })
 }
 
 const escape = (s: string) =>
@@ -94,8 +103,13 @@ export function renderSite({
   )
 }
 
-/** Built-in stylesheet for Markdown sites, light and dark. */
+/**
+ * Built-in stylesheet for Markdown sites, light and dark. It is in a cascade layer, so any CSS in the
+ * page wins over it whatever the selectors. Authors use the :root variables (docs/self-hosting/sites.md),
+ * so keep their names.
+ */
 export const THEME = `
+@layer devdrive{
 :root{--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--soft:#f6f8fa;--link:#0969da;--mark:#fff8c5;
 --k:#cf222e;--s:#0a3069;--n:#0550ae;--c:#59636e;--f:#8250df;--t:#953800;--g:#116329}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--soft:#151b23;
@@ -109,6 +123,8 @@ h1{font-size:2em;padding-bottom:.3em;border-bottom:1px solid var(--line)}
 h2{font-size:1.5em;padding-bottom:.3em;border-bottom:1px solid var(--line)}
 h3{font-size:1.25em}h4{font-size:1em}h5{font-size:.875em}h6{font-size:.85em;color:var(--muted)}
 main>:first-child{margin-top:0}
+main>:nth-child(1 of :not(style,script,link,meta,template)){margin-top:0}
+main>svg,main>video,main>iframe{max-width:100%}
 p,ul,ol,blockquote,pre,table,dl{margin:0 0 1em}
 a{color:var(--link);text-decoration:underline;text-underline-offset:.2em}
 img{max-width:100%;height:auto}
@@ -134,4 +150,5 @@ del{color:var(--muted)}
 .hljs-type,.hljs-title.class_,.hljs-params{color:var(--t)}
 .hljs-name,.hljs-selector-id,.hljs-selector-class,.hljs-addition{color:var(--g)}
 .hljs-emphasis{font-style:italic}.hljs-strong{font-weight:600}
+}
 `

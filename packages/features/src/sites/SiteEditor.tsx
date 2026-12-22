@@ -466,7 +466,7 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
             placeholder={
               site.format === 'html'
                 ? '<!doctype html>\n<html>\n  <body>\n    <h1>Hello</h1>\n  </body>\n</html>'
-                : '# Hello\n\nWrite your page in Markdown.'
+                : '# Hello\n\nWrite your page in Markdown. You can add HTML, and CSS in a <style> block.'
             }
             onChange={(e) => draftSet(e.target.value)}
           />
@@ -777,7 +777,10 @@ function SiteSettings({
             <option value="markdown">Markdown</option>
             <option value="html">HTML</option>
           </select>
-          <small>Applies to the draft. Publish to change the live page.</small>
+          <small>
+            Markdown pages can include HTML, and CSS in a {'<style>'} block. Applies to the draft.
+            Publish to change the live page.
+          </small>
         </label>
         <div className="dialog-actions">
           <button type="button" onClick={close}>
