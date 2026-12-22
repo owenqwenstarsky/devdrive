@@ -85,19 +85,21 @@ Git repositories can be browsed and compared, but agents can't push or merge.
 
 ## Sites
 
-On servers with [Sites](self-hosting/sites.md) set up, agents can make sites too: single Markdown or HTML pages at `<sites address>/<your handle>/<slug>`. They use the same rules as the site editor, so sites made by agents are items in your files: they count toward your storage, and can be found, moved, renamed and shared like other items.
+On servers with [Sites](self-hosting/sites.md) set up, agents can make sites too: Markdown or HTML pages, or whole built websites, at `<sites address>/<your handle>/<slug>`. They use the same rules as the site editor, so sites made by agents are items in your files: they count toward your storage, and can be found, moved, renamed and shared like other items.
 
 | Scope | Tools |
 | --- | --- |
-| `drive.read` | `list_sites`, `get_site` (details and the draft, by line), `list_site_versions`, `read_site_version` |
-| `drive.write` | `create_site`, `update_site`, `set_site` (title, format and address), `restore_site_version` (copy a version into the draft) |
+| `drive.read` | `list_sites`, `get_site` (details and the draft, by line), `list_site_versions`, `read_site_version`, `list_site_files`, `read_site_file` |
+| `drive.write` | `create_site`, `update_site`, `set_site` (title, format and address), `restore_site_version` (copy a version into the draft), `push_site_build` and `push_site_files` (add a version to a [files site](self-hosting/sites.md#files-sites)) |
 | `sites.publish` | `publish_site`, `unpublish_site`, `rollback_site` (make an earlier version live) |
 
 - **Drafts are shared like files.** Change your files is enough to create sites and change drafts. Only people a site, or a folder it's in, is shared with see the draft before it's published. `create_site` takes a `folder` to make the site there instead of in My Drive.
 - **Shared sites.** Agents can work on sites shared with you, with your access: `get_site` reports `can_edit`, and changing or publishing needs edit access. A site made in someone else's shared folder belongs to that folder's owner and uses their address.
 - **Publishing needs Publish sites.** A published page can be opened by everyone who can reach sites on your network, under the owner’s name. The server tells agents to publish only when you ask, and never to put secrets or private files in a site. Moving a published site to a new address needs Publish sites too, because it changes what viewers reach.
 - **Agents can start from your files.** `create_site` and `update_site` can take a Markdown or HTML file, another text file, or a Doc (as Markdown), with the same access checks as reading it.
-- **Pages are single documents.** Images must be data URLs or external addresses. Agents are told when a page refers to images it can't load, such as files in your drive. Markdown pages can include HTML and CSS. Scripts run in a sandbox; see [the Sites security model](self-hosting/sites.md#security-model).
+- **Built websites.** Ask an agent with a terminal, such as Claude Code or Codex, to put your Next.js or Vite app on a site. It creates a site with the Files format, builds the app for the site's address, and calls `push_site_build`. That returns a `tar` and `curl` command that uploads the whole build folder, so the files don't pass through the model. The answer lists anything that won't load, so the agent can fix it and push again. Agents without a terminal can send files with `push_site_files`. Each push is a version you can publish or roll back.
+- **Upload commands are short-lived.** A command works for 30 minutes, for one site, with the agent's access at that time. Disconnecting the agent ends it at once. A push is only published when the agent has Publish sites and asks for it.
+- **Markdown and HTML pages are single documents.** Images must be data URLs or external addresses. Agents are told when a page refers to images it can't load, such as files in your drive. Markdown pages can include HTML and CSS. Scripts run in a sandbox; see [the Sites security model](self-hosting/sites.md#security-model).
 - **Agents can't delete sites, or trash published ones.** `trash_item` and `restore_item` refuse a published site, or a folder holding one, because that would take the page down or put it back online. Agents can unpublish a site first, or you can trash it yourself in DevDrive. Unpublished sites can be trashed like any item. `read_file` doesn't read sites; use `get_site`.
 - **The address may not work where the agent runs.** Sites are served to your tailnet, so check the page yourself.
 - **Sites turned off.** While an administrator has Sites turned off, agents can list your sites but can't read, change or publish them, as in the app.
@@ -126,7 +128,7 @@ The site's versions list shows who published each version, for example "ann via 
 - Requests up to 8 MB. File content written in one call is limited to 4 MB.
 - `read_file` returns up to 2,000 lines (256 KB) at a time and reads text from the first 8 MB of a file. Images up to 5 MB are returned as images.
 - `read_sheet` returns up to 10,000 cells at a time.
-- A site can be up to 2,000,000 bytes, as in the app. `get_site` and `read_site_version` return up to 2,000 lines (256 KB) at a time.
+- A Markdown or HTML site can be up to 2,000,000 bytes, as in the app. A files site can have 10,000 files, 25 MB each and 100 MB together, with up to 20 uploads a minute. `get_site` and `read_site_version` return up to 2,000 lines (256 KB) at a time.
 - Public links made by agents last 24 hours.
 
 ## Staying signed in and disconnecting

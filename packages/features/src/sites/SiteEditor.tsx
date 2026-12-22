@@ -39,7 +39,9 @@ import {
   TITLE_MAX,
   TITLE_RULE,
   titleAllowed,
+  type PageFormat,
 } from '../../../sites/src/rules'
+import { downloadHref, SiteFiles } from './SiteFiles'
 import { formatNames, readSource, siteStatus } from './Sites'
 
 /** How long typing must pause before the draft saves. */
@@ -96,7 +98,8 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
     clearTimeout(timer.current)
     siteSet(d)
     savedRef.current = d.draft
-    baseRef.current = d.digest
+    // A files site has no digest before its first push.
+    baseRef.current = d.digest || undefined
     draftSet(d.draft)
   }
   /** Shows the conflict callout for a stale_draft failure. False for any other failure. */
@@ -215,7 +218,9 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
           // Typing or saving that started meanwhile wins.
           if (!quiet(seen)) return
           adopt(d)
-          if (d.draft !== seen) note('This draft was changed somewhere else. Showing the latest.')
+          if (d.format === 'files' && d.digest !== site.digest)
+            note('A new version was pushed. Showing its files.')
+          else if (d.draft !== seen) note('This draft was changed somewhere else. Showing the latest.')
         },
         (e) => {
           if (e instanceof RequestError && e.status === 404) missingSet(true)
@@ -224,12 +229,13 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
     }
     window.addEventListener('focus', reload)
     return () => window.removeEventListener('focus', reload)
-  }, [id, !!site])
+  }, [id, !!site, site?.digest])
   // The preview uses the same renderer as publishing, after a short pause in typing.
   useEffect(() => {
-    if (!site) return
+    if (!site || site.format === 'files') return
+    const format: PageFormat = site.format
     const render = () => {
-      previewSet(renderSite({ format: site.format, source: draft, title: site.title }))
+      previewSet(renderSite({ format, source: draft, title: site.title }))
       frameKeySet((k) => k + 1)
     }
     if (!preview) return render()
@@ -267,6 +273,7 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
     )
 
   const st = siteStatus(site)
+  const files = site.format === 'files'
   // Servers that don't report access only sent sites to their owners.
   const editable = (site.level ?? 3) >= 2,
     owner = (site.level ?? 3) >= 3
@@ -275,8 +282,12 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
     busySet(true)
     busyRef.current = true
     return run(() =>
-      fn().catch((e) => {
-        if (e !== SHOWN && !showConflict(e)) throw e
+      fn().catch(async (e) => {
+        // Nothing here is unsaved in a files site, so show what was pushed instead of asking.
+        if (files && isStale(e)) {
+          adopt(await siteAction<SiteDetail>('get', { id }))
+          note('A new version was pushed meanwhile. Check it, then try again.')
+        } else if (e !== SHOWN && !showConflict(e)) throw e
       }),
     ).finally(() => {
       busySet(false)
@@ -300,7 +311,8 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
     act(async () => {
       await flush()
       const sum = await siteAction<SiteSummary>('publish', { id, base: baseRef.current })
-      merge({ ...sum, versions: site.versions + 1 })
+      // A files site's version was stored by the push.
+      merge({ ...sum, versions: site.versions + (files ? 0 : 1) })
       note('Published version ' + sum.live)
     })
   const replace = (f: File) =>
@@ -369,6 +381,7 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
                 busy ||
                 over ||
                 !!conflict ||
+                (files && !site.digest) ||
                 (site.live !== null && !site.changed && draft === savedRef.current)
               }
               onClick={() => void publish()}
@@ -401,9 +414,11 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
             <button className="small" onClick={() => open('settings')}>
               <Settings2 /> Settings
             </button>
-            <button className="small" onClick={() => file.current?.click()} disabled={busy}>
-              <FileUp /> Replace from file
-            </button>
+            {!files && (
+              <button className="small" onClick={() => file.current?.click()} disabled={busy}>
+                <FileUp /> Replace from file
+              </button>
+            )}
             <input
               ref={file}
               type="file"
@@ -418,12 +433,14 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
             />
           </>
         )}
-        <button
-          className="small"
-          onClick={() => downloadBlob(new Blob([draft], { type }), site.slug + ext)}
-        >
-          <Download /> Download source
-        </button>
+        {!files && (
+          <button
+            className="small"
+            onClick={() => downloadBlob(new Blob([draft], { type }), site.slug + ext)}
+          >
+            <Download /> Download source
+          </button>
+        )}
         {editable && site.live !== null && (
           <button className="small" onClick={() => open('unpublish')} disabled={busy}>
             <EyeOff /> Unpublish
@@ -455,65 +472,84 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
           </div>
         </div>
       )}
-      <div className="site-panes">
-        <label className="site-source">
-          <span className="sr-only">{formatNames[site.format]} source</span>
-          <textarea
-            value={draft}
-            readOnly={!editable}
-            spellCheck={false}
-            aria-invalid={over}
-            placeholder={
-              site.format === 'html'
-                ? '<!doctype html>\n<html>\n  <body>\n    <h1>Hello</h1>\n  </body>\n</html>'
-                : '# Hello\n\nWrite your page in Markdown. You can add HTML, and CSS in a <style> block.'
-            }
-            onChange={(e) => draftSet(e.target.value)}
-          />
-        </label>
-        <div className="site-preview">
-          {/* A new frame per render rather than a new src, so re-renders add no history entries. */}
-          <iframe
-            key={frameKey}
-            ref={frame}
-            title="Preview"
-            sandbox={SANDBOX.join(' ')}
-            src={PREVIEW_PATH}
-          />
-        </div>
-      </div>
-      <p className="site-status" role="status">
-        {over ? (
-          <span className="danger-text">
-            <TriangleAlert /> {bytes(size)} is over the {bytes(SITE_LIMIT)} limit. Shorten the page to
-            save it.
-          </span>
-        ) : status === 'stale' ? (
-          <span className="danger-text">
-            <TriangleAlert /> Not saved: the draft changed somewhere else
-          </span>
-        ) : status === 'failed' ? (
-          <span className="danger-text">
-            <TriangleAlert /> Couldn’t save the draft: {problem}{' '}
-            <button className="flat small" onClick={() => void flush().catch(() => {})}>
-              Try again
-            </button>
-          </span>
-        ) : status === 'saving' ? (
-          <span>
-            <LoaderCircle className="spin" /> Saving…
-          </span>
-        ) : status === 'pending' ? (
-          <span>Unsaved changes</span>
-        ) : (
-          <span>
-            <CircleCheck /> Draft saved
-          </span>
-        )}
-        <span className="muted">
-          {bytes(size)} of {bytes(SITE_LIMIT)} · Edited {when(site.edited)}
-        </span>
-      </p>
+      {files ? (
+        <SiteFiles
+          site={site}
+          editable={editable}
+          run={run}
+          pushed={(r) => {
+            merge({ ...r.site, versions: site.versions + (r.created ? 1 : 0) })
+            baseRef.current = r.site.digest
+            note(
+              !r.created && r.site.live !== r.version
+                ? 'These files are the same as version ' + r.version
+                : (r.site.live === r.version ? 'Published version ' : 'Pushed version ') + r.version,
+            )
+          }}
+        />
+      ) : (
+        <>
+          <div className="site-panes">
+            <label className="site-source">
+              <span className="sr-only">{formatNames[site.format]} source</span>
+              <textarea
+                value={draft}
+                readOnly={!editable}
+                spellCheck={false}
+                aria-invalid={over}
+                placeholder={
+                  site.format === 'html'
+                    ? '<!doctype html>\n<html>\n  <body>\n    <h1>Hello</h1>\n  </body>\n</html>'
+                    : '# Hello\n\nWrite your page in Markdown. You can add HTML, and CSS in a <style> block.'
+                }
+                onChange={(e) => draftSet(e.target.value)}
+              />
+            </label>
+            <div className="site-preview">
+              {/* A new frame per render rather than a new src, so re-renders add no history entries. */}
+              <iframe
+                key={frameKey}
+                ref={frame}
+                title="Preview"
+                sandbox={SANDBOX.join(' ')}
+                src={PREVIEW_PATH}
+              />
+            </div>
+          </div>
+          <p className="site-status" role="status">
+            {over ? (
+              <span className="danger-text">
+                <TriangleAlert /> {bytes(size)} is over the {bytes(SITE_LIMIT)} limit. Shorten the page
+                to save it.
+              </span>
+            ) : status === 'stale' ? (
+              <span className="danger-text">
+                <TriangleAlert /> Not saved: the draft changed somewhere else
+              </span>
+            ) : status === 'failed' ? (
+              <span className="danger-text">
+                <TriangleAlert /> Couldn’t save the draft: {problem}{' '}
+                <button className="flat small" onClick={() => void flush().catch(() => {})}>
+                  Try again
+                </button>
+              </span>
+            ) : status === 'saving' ? (
+              <span>
+                <LoaderCircle className="spin" /> Saving…
+              </span>
+            ) : status === 'pending' ? (
+              <span>Unsaved changes</span>
+            ) : (
+              <span>
+                <CircleCheck /> Draft saved
+              </span>
+            )}
+            <span className="muted">
+              {bytes(size)} of {bytes(SITE_LIMIT)} · Edited {when(site.edited)}
+            </span>
+          </p>
+        </>
+      )}
       {panel === 'versions' && (
         <Versions
           site={site}
@@ -534,16 +570,18 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
       {panel === 'settings' && (
         <SiteSettings
           site={site}
+          files={files || !!s.sites?.files}
           close={() => open(undefined)}
           save={(changes) =>
             actFromDialog(async () => {
               const sum = await siteAction<SiteSummary>('settings', {
                 id,
                 ...changes,
+                ...(files && changes.format !== 'files' && { leaveFiles: true }),
                 base: baseRef.current,
               })
               merge(sum)
-              baseRef.current = sum.digest
+              baseRef.current = sum.digest || undefined
               open(undefined)
               note('Settings saved')
             })
@@ -563,8 +601,8 @@ export function SiteEditor({ s, go, run, refresh, back, id }: Props & { id: stri
           }
         >
           <p>
-            <span className="mono">{site.address}</span> will stop working. The draft and versions are
-            kept, so you can publish again later.
+            <span className="mono">{site.address}</span> will stop working.{' '}
+            {files ? 'Versions' : 'The draft and versions'} are kept, so you can publish again later.
           </p>
         </Confirm>
       )}
@@ -653,8 +691,10 @@ function Versions({
       ) : (
         <section className="stack">
           <p className="muted">
-            The last 20 versions are kept. Making a version live changes the published page but not your
-            draft.
+            The last 20 versions are kept.{' '}
+            {site.format === 'files'
+              ? 'One of them is live. The rest are only visible to people with access here.'
+              : 'Making a version live changes the published page but not your draft.'}
           </p>
           <div className="rows">
             {list.map((v) => (
@@ -664,27 +704,35 @@ function Versions({
                   <span>Version {v.number}</span>
                   <small>
                     {when(v.created)} · {formatNames[v.format]} · {bytes(v.bytes)}
+                    {v.files !== undefined && ' · ' + v.files + (v.files === 1 ? ' file' : ' files')}
                     {v.author && ' · ' + v.author + (v.via ? ' via ' + v.via : '')}
                   </small>
+                  {v.message && <small>{v.message}</small>}
                 </div>
                 {v.live && <span className="badge ok">Live</span>}
                 <div className="row wrap actions">
-                  <button
-                    className="small"
-                    onClick={() =>
-                      void run(async () =>
-                        view(await siteAction('version', { id: site.id, number: v.number })),
-                      )
-                    }
-                  >
-                    View
-                  </button>
+                  {v.format === 'files' ? (
+                    <a className="button small" href={downloadHref(site.id, v.number)} download>
+                      <Download /> Download
+                    </a>
+                  ) : (
+                    <button
+                      className="small"
+                      onClick={() =>
+                        void run(async () =>
+                          view(await siteAction('version', { id: site.id, number: v.number })),
+                        )
+                      }
+                    >
+                      View
+                    </button>
+                  )}
                   {editable && !v.live && (
                     <button className="small" onClick={() => void rollback(v.number)}>
                       Make live
                     </button>
                   )}
-                  {editable && (
+                  {editable && v.format !== 'files' && site.format !== 'files' && (
                     <button className="small" onClick={() => void restore(v.number)}>
                       Copy to draft
                     </button>
@@ -701,10 +749,13 @@ function Versions({
 
 function SiteSettings({
   site,
+  files,
   close,
   save,
 }: {
   site: SiteDetail
+  /** Offers the Files format, on servers that have it. */
+  files: boolean
   close: () => void
   /** Saves the settings and closes the dialog, or leaves it open after a failure. */
   save: (changes: { title: string; slug: string; format: FormDataEntryValue | null }) => Promise<unknown>
@@ -767,7 +818,11 @@ function SiteSettings({
             <TriangleAlert />
             <div>
               <strong>The published site moves right away.</strong>
-              <span>The old address stops working, so links people already have will break.</span>
+              <span>
+                The old address stops working, so links people already have will break.
+                {site.format === 'files' &&
+                  ' Builds are made for one address, so push one made for the new address too.'}
+              </span>
             </div>
           </div>
         )}
@@ -776,10 +831,12 @@ function SiteSettings({
           <select name="format" defaultValue={site.format}>
             <option value="markdown">Markdown</option>
             <option value="html">HTML</option>
+            {files && <option value="files">Files (a built website)</option>}
           </select>
           <small>
-            Markdown pages can include HTML, and CSS in a {'<style>'} block. Applies to the draft.
-            Publish to change the live page.
+            {site.format === 'files'
+              ? 'Pushed versions are kept if you change this. The live version stays until you publish.'
+              : 'Markdown pages can include HTML, and CSS in a <style> block. Applies to the draft. Publish to change the live page.'}
           </small>
         </label>
         <div className="dialog-actions">

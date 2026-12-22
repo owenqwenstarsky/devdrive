@@ -220,13 +220,19 @@ export async function quota(tx: Tx, owner: string, extra: bigint, except?: strin
   const user = await tx.user.findUniqueOrThrow({ where: { id: owner } })
   const files =
     (await tx.revision.aggregate({ where: { target: { owner } }, _sum: { size: true } }))._sum.size ?? 0n
-  // Sites count their drafts and every stored version (source plus rendered page).
+  // Sites count their drafts, every stored document version (source plus rendered page), and the files
+  // of files versions, each stored once per site however many versions use it.
   const drafts = (await tx.site.aggregate({ where: { owner }, _sum: { draftBytes: true } }))._sum
     .draftBytes
   const versions = (
-    await tx.siteVersion.aggregate({ where: { target: { owner } }, _sum: { bytes: true } })
+    await tx.siteVersion.aggregate({
+      where: { target: { owner }, format: { not: 'files' } },
+      _sum: { bytes: true },
+    })
   )._sum.bytes
-  const used = files + BigInt(drafts ?? 0) + BigInt(versions ?? 0)
+  const blobs =
+    (await tx.siteBlob.aggregate({ where: { target: { owner } }, _sum: { size: true } }))._sum.size ?? 0n
+  const used = files + BigInt(drafts ?? 0) + BigInt(versions ?? 0) + blobs
   const pending =
     (
       await tx.upload.aggregate({

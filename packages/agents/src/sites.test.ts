@@ -30,7 +30,11 @@ const SITE_TOOLS = [
   'get_site',
   'list_site_versions',
   'list_sites',
+  'list_site_files',
   'publish_site',
+  'push_site_build',
+  'push_site_files',
+  'read_site_file',
   'read_site_version',
   'restore_site_version',
   'rollback_site',
@@ -259,7 +263,7 @@ describe('drafting', () => {
 
   test('create_site needs a format, one source, and a free address', async () => {
     expect(await fails('create_site', { title: 'A', source: 'x' })).toMatchObject({
-      error: 'Give format: markdown or html',
+      error: 'Give format: markdown, html or files',
       code: 'invalid',
     })
     const f = await put('editor', 'a.md', 'x')
@@ -291,7 +295,7 @@ describe('drafting', () => {
     expect(await from('H', html.id)).toMatchObject({ format: 'html' })
     expect(await from('M', html.id, { format: 'markdown' })).toMatchObject({ format: 'markdown' })
     expect((await fails('create_site', { title: 'T', from_item: txt.id })).error).toBe(
-      'Give format: markdown or html',
+      'Give format: markdown, html or files',
     )
     expect(await from('T', txt.id, { format: 'html' })).toMatchObject({
       draft_digest: digestOf('html', 'plain'),
@@ -650,4 +654,115 @@ test('every result carries text for clients that ignore structured content', asy
   const s = await create('x')
   const r: Result = await run('publish_site', { site: s.id })
   expect(JSON.parse(r.content[0].text!)).toEqual(r.structuredContent)
+})
+
+describe('files sites', () => {
+  const files = async (title = 'My App') => (await ok('create_site', { title, format: 'files' })).site
+  const page = { path: 'index.html', text: '<h1>Hi</h1>\n<p>There</p>\n' }
+  beforeEach(() => vi.stubEnv('BETTER_AUTH_SECRET', 's'.repeat(32)))
+
+  test('are created empty, with the base path a build needs', async () => {
+    const s = await files()
+    expect(s).toMatchObject({
+      format: 'files',
+      address: 'https://sites.test/ed/my-app',
+      base_path: '/ed/my-app',
+      draft_digest: null,
+      published: false,
+    })
+    expect((await create()).base_path).toBeUndefined()
+    const f = await fails('create_site', { title: 'B', format: 'files', source: 'x' })
+    expect(f.error).toContain('starts empty')
+    expect(await ok('list_site_files', { site: s.id })).toMatchObject({ version: null, files: [] })
+  })
+
+  test('push_site_build gives a command for this site, attributed to the agent', async () => {
+    const s = await files()
+    const r = await ok('push_site_build', { site: s.id, folder: 'dist', message: 'v1' })
+    expect(r.base_path).toBe('/ed/my-app')
+    expect(r.command).toContain("tar -czf - -C 'dist' .")
+    const body = /ddsite_([\w-]+)\./.exec(r.command)![1]
+    expect(JSON.parse(Buffer.from(body, 'base64url').toString())).toMatchObject({
+      site: s.id,
+      user: 'editor',
+      client: 'agent',
+      publish: false,
+      message: 'v1',
+    })
+    const other = await create()
+    expect((await fails('push_site_build', { site: other.id })).error).toContain('single page')
+    expect((await fails('push_site_build', { site: s.id }, 'stranger')).code).toBe('unavailable')
+  })
+
+  test('push_site_files stores versions that can be listed, read, published and rolled back', async () => {
+    const s = await files()
+    const first = await ok('push_site_files', {
+      site: s.id,
+      files: [page, { path: 'logo.png', base64: 'iVAAAQ==' }],
+      message: 'Start',
+    })
+    expect(first).toMatchObject({ version: 1, changed: true, files: 2, site: { published: false } })
+    const second = await ok('push_site_files', {
+      site: s.id,
+      files: [{ path: 'js/a.js', text: 'one\ntwo\nthree' }],
+      remove: ['logo.png'],
+      expected_draft: first.site.draft_digest,
+      publish: true,
+    })
+    expect(second).toMatchObject({ version: 2, site: { live_version: 2 } })
+    expect(
+      await ok('push_site_files', {
+        site: s.id,
+        files: [page],
+        expected_draft: second.site.draft_digest,
+      }),
+    ).toMatchObject({ version: 2, changed: false })
+    expect(await ok('list_site_files', { site: s.id, limit: 1 })).toMatchObject({
+      version: 2,
+      files: [{ path: 'index.html' }],
+      total: 2,
+      next_offset: 1,
+    })
+    expect(
+      await ok('read_site_file', { site: s.id, path: 'js/a.js', offset: 1, limit: 1 }),
+    ).toMatchObject({ version: 2, text: 'two', total_lines: 3, next_offset: 2 })
+    const logo = await ok('read_site_file', { site: s.id, path: 'logo.png', version: 1 })
+    expect(logo).toMatchObject({ type: 'image/png', size: 4 })
+    expect(logo.text).toBeUndefined()
+    await ok('rollback_site', { site: s.id, number: 1 })
+    expect(await ok('get_site', { site: s.id })).toMatchObject({
+      live_version: 1,
+      unpublished_changes: true,
+      versions: 2,
+      base_path: '/ed/my-app',
+    })
+    expect((await ok('publish_site', { site: s.id })).version).toBe(2)
+    expect((await ok('list_site_versions', { site: s.id })).versions[1]).toMatchObject({
+      files: 2,
+      message: 'Start',
+    })
+  })
+
+  test('stale changes and page tools are refused with a way forward', async () => {
+    const s = await files()
+    const { site } = await ok('push_site_files', { site: s.id, files: [page] })
+    await ok('push_site_files', { site: s.id, files: [{ path: 'b.txt', text: 'b' }] })
+    const stale = { site: s.id, files: [page], expected_draft: site.draft_digest }
+    expect((await fails('push_site_files', stale)).code).toBe('stale_draft')
+    const edit = { site: s.id, source: 'x', expected_draft: site.draft_digest }
+    expect((await fails('update_site', edit)).error).toContain('push_site_build')
+  })
+
+  test('publishing with a push needs Publish sites, asked for up front', async () => {
+    const s = await files()
+    for (const [tool, args] of [
+      ['push_site_files', { files: [page] }],
+      ['push_site_build', {}],
+    ] as const) {
+      expect((await callAs(tool, { site: s.id, ...args }, WRITE)).status).toBe(200)
+      const r = await callAs(tool, { site: s.id, ...args, publish: true }, WRITE)
+      expect(r.status).toBe(403)
+      expect(r.headers.get('www-authenticate')).toContain('scope="drive.read drive.write sites.publish"')
+    }
+  })
 })

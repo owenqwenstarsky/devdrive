@@ -25,7 +25,10 @@ export type Item = {
   site?: ItemSite
 }
 /** What Drive lists show about a site item. */
-export type ItemSite = Pick<SiteSummary, 'live' | 'changed' | 'address'>
+export type ItemSite = Pick<SiteSummary, 'live' | 'changed' | 'address'> & {
+  /** Absent on servers older than files sites. */
+  format?: SiteFormat
+}
 /** A mounted folder the current user can open. Level: Viewer 1, Editor 2, Administrator 3. */
 export type MountSummary = {
   id: string
@@ -132,7 +135,12 @@ export type State = {
    * Present only when the server has a sites address (SITES_URL). Older servers never send it, so
    * the Sites section stays hidden there.
    */
-  sites?: { url: string; enabled: boolean }
+  sites?: {
+    url: string
+    enabled: boolean
+    /** The server has files sites. Absent on servers older than them, so clients don't offer them. */
+    files?: boolean
+  }
   cursor: number
   next: string | null
 }
@@ -352,7 +360,8 @@ export type WriteRequest = {
   request?: string
   label?: string
 }
-export type SiteFormat = 'markdown' | 'html'
+/** `files` sites hold a folder of files, such as a built app; each push is a version. */
+export type SiteFormat = 'markdown' | 'html' | 'files'
 /** A site as people with access (or an administrator) see it in lists. */
 export type SiteSummary = {
   /** Also the id of the site's Drive item (kind 'site'). */
@@ -363,16 +372,20 @@ export type SiteSummary = {
   format: SiteFormat
   /** Number of the live version; null when unpublished. */
   live: number | null
-  /** The draft differs from the live version. Always true for an unpublished site with content. */
+  /**
+   * The draft, or a files site's newest version, differs from the live version. Always true for an
+   * unpublished site with content.
+   */
   changed: boolean
   /** Public address, built from the server's SITES_URL, the owner's handle and the slug. */
   address: string
-  /** Draft size in UTF-8 bytes. */
+  /** Draft size in UTF-8 bytes, or the size of a files site's newest version. */
   bytes: number
   created: string
   edited: string
   /**
-   * SHA-256 of the format and draft. Sent back as `base` when saving, so a draft changed elsewhere
+   * SHA-256 of the format and draft, or of a files site's newest version (empty before the first push).
+   * Sent back as `base` when saving, so a draft changed elsewhere
    * (by an agent, or another window) isn't overwritten. Absent from servers older than this.
    */
   digest?: string
@@ -394,7 +407,32 @@ export type SiteVersionInfo = {
   /** Name of the AI agent that published it for the author, if one did. */
   via?: string | null
   live: boolean
+  /** Files versions only: how many files it has, and the note given with the push. */
+  files?: number
+  message?: string
 }
+/** The files of one version of a files site. `number` is null before the first push. */
+export type SiteFiles = { number: number | null; files: { path: string; size: number }[] }
+/** One file of a version. `text` is null when it isn't text, or is too large to show. */
+export type SiteFileContent = {
+  number: number
+  path: string
+  size: number
+  type: string
+  text: string | null
+}
+/** What a push to a files site did. */
+export type SitePush = {
+  site: SiteSummary
+  version: number
+  /** False when the files are the same as the newest version's, so no version was added. */
+  created: boolean
+  files: number
+  /** Problems found in the build, such as files it loads from outside the site's address. */
+  notes: string[]
+}
+/** A command that packs a folder and pushes it, with a key that works for this site until `expires`. */
+export type SiteUpload = { command: string; url: string; token: string; expires: string }
 /** A site in the administrator's list of every site. */
 export type SiteAdminRow = SiteSummary & {
   owner: { id: string; handle: string; email: string }

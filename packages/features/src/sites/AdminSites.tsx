@@ -103,8 +103,8 @@ export function AdminSites({
                     <span>{x.title}</span>
                     <small className="mono">{x.address}</small>
                     <small>
-                      {x.owner.handle || 'Unknown account'} · {formatNames[x.format]} · {bytes(x.bytes)}{' '}
-                      draft · Edited {when(x.edited)}
+                      {x.owner.handle || 'Unknown account'} · {formatNames[x.format]} · {bytes(x.bytes)}
+                      {x.format === 'files' ? '' : ' draft'} · Edited {when(x.edited)}
                     </small>
                   </div>
                   <span className={'badge ' + st.tone}>{st.label}</span>

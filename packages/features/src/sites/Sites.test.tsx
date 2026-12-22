@@ -107,13 +107,14 @@ describe('availability', () => {
 })
 
 describe('new site form', () => {
-  async function form(options: { handle?: string; parent?: string | null } = {}) {
+  async function form(options: { handle?: string; parent?: string | null; files?: boolean } = {}) {
     await ui.render(
       <dialog open>
         <NewSiteForm
           origin={on.url}
           handle={'handle' in options ? options.handle : 'me'}
           parent={options.parent ?? null}
+          files={options.files}
           before={<p id="before">Type picker</p>}
           close={close}
           run={run}
@@ -127,7 +128,7 @@ describe('new site form', () => {
       format: ui.$<HTMLSelectElement>('dialog select[name=format]')!,
       file: ui.$<HTMLInputElement>('dialog input[type=file]')!,
       create: ui.byText('Create site')!,
-      address: () => ui.$('dialog label:nth-of-type(3) small.mono')!.textContent,
+      address: () => ui.$('dialog label:nth-of-type(4) small.mono')!.textContent,
     }
   }
 
@@ -165,7 +166,7 @@ describe('new site form', () => {
     const d = await form({ handle: undefined, parent: 'f1' })
     await ui.type(d.title, 'Notes')
     expect(d.address()).toBe(on.url + '/…/notes')
-    expect(ui.$('dialog label:nth-of-type(3)')!.textContent).toContain(
+    expect(ui.$('dialog label:nth-of-type(4)')!.textContent).toContain(
       'This folder’s owner owns sites created here, so the site uses their address.',
     )
   })
@@ -186,13 +187,28 @@ describe('new site form', () => {
 
   it('rejects titles with slashes, since the title is the item’s name', async () => {
     const d = await form()
-    expect(ui.$('dialog label:nth-of-type(2) small')!.textContent).toBe(
+    expect(ui.$('dialog label:nth-of-type(3) small')!.textContent).toBe(
       'Also the site’s name in your files.',
     )
     await ui.type(d.title, 'Q1/Q2')
     expect(d.title.getAttribute('aria-invalid')).toBe('true')
     expect(ui.$('dialog .danger-text')!.textContent).toBe('Titles can’t contain slashes.')
     expect(d.create.disabled).toBe(true)
+  })
+
+  it('offers built websites on servers that have them, without a source file', async () => {
+    const options = () => [...ui.$<HTMLSelectElement>('dialog select')!.options].map((o) => o.value)
+    await form()
+    expect(options()).toEqual(['markdown', 'html'])
+    const d = await form({ files: true })
+    expect(options()).toEqual(['markdown', 'html', 'files'])
+    await ui.type(d.title, 'My app')
+    await ui.change(d.format, 'files')
+    expect(ui.$('dialog input[type=file]')).toBeNull()
+    await ui.submit(ui.$<HTMLFormElement>('dialog form'))
+    expect(api.posts()).toEqual([
+      { op: 'create', title: 'My app', slug: 'my-app', format: 'files', source: '', parent: null },
+    ])
   })
 
   it('creates a site in the folder it was given', async () => {

@@ -66,6 +66,21 @@ vi.mock('../../../packages/domain/src/mounts', () => ({
 vi.mock('../../../packages/domain/src/sites', () => ({
   siteCommand: vi.fn(async (_user: unknown, body: unknown) => ({ site: body })),
 }))
+vi.mock('../../../packages/domain/src/siteFiles', async () => {
+  const { z } = await import('zod')
+  return {
+    downloadFiles: vi.fn(async (_user: unknown, id: string) => new Response('files of ' + id)),
+    message: z.string().trim().max(20).default(''),
+  }
+})
+vi.mock('../../../packages/domain/src/siteUpload', () => ({
+  receive: vi.fn(async (_user: unknown, id: string, r: Request, o: object) => ({
+    pushed: id,
+    body: await r.text(),
+    ...o,
+  })),
+  uploadSite: vi.fn(async (r: Request) => ({ key: r.headers.get('authorization') })),
+}))
 vi.mock('../../../packages/storage/src/local', async () => {
   const { Fault } = await import('../../../packages/domain/src/policy')
   return {
@@ -195,6 +210,36 @@ describe('mounted folders', () => {
     expect(mounts.manage).toHaveBeenCalledWith({ id: 'u1' }, { op: 'list' })
   })
 
+  test('a site’s files are pushed with a session from DevDrive’s own pages', async () => {
+    const push = (path: string, headers?: HeadersInit) =>
+      route.POST(
+        new Request('https://drive.example/api/v1/' + path, {
+          method: 'POST',
+          body: 'archive',
+          headers: headers ?? ORIGIN,
+        }),
+      )
+    expect(await (await push('sites/s1?publish=1&message=%20hi%20')).json()).toEqual({
+      pushed: 's1',
+      body: 'archive',
+      publish: true,
+      message: 'hi',
+    })
+    expect(await (await push('sites/s1')).json()).toMatchObject({ publish: false, message: '' })
+    expect((await push('sites/s1?message=' + 'x'.repeat(21))).status).toBe(400)
+    expect((await push('sites/s1', { origin: 'https://evil.example' })).status).toBe(403)
+    h.user = new Fault('Sign in', 401)
+    expect((await push('sites/s1')).status).toBe(401)
+    // An upload command carries its own key: no session, and no Origin.
+    const upload = await push('site-upload', { authorization: 'Bearer k' })
+    expect(await upload.json()).toEqual({ key: 'Bearer k' })
+    const get = new Request('https://drive.example/api/v1/site-upload')
+    expect((await route.GET(get)).status).toBe(401)
+  })
+  test('downloads of site files are told apart from other downloads', async () => {
+    expect(await (await call('GET', 'download/s1?site&v=2')).text()).toBe('files of s1')
+    expect(await (await call('GET', 'download/f1?v=2')).text()).toContain('file https')
+  })
   test('sites commands need a session and the same origin', async () => {
     expect(await (await call('POST', 'sites', { op: 'list' })).json()).toEqual({
       site: { op: 'list' },

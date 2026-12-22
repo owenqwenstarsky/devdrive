@@ -10,6 +10,8 @@ import { begin, download, transfer } from '../../../../../../packages/storage/sr
 import { browse, manage, publicFile } from '../../../../../../packages/domain/src/mounts'
 import { serverVersion, updateChecker } from '../../../../../../packages/domain/src/updates'
 import { siteCommand } from '../../../../../../packages/domain/src/sites'
+import { downloadFiles, message } from '../../../../../../packages/domain/src/siteFiles'
+import { receive, uploadSite } from '../../../../../../packages/domain/src/siteUpload'
 import { sitesUrl } from '../../../../../../packages/domain/src/sitesConfig'
 
 // Uses node:fs, Prisma and per-request auth: never cache or prerender.
@@ -36,6 +38,9 @@ async function handle(r: Request) {
       })
       return JSON.parse(raw.toString())
     }
+    // Site builds pushed from a terminal. They carry their own key and no cookies, so there is no
+    // session another site could misuse, and curl sends no Origin.
+    if (route === 'site-upload' && r.method === 'POST') return json(await uploadSite(r))
     if (r.method !== 'GET') sameOrigin(r)
     // Public, so the desktop app can check compatibility before or without signing in.
     if (route === 'version' && r.method === 'GET') return json(serverVersion())
@@ -62,6 +67,8 @@ async function handle(r: Request) {
         check(user.admin, 'Administrators only')
         return json(await updates())
       }
+      if (route === 'download' && url.searchParams.has('site'))
+        return await downloadFiles(user, id, url.searchParams)
       if (route === 'download') return await download(user.id, id, r)
       // The app asking for access on the consent screen (shown only after signing in).
       if (route === 'consent') {
@@ -79,6 +86,14 @@ async function handle(r: Request) {
     if (route === 'uploads') return json(await begin(user.id, await body()))
     if (route === 'git') return json(await gitAction(user.id, await body()))
     if (route === 'mounts') return json(await manage(user, await body()))
+    // A site's files, as an archive in the request body.
+    if (route === 'sites' && id)
+      return json(
+        await receive(user, id, r, {
+          publish: url.searchParams.get('publish') === '1',
+          message: message.parse(url.searchParams.get('message') ?? ''),
+        }),
+      )
     if (route === 'sites') return json(await siteCommand(user, await body()))
     if (['items', 'shares'].includes(route)) return json(await command(user, await body()))
     throw new Fault('Unknown route', 404)

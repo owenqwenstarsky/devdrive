@@ -1,146 +1,59 @@
-// Sites: single Markdown or HTML documents published to the sites service, which serves them to the
-// tailnet at /<handle>/<slug>. Every site is also a Drive item of kind 'site' with the same id: the
-// item holds its name (the page title), folder, trash state, stars and sharing, and access follows
-// Drive's rules, so people who can edit the item can change the draft and publish it. Drafts are
-// otherwise private; Publish stores a numbered version and makes it live. A site in trash, directly
-// or through a folder, isn't served. Administrators can turn Sites off and remove any site.
-import { createHash } from 'node:crypto'
+// Sites: single Markdown or HTML documents, or folders of files such as a built Next.js app, published
+// to the sites service, which serves them to the tailnet at /<handle>/<slug>. Every site is also a Drive
+// item of kind 'site' with the same id: the item holds its name (the page title), folder, trash state,
+// stars and sharing, and access follows Drive's rules, so people who can edit the item can change the
+// draft and publish it. Drafts are otherwise private; Publish stores a numbered version and makes it
+// live. Files sites have no draft: each push stores a version (siteFiles.ts), and Publish makes the
+// newest one live. A site in trash, directly or through a folder, isn't served. Administrators can turn
+// Sites off and remove any site.
 import { z } from 'zod'
-import type { Item, Site, SiteVersion, User } from '@prisma/client'
+import type { Item, User } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
-import type {
-  ItemSite,
-  SiteAdminRow,
-  SiteDetail,
-  SiteSummary,
-  SiteVersionInfo,
-} from '../../contracts/src/client'
+import type { ItemSite, SiteAdminRow, SiteDetail, SiteVersionInfo } from '../../contracts/src/client'
 import { renderSite } from '../../sites/src/render'
 import {
   bytesOf,
-  SITE_LIMIT,
-  SITES_PER_USER,
   siteAddress,
   siteFormats,
   slugPattern,
   TITLE_MAX,
-  TITLE_RULE,
-  titleAllowed,
   VERSION_KEEP,
+  type PageFormat,
   type SiteFormat,
 } from '../../sites/src/rules'
-import { capable, event, need, quota, visible } from './access'
+import { event, need, visible } from './access'
 import { agentName, agentNames } from './activity'
 import { stamp } from './attribution'
 import { check, Fault } from './policy'
-import { conflict, forbidden, quotaExceeded, tooLarge, unavailable } from './errors'
+import { conflict, forbidden, unavailable } from './errors'
 import { sitesUrl } from './sitesConfig'
+import {
+  base,
+  changed,
+  digestOf,
+  handlesOf,
+  id,
+  limit,
+  liveOf,
+  livesOf,
+  missing,
+  number,
+  open,
+  pageOnly,
+  ready,
+  room,
+  siteTitle,
+  sizeOf,
+  source,
+  summary,
+  taken,
+  unchanged,
+} from './siteCore'
+import { fileOps, goLive, latestFiles, sweep } from './siteFiles'
 
-const id = z.string().min(1).max(100)
-export const siteTitle = z
-  .string()
-  .transform((s) => s.normalize('NFC').trim())
-  .pipe(z.string().min(1).max(TITLE_MAX).refine(titleAllowed, TITLE_RULE))
+export { digestOf, siteTitle, unchanged }
 const slug = z.string().regex(slugPattern, 'Use lowercase letters, digits and hyphens')
 const format = z.enum(siteFormats)
-const source = z.string().max(SITE_LIMIT * 4)
-const number = z.int().min(1).max(2147483647)
-/** The draft's digest as the caller last saw it. Optional, so callers that don't send it save as before. */
-const base = z
-  .string()
-  .regex(/^[0-9a-f]{64}$/)
-  .optional()
-
-export const digestOf = (f: string, text: string) =>
-  createHash('sha256')
-    .update(f + '\n' + text)
-    .digest('hex')
-
-const missing = () => unavailable('Site unavailable')
-/** Fails when the draft changed since the caller read it (`base`), so neither side overwrites the other. */
-export function unchanged(s: Pick<Site, 'digest'>, seen: string | undefined) {
-  if (seen !== undefined && seen !== s.digest)
-    throw new Fault('This draft changed since you last loaded it', 409, 'stale_draft', {
-      digest: s.digest,
-    })
-}
-const sizeOf = (text: string) => {
-  const n = bytesOf(text)
-  if (n > SITE_LIMIT) throw tooLarge(n, SITE_LIMIT)
-  return n
-}
-/** Fails unless the owner's quota has room for `extra` more bytes (negative means freeing space). */
-async function room(tx: Tx, owner: string, extra: number) {
-  if (extra > 0 && !(await quota(tx, owner, BigInt(extra))).allowed) throw quotaExceeded()
-}
-type Live = Pick<SiteVersion, 'digest'> | null | undefined
-/** What every summary needs besides the site row: its item's name and the owner's handle. */
-type Names = { name: string; handle: string; level?: number }
-function summary(s: Site, n: Names, origin: string, live: Live): SiteSummary {
-  return {
-    id: s.id,
-    title: n.name,
-    slug: s.slug,
-    format: s.format as SiteFormat,
-    live: s.live,
-    changed: live ? live.digest !== s.digest : s.draftBytes > 0,
-    address: siteAddress(origin, n.handle, s.slug),
-    bytes: s.draftBytes,
-    created: s.created.toISOString(),
-    edited: s.edited.toISOString(),
-    digest: s.digest,
-    ...(n.level !== undefined && { level: n.level }),
-  }
-}
-async function liveOf(tx: Tx, s: Site) {
-  return s.live === null
-    ? null
-    : tx.siteVersion.findUnique({
-        where: { site_number: { site: s.id, number: s.live } },
-        select: { digest: true },
-      })
-}
-/** The live versions' digests of several sites, keyed by site id. */
-async function livesOf(tx: Tx, sites: Site[]) {
-  const live = sites.filter((s) => s.live !== null)
-  const rows = live.length
-    ? await tx.siteVersion.findMany({
-        where: { OR: live.map((s) => ({ site: s.id, number: s.live! })) },
-        select: { site: true, digest: true },
-      })
-    : []
-  return new Map(rows.map((r) => [r.site, r]))
-}
-/** Handles of several accounts, keyed by user id. */
-async function handlesOf(tx: Tx, ids: string[]) {
-  const users = await tx.user.findMany({ where: { id: { in: [...new Set(ids)] } } })
-  return new Map(users.map((u) => [u.id, u]))
-}
-/**
- * A site and its item, when the caller can open the item: view access for reading, edit access
- * (`edit`) for changing the draft, settings or what's live. Sites the caller can't see, and sites in
- * trash, are reported as missing, so ids don't reveal what exists.
- */
-async function open(tx: Tx, me: User, siteId: string, edit = false) {
-  const s = await tx.site.findUnique({ where: { id: siteId } })
-  if (!s) throw missing()
-  const found = await capable(tx, me.id, s.id).catch((e: unknown) => {
-    throw e instanceof Fault && e.status === 404 ? missing() : e
-  })
-  if (found.item.kind !== 'site') throw missing()
-  if (edit && !found.caps.edit) throw forbidden('You can view this site but not change it')
-  const handle =
-    s.owner === me.id
-      ? me.handle
-      : ((await tx.user.findUnique({ where: { id: s.owner } }))?.handle ?? '')
-  const names: Names = { name: found.item.name, handle, level: found.caps.level }
-  return { s, item: found.item, names }
-}
-/** Fails while the owner already has `count` sites or more. */
-async function limit(tx: Tx, owner: string) {
-  const count = await tx.site.count({ where: { owner } })
-  check(count < SITES_PER_USER, 'You can have at most ' + SITES_PER_USER + ' sites', 409, 'conflict')
-}
 
 const owner = {
   /** Every site the caller can open, newest edit first. */
@@ -162,7 +75,7 @@ const owner = {
           const x = byId.get(s.id)!
           return summary(
             s,
-            { name: x.name, handle: people.get(s.owner)?.handle ?? '', level: x.level },
+            { name: x.name, size: x.size, handle: people.get(s.owner)?.handle ?? '', level: x.level },
             origin,
             live.get(s.id),
           )
@@ -191,6 +104,12 @@ const owner = {
     const q = z
       .object({ title: siteTitle, slug, format, source: source.default(''), parent: id.nullish() })
       .parse(b)
+    check(
+      q.format !== 'files' || !q.source,
+      'A files site has no source. Push files to it.',
+      400,
+      'invalid',
+    )
     const draftBytes = sizeOf(q.source)
     const made = await write(async (tx) => {
       const folder = q.parent
@@ -226,14 +145,17 @@ const owner = {
           format: q.format,
           draft: q.source,
           draftBytes,
-          digest: digestOf(q.format, q.source),
+          digest: q.format === 'files' ? '' : digestOf(q.format, q.source),
         },
       })
       const handle =
         owner === me.id
           ? me.handle
           : ((await tx.user.findUnique({ where: { id: owner } }))?.handle ?? '')
-      return { site, names: { name: item.name, handle, level: owner === me.id ? 3 : 2 } }
+      return {
+        site,
+        names: { name: item.name, size: item.size, handle, level: owner === me.id ? 3 : 2 },
+      }
     })
     return {
       ...summary(made.site, made.names, origin, null),
@@ -247,6 +169,7 @@ const owner = {
     const draftBytes = sizeOf(q.source)
     return write(async (tx) => {
       const { s, names } = await open(tx, me, q.id, true)
+      pageOnly(s)
       unchanged(s, q.base)
       await room(tx, s.owner, draftBytes - s.draftBytes)
       const next = await tx.site.update({
@@ -265,6 +188,7 @@ const owner = {
         title: siteTitle.optional(),
         slug: slug.optional(),
         format: format.optional(),
+        leaveFiles: z.boolean().default(false),
         base,
       })
       .parse(b)
@@ -278,22 +202,48 @@ const owner = {
         names.name = q.title
       }
       const f = q.format ?? (s.format as SiteFormat)
+      let digest = s.digest
+      // Apps from before files sites show their format as Markdown and send that with any change.
+      check(
+        f === s.format || s.format !== 'files' || q.leaveFiles,
+        'This site holds files. Update the DevDrive app to change its settings.',
+        400,
+        'invalid',
+      )
+      if (f !== s.format) {
+        // The draft stays when a site becomes a files site, and pushed versions stay when it stops
+        // being one, so changing the format loses nothing either way.
+        const pushed = f === 'files' ? await latestFiles(tx, s.id) : null
+        digest = f === 'files' ? (pushed?.digest ?? '') : digestOf(f, s.draft)
+        names.size = BigInt(f === 'files' ? (pushed?.bytes ?? 0) : s.draftBytes)
+        await tx.item.update({ where: { id: s.id }, data: { size: names.size } })
+      }
       const next = await tx.site.update({
         where: { id: s.id },
-        data: { slug: q.slug, format: f, digest: digestOf(f, s.draft) },
+        data: { slug: q.slug, format: f, digest },
       })
       await event(tx, me.id, 'siteSettings', s.id)
       return summary(next, names, origin, await liveOf(tx, next))
     })
   },
+  /** Publishes the draft as a new version, or makes a files site's newest version live. */
   async publish(me: User, origin: string, b: unknown) {
     const q = z.object({ id, base }).parse(b)
     // Render outside the write lock; a large Markdown document can take a moment.
     const before = await db.$transaction((tx) => open(tx, me, q.id, true))
     // Publish only the draft the caller saw. A change during rendering is caught below.
     unchanged(before.s, q.base)
+    if (before.s.format === 'files')
+      return write(async (tx) => {
+        const { s, names } = await open(tx, me, q.id, true)
+        unchanged(s, q.base)
+        const newest = s.format === 'files' ? await latestFiles(tx, s.id) : null
+        check(newest, 'Push files to this site before publishing it', 400, 'invalid')
+        const next = await goLive(tx, me, s, newest, 'sitePublish')
+        return summary(next, names, origin, newest)
+      })
     const html = renderSite({
-      format: before.s.format as SiteFormat,
+      format: before.s.format as PageFormat,
       source: before.s.draft,
       title: before.names.name,
     })
@@ -311,11 +261,13 @@ const owner = {
       const old = await tx.siteVersion.findMany({
         where: { site: s.id },
         orderBy: { number: 'desc' },
-        select: { number: true, bytes: true },
+        select: { number: true, bytes: true, format: true },
       })
       // The new version is live, so the previous live one may be pruned along with the oldest.
       const pruned = old.slice(VERSION_KEEP - 1)
-      await room(tx, s.owner, bytes - pruned.reduce((sum, v) => sum + v.bytes, 0))
+      // The files of a site that used to hold some are counted, and freed, separately.
+      const freed = pruned.reduce((sum, v) => sum + (v.format === 'files' ? 0 : v.bytes), 0)
+      await room(tx, s.owner, bytes - freed)
       await tx.siteVersion.create({
         data: stamp({
           site: s.id,
@@ -332,6 +284,7 @@ const owner = {
         await tx.siteVersion.deleteMany({
           where: { site: s.id, number: { in: pruned.map((v) => v.number) } },
         })
+      if (pruned.some((v) => v.format === 'files')) await sweep(tx, s.id)
       const next = await tx.site.update({ where: { id: s.id }, data: { live: n } })
       await event(tx, me.id, 'sitePublish', s.id)
       return summary(next, names, origin, { digest: s.digest })
@@ -353,7 +306,16 @@ const owner = {
       const rows = await tx.siteVersion.findMany({
         where: { site: s.id },
         orderBy: { number: 'desc' },
-        select: { number: true, format: true, bytes: true, created: true, author: true, via: true },
+        select: {
+          number: true,
+          format: true,
+          bytes: true,
+          created: true,
+          author: true,
+          via: true,
+          files: true,
+          message: true,
+        },
       })
       const handles = await handlesOf(
         tx,
@@ -372,6 +334,7 @@ const owner = {
           author: handles.get(r.author)?.handle ?? '',
           via: agentName(agents, r.via),
           live: r.number === s.live,
+          ...(r.format === 'files' && { files: r.files, message: r.message }),
         })),
       }
     })
@@ -384,6 +347,7 @@ const owner = {
         where: { site_number: { site: s.id, number: q.number } },
       })
       if (!v) throw unavailable('Version unavailable')
+      check(v.format !== 'files', 'This version holds files, not one document', 400, 'invalid')
       return { number: v.number, format: v.format as SiteFormat, source: v.source }
     })
   },
@@ -394,11 +358,10 @@ const owner = {
       const { s, names } = await open(tx, me, q.id, true)
       const v = await tx.siteVersion.findUnique({
         where: { site_number: { site: s.id, number: q.number } },
-        select: { digest: true },
+        select: { number: true, format: true, digest: true },
       })
       if (!v) throw unavailable('Version unavailable')
-      const next = await tx.site.update({ where: { id: s.id }, data: { live: q.number } })
-      await event(tx, me.id, 'siteRollback', s.id)
+      const next = await goLive(tx, me, s, v, 'siteRollback')
       return summary(next, names, origin, v)
     })
   },
@@ -412,6 +375,12 @@ const owner = {
         where: { site_number: { site: s.id, number: q.number } },
       })
       if (!v) throw unavailable('Version unavailable')
+      check(
+        v.format !== 'files',
+        'This version holds files, so it can’t become a draft. Make it live instead.',
+        400,
+        'invalid',
+      )
       const draftBytes = bytesOf(v.source)
       await room(tx, s.owner, draftBytes - s.draftBytes)
       const next = await tx.site.update({
@@ -426,17 +395,6 @@ const owner = {
       } satisfies SiteDetail
     })
   },
-}
-/** Fails when the owner already has a site at this address. */
-async function taken(tx: Tx, user: string, value: string, mine = true) {
-  const other = await tx.site.findFirst({ where: { owner: user, slug: value } })
-  if (other)
-    throw conflict(
-      mine
-        ? 'You already have a site at this address'
-        : 'This folder’s owner already has a site at this address',
-      { slug: value },
-    )
 }
 /** The first free address for a copy: `<slug>-copy`, then `<slug>-copy-2`, and so on. */
 async function copySlug(tx: Tx, owner: string, from: string) {
@@ -454,11 +412,16 @@ async function copySlug(tx: Tx, owner: string, from: string) {
  * at the first free `-copy` address. Called by the items `copy` operation, which has checked access.
  */
 export async function duplicateSite(tx: Tx, x: Item, title: string) {
-  if (!sitesUrl()) throw new Fault('Sites aren’t set up on this server', 404, 'unavailable')
-  const instance = await tx.instance.findFirstOrThrow()
-  if (!instance.sites) throw forbidden('Sites are turned off on this server')
+  await ready()
   const s = await tx.site.findUnique({ where: { id: x.id } })
   if (!s) throw missing()
+  // A build only works at the address it was made for, so a copy at another one would be broken.
+  check(
+    s.format !== 'files',
+    'Sites that hold files can’t be duplicated. Create a new site and push a build made for its address.',
+    400,
+    'invalid',
+  )
   // "Copy of …" can run past the title limit; the copy keeps as much of the name as fits.
   const name = siteTitle.parse(title.normalize('NFC').trim().slice(0, TITLE_MAX))
   await limit(tx, x.owner)
@@ -493,8 +456,9 @@ export async function siteStates(tx: Tx, ids: string[], origin: string) {
       s.id,
       {
         live: s.live,
-        changed: live.get(s.id) ? live.get(s.id)!.digest !== s.digest : s.draftBytes > 0,
+        changed: changed(s, live.get(s.id)),
         address: siteAddress(origin, people.get(s.owner)?.handle ?? '', s.slug),
+        format: s.format as SiteFormat,
       },
     ]),
   )
@@ -537,7 +501,11 @@ const admin = {
         rows.push({
           ...summary(
             s,
-            { name: items.get(s.id)?.name ?? '', handle: u?.handle ?? '' },
+            {
+              name: items.get(s.id)?.name ?? '',
+              size: items.get(s.id)?.size ?? 0,
+              handle: u?.handle ?? '',
+            },
             origin,
             live.get(s.id),
           ),
@@ -586,7 +554,7 @@ const admin = {
   },
 }
 type Op = (me: User, origin: string, b: unknown) => Promise<unknown>
-const ownerOps: Record<string, Op> = owner
+const ownerOps: Record<string, Op> = { ...owner, ...fileOps }
 const adminOps: Record<string, Op> = admin
 
 /** POST /api/v1/sites: `{op, ...}`. */

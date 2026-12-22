@@ -108,9 +108,10 @@ vi.mock('../../database/src/client', () => {
     },
     job: { create: async () => {} },
     change: { create: async () => {} },
-    // Quota also counts site drafts and versions; these tests have none.
+    // Quota also counts site drafts, versions and files; these tests have none.
     site: { aggregate: async () => ({ _sum: { draftBytes: null } }) },
     siteVersion: { aggregate: async () => ({ _sum: { bytes: null } }) },
+    siteBlob: { aggregate: async () => ({ _sum: { size: null } }) },
   }
   return {
     db,

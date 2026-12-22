@@ -17,7 +17,7 @@ import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { unified } from 'unified'
-import type { SiteFormat } from './rules'
+import type { PageFormat } from './rules'
 import remarkSvgBlock from './svgBlock'
 
 const syntax = createLowlight(common)
@@ -84,7 +84,7 @@ export function renderSite({
   source,
   title,
 }: {
-  format: SiteFormat
+  format: PageFormat
   source: string
   title: string
 }) {

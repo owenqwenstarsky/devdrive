@@ -235,6 +235,7 @@ Neither question changes the code. They only affect the operator steps.
 
 ## Deviations from this plan
 
+- **Multi-file sites.** They were out of scope here and were added later as the Files format. See the [files sites plan](site-files-plan.md).
 - **HTML in Markdown.** Later releases put HTML inside Markdown into the page as written, styles and scripts included, instead of showing it as text. Markdown sites are served in the same sandbox as HTML sites, so they gain nothing HTML sites didn't have. See [Sites](self-hosting/sites.md#html-and-css-in-markdown-sites).
 - **Markdown rendering without React.** Next.js refuses `react-dom/server` in route handlers, so `renderSite` doesn't use `react-markdown`. It runs `unified` with `remark-parse`, `remark-gfm` and `remark-rehype`, then serializes with `hast-util-to-html`. As in react-markdown, links and images with unsafe protocols lose their address (`safeUrl`). The file is `packages/sites/src/render.ts`.
 - **Extra dependencies.** Besides `remark-gfm` 4.0.1, the root `package.json` now lists `hast-util-to-html` 9.0.7 and `@types/hast` 3.0.5 (dev). It also lists `unified` 11.0.5, `remark-parse` 11.0.0 and `remark-rehype` 11.1.2. Those three were already installed through `react-markdown`, at the same versions.

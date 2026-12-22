@@ -518,7 +518,12 @@ describe('sites as Drive items', () => {
     const d = await create('editor', { source: 'one' })
     const state = async () =>
       (await list(user('editor'), new URLSearchParams())).items.find((x) => x.id === d.id) as any
-    expect((await state()).site).toEqual({ live: null, changed: true, address: ORIGIN + '/ed/notes' })
+    expect((await state()).site).toEqual({
+      live: null,
+      changed: true,
+      address: ORIGIN + '/ed/notes',
+      format: 'markdown',
+    })
     await run('editor', 'publish', { id: d.id })
     expect((await state()).site).toMatchObject({ live: 1, changed: false })
     await run('editor', 'save', { id: d.id, source: 'two' })
