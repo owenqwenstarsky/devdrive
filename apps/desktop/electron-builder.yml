@@ -19,3 +19,20 @@ mac:
   # notarization, and with an ad-hoc identity its library validation would refuse Electron's frameworks.
   identity: '-'
   hardenedRuntime: false
+win:
+  # One installer is both the first install and the update the app downloads and runs silently.
+  target:
+    - target: nsis
+      arch: [x64]
+nsis:
+  artifactName: DevDrive-Setup-${version}-${arch}.${ext}
+  # Installs for the current person without questions or an administrator, so updates need neither.
+  # The updater relies on this, on the silent /S --updated --force-run flags of a one-click
+  # installer, and on the uninstaller's name (apps/desktop/src/updaterWindows.ts). Windows builds
+  # pass extraMetadata.name=devdrive (package:win), which names the install and user data folders.
+  oneClick: true
+  perMachine: false
+  # Uninstalling keeps the sign-in and unsent drafts, as deleting the app on macOS does.
+  deleteAppDataOnUninstall: false
+  # Only full downloads are used, so the partial-download index isn't needed.
+  differentialPackage: false

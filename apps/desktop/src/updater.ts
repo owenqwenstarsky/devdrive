@@ -4,6 +4,9 @@
 // helper swaps the .app bundle once the app has quit and, when asked to, opens the new version.
 // The app is not signed with a Developer ID, so Squirrel/electron-updater can't be used.
 //
+// The checks, questions and states are the same on Windows; updaterWindows.ts has its manifest
+// (latest-win.json) and its download and install steps.
+//
 // This module has no Electron imports: main.ts supplies dialogs, the tray and quitting, which keeps
 // the decisions here testable in memory.
 import { createHash } from 'node:crypto'
@@ -34,16 +37,27 @@ export const CHECK_EVERY = 6 * 60 * 60 * 1000
 /** Larger downloads are refused: the packaged app is far smaller. */
 const MAX_SIZE = 1024 ** 3
 
-const Asset = z.object({
-  name: z.string().regex(/^DevDrive-[0-9.]+-arm64\.(zip|dmg)$/),
-  size: z.int().positive().max(MAX_SIZE),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-})
+/** One published file: its name, size and SHA-256. */
+export const asset = (name: RegExp) =>
+  z.object({
+    name: z.string().regex(name),
+    size: z.int().positive().max(MAX_SIZE),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+/** What every platform's manifest says about a release, besides its files. */
+export const ReleaseFields = {
+  version: z.string().refine((v) => !!parseVersion(v) && !v.startsWith('v'), 'Not a release version'),
+  commit: z.string(),
+  publishedAt: z.string(),
+}
+export type Release = { version: string; commit: string; publishedAt: string }
+/** Where a platform's newest release is described, and how to read that. */
+export type Releases<M extends Release> = { url: string; parse: (value: unknown) => M }
+
+const Asset = asset(/^DevDrive-[0-9.]+-arm64\.(zip|dmg)$/)
 const ManifestSchema = z
   .object({
-    version: z.string().refine((v) => !!parseVersion(v) && !v.startsWith('v'), 'Not a release version'),
-    commit: z.string(),
-    publishedAt: z.string(),
+    ...ReleaseFields,
     zip: Asset,
     dmg: Asset,
   })
@@ -51,12 +65,13 @@ const ManifestSchema = z
   .refine((m) => m.dmg.name === `DevDrive-${m.version}-arm64.dmg`, 'DMG does not match the version')
 export type Manifest = z.infer<typeof ManifestSchema>
 export const parseManifest = (value: unknown): Manifest => ManifestSchema.parse(value)
+export const MAC_RELEASES: Releases<Manifest> = { url: MANIFEST_URL, parse: parseManifest }
 
 /** The .app bundle that contains this executable, or null outside a bundle. */
 export function bundlePath(execPath: string) {
   return /^(\/.+?\.app)\/Contents\/MacOS\/[^/]+$/.exec(execPath)?.[1] ?? null
 }
-export type Blocker = 'development' | 'platform' | 'translocated' | 'volume' | 'readonly'
+export type Blocker = 'development' | 'platform' | 'translocated' | 'volume' | 'readonly' | 'uninstalled'
 /** Why this copy of the app can't replace itself, or null when it can. */
 export function installBlocker(input: {
   packaged: boolean
@@ -75,13 +90,15 @@ export function installBlocker(input: {
 }
 export const blockerMessage: Record<Blocker, string> = {
   development: 'This copy of DevDrive was not installed from a release, so it can’t update itself.',
-  platform: 'Automatic updates are only available on macOS.',
+  platform: 'Automatic updates are only available on macOS and Windows.',
   translocated:
     'macOS is running DevDrive from a temporary location. Move DevDrive to your Applications folder, open it from there, and try again.',
   volume:
     'DevDrive is running from the disk image. Drag it to your Applications folder, open it from there, and try again.',
   readonly:
     'DevDrive can’t replace itself in its current folder. Install the new version from the release page instead.',
+  uninstalled:
+    'This copy of DevDrive was not set up by its installer, so it can’t update itself. Install the new version from the release page instead.',
 }
 
 /** Writes a download while counting and hashing it, and refuses anything that doesn't match. */
@@ -131,39 +148,42 @@ fi
 if [ "$relaunch" = 1 ]; then open "$app"; fi
 `
 
-export type UpdateState =
+export type UpdateState<M extends Release = Release> =
   | { kind: 'idle' }
   | { kind: 'checking' }
-  | { kind: 'available'; manifest: Manifest }
-  | { kind: 'downloading'; manifest: Manifest; fraction: number }
-  | { kind: 'ready'; manifest: Manifest; app: string }
+  | { kind: 'available'; manifest: M }
+  | { kind: 'downloading'; manifest: M; fraction: number }
+  /** `app` is what `install` takes: the new .app bundle on macOS, the installer on Windows. */
+  | { kind: 'ready'; manifest: M; app: string }
 
-export type UpdaterDeps = {
+export type UpdaterDeps<M extends Release = Manifest> = {
   /** Version of the running app. */
   version: string
   fetch: typeof fetch
+  releases: Releases<M>
   /** Why the app can't replace itself, checked when the person chooses to update. */
   blocker: () => Promise<Blocker | null>
-  /** Downloads the ZIP into a fresh folder, verified, and returns the unpacked, checked .app path. */
-  prepare: (manifest: Manifest, progress: (fraction: number) => void) => Promise<string>
-  /** Starts the detached helper that swaps the bundle once this process exits. */
+  /** Downloads the update into a fresh folder, verified, and returns the path `install` takes. */
+  prepare: (manifest: M, progress: (fraction: number) => void) => Promise<string>
+  /** Starts the detached helper or installer that replaces the app once this process exits. */
   install: (app: string, relaunch: boolean) => void
   quit: () => void
   ui: {
     /** Asks whether to update. */
-    offer: (manifest: Manifest, current: string) => Promise<'update' | 'later'>
+    offer: (manifest: Release, current: string) => Promise<'update' | 'later'>
     /** Asks whether to restart now; otherwise the update installs when the app next quits. */
-    ready: (manifest: Manifest) => Promise<'restart' | 'later'>
+    ready: (manifest: Release) => Promise<'restart' | 'later'>
     upToDate: (current: string) => void
-    blocked: (manifest: Manifest, blocker: Blocker) => void
+    blocked: (manifest: Release, blocker: Blocker) => void
     failed: (message: string) => void
     /** Called on every state change, for the tray menu and progress bar. */
     changed: (state: UpdateState) => void
   }
 }
 
-export function createUpdater(deps: UpdaterDeps) {
-  let state: UpdateState = { kind: 'idle' }
+export type Updater = ReturnType<typeof createUpdater>
+export function createUpdater<M extends Release>(deps: UpdaterDeps<M>) {
+  let state: UpdateState<M> = { kind: 'idle' }
   let declined = ''
   let relaunch = false
   /** Set between agreeing to an update and the download starting, so it never runs twice. */
@@ -172,26 +192,26 @@ export function createUpdater(deps: UpdaterDeps) {
   let checked: string | undefined
   /** Why the last check or update started from Settings failed; dialogs report the others. */
   let problem: string | undefined
-  const set = (next: UpdateState) => {
+  const set = (next: UpdateState<M>) => {
     state = next
     deps.ui.changed(state)
   }
 
   async function latest() {
-    const r = await deps.fetch(MANIFEST_URL, {
+    const r = await deps.fetch(deps.releases.url, {
       redirect: 'follow',
       cache: 'no-store',
       signal: AbortSignal.timeout(20000),
     })
     if (!r.ok) throw Error('The update server answered ' + r.status)
-    return parseManifest(await r.json())
+    return deps.releases.parse(await r.json())
   }
 
   /** Fetches the manifest and moves to idle or available. A failure restores the earlier state. */
-  async function lookup(): Promise<{ manifest?: Manifest; error?: string }> {
+  async function lookup(): Promise<{ manifest?: M; error?: string }> {
     const before = state
     set({ kind: 'checking' })
-    let manifest: Manifest
+    let manifest: M
     try {
       manifest = await latest()
     } catch (e) {
@@ -233,7 +253,7 @@ export function createUpdater(deps: UpdaterDeps) {
    * Downloads and prepares the update the person agreed to. Quiet updates (from Settings) report
    * problems on the page and leave restarting to its button instead of asking.
    */
-  async function update(manifest: Manifest, quiet = false) {
+  async function update(manifest: M, quiet = false) {
     // An offer dialog left open while Settings already started the download, or the reverse.
     if (starting || state.kind === 'downloading' || state.kind === 'ready') return
     starting = true
@@ -270,7 +290,7 @@ export function createUpdater(deps: UpdaterDeps) {
     if (!quiet) await finish(manifest, app)
   }
 
-  async function finish(manifest: Manifest, app: string) {
+  async function finish(manifest: M, app: string) {
     if ((await deps.ui.ready(manifest)) === 'restart') restart()
   }
 
@@ -282,7 +302,7 @@ export function createUpdater(deps: UpdaterDeps) {
 
   return {
     check,
-    get state() {
+    get state(): UpdateState<M> {
       return state
     },
     /** What Settings shows: the running version, the newest release and how far along it is. */
@@ -377,15 +397,49 @@ const run = (file: string, args: string[]) =>
     ),
   )
 
-/** The real download, unpack and install steps, for main.ts. */
+/** Removes leftovers from an earlier update, keeping the helper's log for troubleshooting. */
+export async function clearUpdates(root: string) {
+  const entries = await readdir(root).catch(() => [])
+  for (const entry of entries)
+    if (entry !== 'install.log') await rm(join(root, entry), { recursive: true, force: true })
+}
+/** Downloads one file of a release, refusing it unless it matches the manifest. */
+export async function download(
+  get: typeof fetch,
+  version: string,
+  file: { name: string; size: number; sha256: string },
+  to: string,
+  progress: (fraction: number) => void,
+) {
+  const r = await get(assetUrl(version, file.name), {
+    redirect: 'follow',
+    signal: AbortSignal.timeout(30 * 60 * 1000),
+  })
+  if (!r.ok || !r.body) throw Error('The update server answered ' + r.status)
+  const out = createWriteStream(to, { mode: 0o600 })
+  // Closed, not only written: Windows can't run a file that is still open for writing.
+  const done = new Promise<void>((resolve, reject) => {
+    out.on('close', resolve)
+    out.on('error', reject)
+  })
+  try {
+    await receive(
+      Readable.fromWeb(r.body as NodeReadableStream<Uint8Array>),
+      (chunk) =>
+        new Promise<void>((resolve, reject) => out.write(chunk, (e) => (e ? reject(e) : resolve()))),
+      file,
+      progress,
+    )
+  } finally {
+    out.end()
+  }
+  await done
+}
+
+/** The real download, unpack and install steps on macOS, for main.ts. */
 export function systemSteps(input: { root: string; get: typeof fetch; bundle: string | null }) {
   const { root, get, bundle } = input
-  /** Removes leftovers from an earlier update, keeping the helper's log for troubleshooting. */
-  async function cleanup() {
-    const entries = await readdir(root).catch(() => [])
-    for (const entry of entries)
-      if (entry !== 'install.log') await rm(join(root, entry), { recursive: true, force: true })
-  }
+  const cleanup = () => clearUpdates(root)
   return {
     cleanup,
     async writable() {
@@ -403,28 +457,7 @@ export function systemSteps(input: { root: string; get: typeof fetch; bundle: st
       const dir = join(root, manifest.version)
       await mkdir(join(dir, 'unpacked'), { recursive: true })
       const zip = join(dir, manifest.zip.name)
-      const r = await get(assetUrl(manifest.version, manifest.zip.name), {
-        redirect: 'follow',
-        signal: AbortSignal.timeout(30 * 60 * 1000),
-      })
-      if (!r.ok || !r.body) throw Error('The update server answered ' + r.status)
-      const out = createWriteStream(zip, { mode: 0o600 })
-      const done = new Promise<void>((resolve, reject) => {
-        out.on('finish', resolve)
-        out.on('error', reject)
-      })
-      try {
-        await receive(
-          Readable.fromWeb(r.body as NodeReadableStream<Uint8Array>),
-          (chunk) =>
-            new Promise<void>((resolve, reject) => out.write(chunk, (e) => (e ? reject(e) : resolve()))),
-          manifest.zip,
-          progress,
-        )
-      } finally {
-        out.end()
-      }
-      await done
+      await download(get, manifest.version, manifest.zip, zip, progress)
       // ditto keeps the symlinks and permissions an app bundle depends on.
       await run('/usr/bin/ditto', ['-x', '-k', zip, join(dir, 'unpacked')])
       const apps = (await readdir(join(dir, 'unpacked'))).filter((f) => f.endsWith('.app'))

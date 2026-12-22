@@ -42,7 +42,7 @@ export const desktopCache = (): DesktopEditorCache | null =>
 function mapError(e: unknown): JournalError {
   const message = (e as Error)?.message ?? ''
   if (/full|too large/i.test(message))
-    return new JournalError('quota', 'The offline cache on this Mac is full')
+    return new JournalError('quota', 'The offline cache on this computer is full')
   return new JournalError('unavailable', 'The offline cache is unavailable')
 }
 

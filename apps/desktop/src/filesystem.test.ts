@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
     close: any
   }[],
   readError: undefined as undefined | Error,
+  /** Files another program has open, which Windows doesn't let anyone replace. */
+  locked: new Set<string>(),
   authorized: undefined as unknown as (path: string, init?: RequestInit) => Promise<Response>,
 }))
 
@@ -82,6 +84,8 @@ vi.mock('node:fs/promises', () => {
     },
     writeFile: async (path: string, data: string) => put(path, Buffer.from(data)),
     rename: async (from: string, to: string) => {
+      if (h.locked.has(to)) throw Object.assign(Error('EBUSY'), { code: 'EBUSY' })
+      if (from === to) return
       put(to, fileAt(from))
       h.disk.delete(from)
     },
@@ -252,6 +256,7 @@ beforeEach(async () => {
   h.epoch = 1
   h.watchers = []
   h.readError = undefined
+  h.locked.clear()
   server = {
     items: [folder('F', 'Projects')],
     pages: {},
@@ -661,10 +666,73 @@ describe('sessions and watching', () => {
     expect(server.requests).toEqual([])
   })
 
-  test('folders are not watched outside macOS', async () => {
+  test('folders are not watched outside macOS and Windows', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux' })
     await fs.sync(['F'])
     expect(h.watchers).toEqual([])
+  })
+})
+
+describe('on Windows', () => {
+  beforeEach(() => Object.defineProperty(process, 'platform', { value: 'win32' }))
+
+  test('watches the folder, leaving out what a sync itself causes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await fs.sync(['F'])
+    const [watcher] = h.watchers
+    server.requests = []
+    // Reading files while syncing is reported as a change just after it.
+    watcher.onChange()
+    vi.advanceTimersByTime(5000)
+    expect(server.requests).toEqual([])
+    watcher.onChange()
+    vi.advanceTimersByTime(2500)
+    expect(fs.syncing()).toBe(true)
+    // A change during a sync doesn't line up another one either.
+    watcher.onChange()
+    await vi.waitFor(() => expect(fs.syncing()).toBe(false))
+    server.requests = []
+    vi.advanceTimersByTime(5000)
+    expect(server.requests).toEqual([])
+  })
+
+  test('names Windows can’t store are left alone and counted; the rest syncs', async () => {
+    remote('ok', 'ok.txt', 'F', 'fine')
+    remote('q', 'what?.txt', 'F', 'question')
+    remote('n', 'NUL.txt', 'F', 'device')
+    server.items.push(folder('D', 'Docs.', { parent: 'F' }), folder('G', 'a:b'))
+    remote('d', 'inside.txt', 'D', 'inside')
+    const result = await fs.sync(['F', 'G'])
+    expect(result.status).toBe('4 skipped, with names Windows can’t use')
+    expect(result.activity).toEqual(['download · ok.txt'])
+    expect([...h.disk.keys()].filter((k) => k.startsWith(ROOT + '/'))).toEqual([
+      ROOT + '/Projects',
+      ROOT + '/Projects/ok.txt',
+    ])
+  })
+
+  test('Explorer’s own files are neither uploaded nor downloaded', async () => {
+    remote('t', 'Thumbs.db', 'F', 'thumbs')
+    local(ROOT + '/Projects/desktop.ini', 'explorer')
+    const result = await fs.sync(['F'])
+    expect(result).toMatchObject({ status: 'Up to date', activity: [] })
+  })
+
+  test('a file another program has open waits, without copies piling up or stopping others', async () => {
+    remote('a', 'a.txt', 'F', 'one')
+    await fs.sync(['F'])
+    server.items = [folder('F', 'Projects')]
+    remote('a', 'a.txt', 'F', 'two', { head: 2 })
+    remote('b', 'b.txt', 'F', 'other')
+    h.locked.add(ROOT + '/Projects/a.txt')
+    const waiting = await fs.sync()
+    expect(waiting.status).toBe('1 files need review')
+    expect(waiting.activity[0]).toBe('download · b.txt')
+    expect(read(ROOT + '/Projects/a.txt')).toBe('one')
+    expect([...h.disk.keys()].filter((k) => k.includes('.devdrive-'))).toEqual([])
+    h.locked.clear()
+    expect((await fs.sync()).status).toBe('Up to date')
+    expect(read(ROOT + '/Projects/a.txt')).toBe('two')
   })
 })
 

@@ -6,7 +6,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { access, constants, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { posix } from 'node:path'
+import { posix, win32 } from 'node:path'
 import type {
   AgentAction,
   AgentSetup,
@@ -36,17 +36,28 @@ import {
   versionOf,
   type Configured,
 } from './agentsPolicy'
+import * as windows from './agentsWindows'
+import type { Command } from './agentsWindows'
 
 export type Run = { code: number; stdout: string; stderr: string }
 /** What agents.ts needs from the operating system, replaced in tests. */
 export type System = {
-  /** Runs a program to completion. Rejects when it can't start or runs past the timeout. */
-  run(file: string, args: string[], options: { env: NodeJS.ProcessEnv; timeout: number }): Promise<Run>
+  platform: string
+  /**
+   * Runs a program to completion. Rejects when it can't start or runs past the timeout. `verbatim`
+   * arguments are passed on Windows as they are, already quoted.
+   */
+  run(
+    file: string,
+    args: string[],
+    options: { env: NodeJS.ProcessEnv; timeout: number; verbatim?: boolean },
+  ): Promise<Run>
   /** Starts a long-running program; `done` resolves with its exit code and output. */
   start(
     file: string,
     args: string[],
     env: NodeJS.ProcessEnv,
+    verbatim?: boolean,
   ): { done: Promise<{ code: number; output: string }>; kill: () => void }
   executable(path: string): Promise<boolean>
   read(path: string): Promise<string | null>
@@ -69,8 +80,37 @@ export function createAgents({ system, origin, fetch, confirm }: AgentsDeps) {
   let located: Promise<Located> | undefined
   let signing: { tool: AgentTool; kill: () => void; canceled: boolean } | undefined
   let busy = false
+  const onWindows = system.platform === 'win32'
 
+  /** Runs one of the CLIs in the background. */
+  async function cli(bin: string, args: string[], env: NodeJS.ProcessEnv) {
+    const c: Command = onWindows ? windows.launch(bin, args, env) : { file: bin, args }
+    return system.run(c.file, c.args, { env, timeout: COMMAND_TIMEOUT, verbatim: c.verbatim })
+  }
+
+  async function findOnWindows(): Promise<Located> {
+    const saved = await system
+      .run(windows.systemProgram(system.env, 'reg.exe'), windows.REG_ARGS, {
+        env: system.env,
+        timeout: SHELL_TIMEOUT,
+      })
+      .catch(() => null)
+    const dirs = windows.searchPath(
+      windows.registryPath(saved?.stdout, system.env),
+      system.env,
+      system.home,
+    )
+    const bins: Located['bins'] = {}
+    for (const tool of TOOLS)
+      for (const file of dirs.flatMap((dir) => windows.programs(dir, tool)))
+        if (await system.executable(file)) {
+          bins[tool] = file
+          break
+        }
+    return { env: windows.withPath(system.env, dirs), bins }
+  }
   async function find(): Promise<Located> {
+    if (onWindows) return findOnWindows()
     const shell = await system
       .run(shellOf(system.env), SHELL_ARGS, { env: system.env, timeout: SHELL_TIMEOUT })
       .catch(() => null)
@@ -108,10 +148,10 @@ export function createAgents({ system, origin, fetch, confirm }: AgentsDeps) {
 
   async function configured(tool: AgentTool, bin: string, env: NodeJS.ProcessEnv): Promise<Configured> {
     if (tool === 'claude')
-      return claudeServer(await system.read(posix.join(system.home, '.claude.json')))
-    const r = await system
-      .run(bin, CODEX_GET, { env, timeout: COMMAND_TIMEOUT })
-      .catch(() => ({ code: 1, stdout: '', stderr: '' }))
+      return claudeServer(
+        await system.read((onWindows ? win32 : posix).join(system.home, '.claude.json')),
+      )
+    const r = await cli(bin, CODEX_GET, env).catch(() => ({ code: 1, stdout: '', stderr: '' }))
     return r.code === 0 ? codexServer(r.stdout) : { configured: false, url: null, signedIn: null }
   }
 
@@ -120,8 +160,7 @@ export function createAgents({ system, origin, fetch, confirm }: AgentsDeps) {
     const base = { tool, signingIn: signing?.tool === tool }
     if (!bin) return { ...base, path: null, version: null, configured: false, url: null, signedIn: null }
     const [version, state] = await Promise.all([
-      system
-        .run(bin, ['--version'], { env: where.env, timeout: COMMAND_TIMEOUT })
+      cli(bin, ['--version'], where.env)
         .then((r) => (r.code === 0 ? versionOf(r.stdout) : null))
         .catch(() => null),
       configured(tool, bin, where.env),
@@ -136,7 +175,7 @@ export function createAgents({ system, origin, fetch, confirm }: AgentsDeps) {
 
   /** Runs one CLI step; a failure becomes an error with the CLI's own last line. */
   async function step(tool: AgentTool, bin: string, args: string[], env: NodeJS.ProcessEnv) {
-    const r = await system.run(bin, args, { env, timeout: COMMAND_TIMEOUT })
+    const r = await cli(bin, args, env)
     if (r.code !== 0)
       throw Error(
         NAMES[tool] + ' couldn’t finish: ' + (lastLine(r.stderr || r.stdout) || 'exit ' + r.code),
@@ -174,8 +213,8 @@ export function createAgents({ system, origin, fetch, confirm }: AgentsDeps) {
     if (!(await confirm(removeQuestion(tool)))) throw Error('Canceled')
     const c = commands(tool, current.url ?? '')
     // Signing out first clears the stored sign-in; it fails harmlessly when there is none.
-    await system.run(bin, c.logout, { env: where.env, timeout: COMMAND_TIMEOUT }).catch(() => null)
-    const r = await system.run(bin, c.remove, { env: where.env, timeout: COMMAND_TIMEOUT })
+    await cli(bin, c.logout, where.env).catch(() => null)
+    const r = await cli(bin, c.remove, where.env)
     if (r.code !== 0 && !notFound(r.stderr + r.stdout))
       throw Error(
         NAMES[tool] + ' couldn’t finish: ' + (lastLine(r.stderr || r.stdout) || 'exit ' + r.code),
@@ -188,8 +227,10 @@ export function createAgents({ system, origin, fetch, confirm }: AgentsDeps) {
     const { where, bin, current } = await ready(tool)
     if (!url || !current.configured || current.url !== url)
       throw Error('Set up ' + NAMES[tool] + ' for this server first')
-    const login = loginCommand(tool, bin, url)
-    const child = system.start(login.file, login.args, where.env)
+    const login: Command = onWindows
+      ? windowsLogin(tool, bin, url, where.env)
+      : loginCommand(tool, bin, url)
+    const child = system.start(login.file, login.args, where.env, login.verbatim)
     const mine = { tool, kill: child.kill, canceled: false }
     signing = mine
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -249,17 +290,28 @@ export function createAgents({ system, origin, fetch, confirm }: AgentsDeps) {
   }
 }
 
+/** Claude Code signs in only in a terminal (see loginCommand); on Windows that is a console window. */
+function windowsLogin(tool: AgentTool, bin: string, url: string, env: NodeJS.ProcessEnv) {
+  const args = commands(tool, url).login
+  return tool === 'claude' ? windows.launchInTerminal(bin, args, env) : windows.launch(bin, args, env)
+}
+
 /** The real operating system, for main.ts. */
 export function systemAgents(): System {
+  const onWindows = process.platform === 'win32'
+  // Without windowsHide, every background command would flash a console window.
+  const extra = (verbatim?: boolean) =>
+    onWindows ? { windowsHide: true, windowsVerbatimArguments: !!verbatim } : {}
   return {
+    platform: process.platform,
     env: process.env,
     home: homedir(),
-    run: (file, args, { env, timeout }) =>
+    run: (file, args, { env, timeout, verbatim }) =>
       new Promise((resolve, reject) =>
         execFile(
           file,
           args,
-          { env, timeout, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
+          { env, timeout, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', ...extra(verbatim) },
           (error, stdout, stderr) => {
             const code = (error as { code?: unknown } | null)?.code
             // A program that ran and failed has a numeric exit code; anything else didn't run.
@@ -268,8 +320,8 @@ export function systemAgents(): System {
           },
         ),
       ),
-    start(file, args, env) {
-      const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    start(file, args, env, verbatim) {
+      const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'pipe'], ...extra(verbatim) })
       let output = ''
       const keep = (chunk: Buffer) => (output = (output + chunk.toString()).slice(-4000))
       child.stdout?.on('data', keep)
@@ -278,7 +330,13 @@ export function systemAgents(): System {
         child.on('error', (e) => resolve({ code: -1, output: e.message }))
         child.on('close', (code) => resolve({ code: code ?? -1, output }))
       })
-      return { done, kill: () => void child.kill() }
+      const kill = () => {
+        if (!onWindows || !child.pid) return void child.kill()
+        // Ends the whole tree: the CLI may run under cmd.exe, in a console window of its own.
+        const args = ['/pid', String(child.pid), '/t', '/f']
+        execFile(windows.systemProgram(env, 'taskkill.exe'), args, { windowsHide: true }, () => {})
+      }
+      return { done, kill }
     },
     async executable(path) {
       try {

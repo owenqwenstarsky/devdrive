@@ -1,0 +1,45 @@
+name: Package for Windows
+description: Build the Windows x64 installer, then install, update and uninstall it as a check.
+inputs:
+  version:
+    description: Version the app reports and the installer's name carries.
+    required: true
+runs:
+  using: composite
+  steps:
+    # Workspace-only change so app.getVersion() reports this version; never committed.
+    - run: npm pkg set version="$VERSION"
+      shell: bash
+      working-directory: apps/desktop
+      env:
+        VERSION: ${{ inputs.version }}
+    - run: pnpm --filter @drive/desktop package:win
+      shell: bash
+      env:
+        CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    # Runs the installer the way people do (silently) and the way the in-app updater does, and checks
+    # what apps/desktop/src/updaterWindows.ts relies on. The app itself is never started.
+    - name: Install, update and uninstall
+      shell: pwsh
+      working-directory: apps/desktop/release
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $setup = (Resolve-Path "DevDrive-Setup-$env:VERSION-x64.exe").Path
+        $folder = Join-Path $env:LOCALAPPDATA 'Programs\devdrive'
+        $app = Join-Path $folder 'DevDrive.exe'
+        $uninstall = Join-Path $folder 'Uninstall DevDrive.exe'
+        foreach ($flags in @(, @('/S')) + @(, @('--updated', '/S'))) {
+          $run = Start-Process $setup -ArgumentList $flags -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "The installer ($flags) ended with $($run.ExitCode)" }
+          foreach ($file in $app, $uninstall, (Join-Path $folder 'resources\app.asar')) {
+            if (-not (Test-Path $file)) { throw "The installer ($flags) left no $file" }
+          }
+          $found = (Get-Item $app).VersionInfo.ProductVersion
+          if (-not $found.StartsWith(($env:VERSION -split '-')[0])) { throw "Installed $found, not $env:VERSION" }
+        }
+        # The uninstaller continues from a temporary copy of itself, so wait for the app to go.
+        Start-Process $uninstall -ArgumentList '/S' -Wait
+        for ($i = 0; (Test-Path $app) -and $i -lt 60; $i++) { Start-Sleep 1 }
+        if (Test-Path $app) { throw 'The uninstaller left the app behind' }

@@ -163,7 +163,7 @@ describe('workflows', () => {
     const stamps = stepLists(text).flatMap(({ job, steps }) =>
       steps.filter((s) => s.includes('scripts/release.mjs stamp')).map((s) => [job, s]),
     )
-    expect(stamps.map(([job]) => job).sort()).toEqual(['desktop', 'images'])
+    expect(stamps.map(([job]) => job).sort()).toEqual(['desktop', 'desktop-windows', 'images'])
     for (const [job, step] of stamps) {
       const env = Object.fromEntries(
         Object.entries(jobEnv(text, job)).map(([k, v]) => [
@@ -175,5 +175,24 @@ describe('workflows', () => {
       expect(written[VERSION_FILE]).toContain(`export const MIN_DESKTOP = '${outputs.min_desktop}'`)
       expect(written[VERSION_FILE]).toContain(`export const MIN_SERVER = '${outputs.min_server}'`)
     }
+  })
+
+  it('publish every file the desktop updaters look for', async () => {
+    const text = await readFile(join(root, '.github/workflows/release.yml'), 'utf8')
+    const needs = /^ {2}publish:\n(?: {4}.*\n)*? {4}needs: \[(.*)\]$/m.exec(text)[1].split(', ')
+    expect(needs).toEqual(
+      expect.arrayContaining(['ci', 'desktop', 'desktop-windows', 'images-manifest']),
+    )
+    const create = stepLists(text)
+      .find((l) => l.job === 'publish')
+      .steps.find((s) => s.includes('gh release create'))
+    for (const file of [
+      '"DevDrive-$VERSION-arm64.dmg"',
+      '"DevDrive-$VERSION-arm64.zip"',
+      '"DevDrive-Setup-$VERSION-x64.exe"',
+      'latest-mac.json',
+      'latest-win.json',
+    ])
+      expect(create).toContain(file)
   })
 })

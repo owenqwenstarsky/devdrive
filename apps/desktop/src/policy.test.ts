@@ -135,6 +135,11 @@ describe('destinations', () => {
     expect(attachmentName("attachment; filename*=UTF-8''.hidden")).toBe('hidden')
     expect(attachmentName(null, 'file')).toBe('file')
   })
+  test('download names leave out what Windows can’t store, on Windows', () => {
+    const header = "attachment; filename*=UTF-8''" + encodeURIComponent('a<b>"c"|d?*.txt')
+    expect(attachmentName(header, 'file', 'win32')).toBe('a_b__c__d__.txt')
+    expect(attachmentName(header, 'file', 'darwin')).toBe('a<b>"c"|d?*.txt')
+  })
 })
 
 describe('API proxy', () => {

@@ -44,7 +44,7 @@ To run unreleased changes, build the images from the checkout with `docker compo
 
 ## Desktop app
 
-The macOS app checks for a new release when it starts and every six hours. It asks before downloading, and again before restarting. It also warns when it is too old for the server it is signed in to, or the server is too old for it. See [Desktop packaging](../desktop.md#updates).
+The desktop app checks for a new release when it starts and every six hours. It asks before downloading, and again before restarting. It also warns when it is too old for the server it is signed in to, or the server is too old for it. See [Desktop packaging](../desktop.md#updates).
 
 ## Editor overhaul (migration 0003)
 

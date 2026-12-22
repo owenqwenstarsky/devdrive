@@ -95,13 +95,13 @@ export function Brand({ name = 'DevDrive' }: { name?: string }) {
 }
 /**
  * A strip across the top of the window that moves it, for screens without the title bar (sign-in,
- * loading). Only the macOS desktop app needs one: its system title bar is hidden.
+ * loading). Only the desktop app on macOS and Windows needs one: its system title bar is hidden.
  */
 export function WindowDrag() {
-  const [mac, setMac] = useState(false)
+  const [hidden, setHidden] = useState(false)
   // Read after mounting, so server rendering and the first client render agree.
-  useEffect(() => setMac(window.desktop?.platform === 'darwin'), [])
-  return mac ? <div className="window-drag" aria-hidden /> : null
+  useEffect(() => setHidden(['darwin', 'win32'].includes(window.desktop?.platform ?? '')), [])
+  return hidden ? <div className="window-drag" aria-hidden /> : null
 }
 export function Dialog({
   title,
@@ -407,8 +407,9 @@ export function Shell({
     notifications: useRef<HTMLButtonElement>(null),
     help: useRef<HTMLButtonElement>(null),
   }
-  // macOS windows draw the traffic lights over the title bar, except in full screen.
-  const inset = desktop?.platform === 'darwin' && !fullScreen
+  // The window's own buttons are drawn over the title bar, except in full screen: the traffic
+  // lights on the left on macOS, minimize, maximize and close on the right on Windows.
+  const buttons = fullScreen ? '' : { darwin: ' inset', win32: ' inset-end' }[desktop?.platform ?? '']
   useEffect(() => desktop?.onWindow?.((w) => setFullScreen(w.fullScreen)), [])
   const title = titleOf(s, view, item)
   useEffect(() => {
@@ -600,7 +601,7 @@ export function Shell({
         (drawer ? ' drawer' : '')
       }
     >
-      <header className={'titlebar' + (inset ? ' inset' : '') + (desktop ? ' desktop' : '')}>
+      <header className={'titlebar' + (buttons ?? '') + (desktop ? ' desktop' : '')}>
         <div className="titlebar-start">
           {!focused && (
             <button

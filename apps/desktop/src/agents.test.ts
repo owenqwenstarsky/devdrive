@@ -41,6 +41,7 @@ const codexJson = (url = URL, auth = 'not_logged_in') =>
 const claudeJson = (url = URL) => JSON.stringify({ mcpServers: { devdrive: { type: 'http', url } } })
 
 const system: System = {
+  platform: 'darwin',
   env: { PATH: '/usr/bin:/bin', SHELL: '/bin/zsh', HOME },
   home: HOME,
   async run(file, args, { env }) {

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { callback, plan, unique, safeSegment } from './planner'
+import { callback, plan, unique, safeSegment, windowsName } from './planner'
 const old = { id: 'abc', digest: 'a', head: 1 },
   updated = { ...old, digest: 'b', head: 2 }
 test('replayed change', () => expect(plan(old, 'a', old)).toBe('record'))
@@ -39,3 +39,22 @@ test('OAuth callback on another path is refused', () =>
   expect(() => callback(new URL('http://127.0.0.1/other?state=x&code=abc'), 'x')).toThrow(
     'Authorization canceled or invalid state',
   ))
+test('names Windows can store', () => {
+  for (const name of ['a.txt', '.env', 'console.log', 'com10', 'nul-1', 'été (1).txt', "it's & more"])
+    expect(windowsName(name), name).toBe(true)
+  for (const name of [
+    'a?.txt',
+    'a:b',
+    'a|b',
+    'a"b',
+    'a\\b',
+    'a\tb',
+    'end.',
+    'end ',
+    'CON',
+    'nul.txt',
+    'Com1.tar.gz',
+    'lpt² .txt',
+  ])
+    expect(windowsName(name), name).toBe(false)
+})

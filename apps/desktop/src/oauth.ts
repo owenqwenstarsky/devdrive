@@ -3,7 +3,8 @@ import { randomBytes, createHash } from 'node:crypto'
 import { type AddressInfo } from 'node:net'
 import { createServer as http } from 'node:http'
 import { join } from 'node:path'
-import { readFile, writeFile, rename, rm } from 'node:fs/promises'
+import { readFile, writeFile, rm } from 'node:fs/promises'
+import { replace } from './files'
 import { callback } from '../../../packages/sync/src/planner'
 import type { DesktopServers } from '../../../packages/contracts/src/client'
 type Token = { access_token: string; refresh_token: string; expires_in: number }
@@ -42,7 +43,7 @@ function save() {
     }
     const data: Stored = { v: 2, active: origin, servers }
     await writeFile(file() + '.tmp', safeStorage.encryptString(JSON.stringify(data)), { mode: 0o600 })
-    await rename(file() + '.tmp', file())
+    await replace(file() + '.tmp', file())
     if (migrated) {
       await rm(legacy(), { force: true })
       migrated = false

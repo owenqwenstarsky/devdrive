@@ -5,6 +5,9 @@ name: Release
 #   - the macOS desktop app on GitHub Releases. The in-app updater relies on tag v<version>, the
 #     release marked latest, and the assets DevDrive-<version>-arm64.dmg,
 #     DevDrive-<version>-arm64.zip and latest-mac.json (apps/desktop/src/updater.ts).
+#   - the Windows desktop app on the same release: DevDrive-Setup-<version>-x64.exe and
+#     latest-win.json (apps/desktop/src/updaterWindows.ts). Every release needs both apps, because
+#     each one looks for its manifest on the release marked latest.
 #   - server images on GHCR, ghcr.io/owenqwenstarsky/devdrive-{migrate,web,worker,git}, for
 #     linux/amd64 and linux/arm64, tagged <version> and, once the release is published, latest.
 #     compose.yaml and scripts/update rely on these names.
@@ -94,6 +97,33 @@ jobs:
           path: |
             apps/desktop/release/DevDrive-${{ env.VERSION }}-arm64.dmg
             apps/desktop/release/DevDrive-${{ env.VERSION }}-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop-windows:
+    name: Package desktop (Windows x64)
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MIN_DESKTOP: ${{ needs.version.outputs.min_desktop }}
+      MIN_SERVER: ${{ needs.version.outputs.min_server }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      # Workspace-only, so the app carries this release's minimums; never committed.
+      - run: node scripts/release.mjs stamp "$MIN_DESKTOP" "$MIN_SERVER"
+      - uses: ./.github/actions/package-windows
+        with:
+          version: ${{ env.VERSION }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          path: apps/desktop/release/DevDrive-Setup-${{ env.VERSION }}-x64.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -242,7 +272,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [ci, version, desktop, images-manifest]
+    needs: [ci, version, desktop, desktop-windows, images-manifest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -255,21 +285,24 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: desktop-mac-arm64
+          pattern: desktop-*
           path: assets
-      - name: Write latest-mac.json
+          merge-multiple: true
+      - name: Write latest-mac.json and latest-win.json
         working-directory: assets
         run: |
           zip="DevDrive-$VERSION-arm64.zip"
           dmg="DevDrive-$VERSION-arm64.dmg"
+          exe="DevDrive-Setup-$VERSION-x64.exe"
           entry() { jq -n --arg name "$1" --argjson size "$(stat -c %s "$1")" \
             --arg sha256 "$(sha256sum "$1" | cut -d' ' -f1)" '{name: $name, size: $size, sha256: $sha256}'; }
-          jq -n --arg version "$VERSION" --arg commit "$GITHUB_SHA" \
+          release="$(jq -n --arg version "$VERSION" --arg commit "$GITHUB_SHA" \
             --arg publishedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --argjson zip "$(entry "$zip")" --argjson dmg "$(entry "$dmg")" \
-            '{version: $version, commit: $commit, publishedAt: $publishedAt, zip: $zip, dmg: $dmg}' \
-            > latest-mac.json
-          cat latest-mac.json
+            '{version: $version, commit: $commit, publishedAt: $publishedAt}')"
+          jq --argjson zip "$(entry "$zip")" --argjson dmg "$(entry "$dmg")" \
+            '. + {zip: $zip, dmg: $dmg}' <<< "$release" > latest-mac.json
+          jq --argjson exe "$(entry "$exe")" '. + {exe: $exe}' <<< "$release" > latest-win.json
+          cat latest-mac.json latest-win.json
       - name: Create release
         working-directory: assets
         run: |
@@ -279,7 +312,8 @@ jobs:
             --title "DevDrive $VERSION" \
             --generate-notes \
             --latest \
-            "DevDrive-$VERSION-arm64.dmg" "DevDrive-$VERSION-arm64.zip" latest-mac.json
+            "DevDrive-$VERSION-arm64.dmg" "DevDrive-$VERSION-arm64.zip" latest-mac.json \
+            "DevDrive-Setup-$VERSION-x64.exe" latest-win.json
       # Only now, so `latest` never points at images without a published release.
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
