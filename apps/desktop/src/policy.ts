@@ -138,7 +138,11 @@ export function downloadAction(url: string): 'allow' | 'proxy' | 'deny' {
 }
 
 /** File name from a Content-Disposition header, safe to offer in a save dialog. */
-export function attachmentName(disposition: string | null | undefined, fallback = 'download') {
+export function attachmentName(
+  disposition: string | null | undefined,
+  fallback = 'download',
+  platform: string = process.platform,
+) {
   let name = ''
   const star = disposition?.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/)
   if (star)
@@ -151,8 +155,10 @@ export function attachmentName(disposition: string | null | undefined, fallback 
     const plain = disposition?.match(/filename\s*=\s*(?:"([^"]*)"|([^;]+))/)
     name = (plain?.[1] ?? plain?.[2] ?? '').trim()
   }
+  // Windows allows fewer characters, and its save dialog refuses a suggested name with others.
+  const unsafe = platform === 'win32' ? /[\u0000-\u001f\u007f/\\:<>"|?*]/g : /[\u0000-\u001f\u007f/\\:]/g
   const safe = name
-    .replace(/[\u0000-\u001f\u007f/\\:]/g, '_')
+    .replace(unsafe, '_')
     .replace(/^[\s.]+|[\s.]+$/g, '')
     .slice(0, 200)
   return safe || fallback

@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   fromWebContents: null as unknown,
   makeContents: undefined as unknown as () => any,
   packaged: false,
+  installed: vi.fn(async () => true),
   steps: {
     cleanup: vi.fn(async () => {}),
     writable: vi.fn(async () => true),
@@ -88,6 +89,10 @@ vi.mock('electron', () => {
   class Tray {
     setToolTip = vi.fn()
     setContextMenu = vi.fn()
+    handlers: Record<string, Handler> = {}
+    on(event: string, fn: Handler) {
+      this.handlers[event] = fn
+    }
     constructor(public icon: unknown) {
       h.trays.push(this)
     }
@@ -108,6 +113,8 @@ vi.mock('electron', () => {
         return h.packaged
       },
       quit: vi.fn(),
+      requestSingleInstanceLock: vi.fn(() => true),
+      setAppUserModelId: vi.fn(),
     },
     BrowserWindow,
     Tray,
@@ -126,7 +133,10 @@ vi.mock('electron', () => {
       }),
     },
     nativeImage: {
-      createFromPath: (path: string) => ({ resize: (size: unknown) => ({ path, size }) }),
+      createFromPath: (path: string) => ({
+        resize: (size: unknown) => ({ path, size }),
+        crop: (area: unknown) => ({ resize: (size: unknown) => ({ path, area, size }) }),
+      }),
     },
     dialog: {
       showMessageBox: vi.fn(async () => ({ response: 1 })),
@@ -159,6 +169,10 @@ vi.mock('./oauth', () => ({
 vi.mock('./updater', async (original) => ({
   ...(await original<typeof import('./updater')>()),
   systemSteps: () => h.steps,
+}))
+vi.mock('./updaterWindows', async (original) => ({
+  ...(await original<typeof import('./updaterWindows')>()),
+  windowsSteps: () => ({ ...h.steps, installed: h.installed }),
 }))
 vi.mock('./filesystem', () => ({
   sync: vi.fn(),
@@ -1001,6 +1015,81 @@ describe('periodic sync', () => {
     vi.mocked(filesystem.sync).mockClear()
     await h.interval!()
     expect(filesystem.sync).not.toHaveBeenCalled()
+  })
+})
+
+describe('on Windows', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  beforeEach(async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    vi.clearAllMocks()
+    await boot()
+  })
+  afterEach(() => {
+    h.packaged = false
+    Object.defineProperty(process, 'platform', platform)
+    vi.unstubAllGlobals()
+  })
+
+  test('Windows draws its own window buttons in the app’s title bar', () => {
+    expect(win.options).toMatchObject({
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { color: '#111215', symbolColor: '#f2f2f3', height: 43 },
+    })
+  })
+  test('the tray icon is square, and a click opens the window', () => {
+    const [tray] = h.trays
+    expect(tray.icon.size).toEqual({ width: 32, height: 32 })
+    win.isMinimized.mockReturnValue(true)
+    tray.handlers.click()
+    expect(win.restore).toHaveBeenCalled()
+    expect(win.show).toHaveBeenCalled()
+  })
+  test('opening the app again shows the running copy; notifications carry its name', () => {
+    expect(electron.app.setAppUserModelId).toHaveBeenCalledWith('local.devdrive.desktop')
+    h.appEvents['second-instance']()
+    expect(win.focus).toHaveBeenCalled()
+  })
+  test('a second copy quits without starting anything', async () => {
+    vi.resetModules()
+    h.ready = undefined
+    h.windows = []
+    vi.mocked(electron.app.requestSingleInstanceLock).mockReturnValueOnce(false)
+    await import('./main')
+    expect(electron.app.quit).toHaveBeenCalled()
+    expect(h.ready).toBeUndefined()
+    expect(h.windows).toEqual([])
+  })
+  test('asking to sync names the folder the way Windows does', async () => {
+    dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    const id = '11111111-1111-4111-8111-111111111111'
+    await expect(h.ipc.drive({ senderFrame: contents.mainFrame }, 'sync', [id])).rejects.toThrow(
+      'Canceled',
+    )
+    const [, options] = dialog.showMessageBox.mock.calls[0] as unknown as [unknown, { message: string }]
+    expect(options.message).toContain('the DevDrive folder in your user folder')
+  })
+  test('updates come from the Windows manifest, for installed copies only', async () => {
+    h.packaged = true
+    const exe = { name: 'DevDrive-Setup-0.1.60-x64.exe', size: 10, sha256: 'a'.repeat(64) }
+    const fetch = vi.fn(async (_url: string) =>
+      Response.json({ version: '0.1.60', commit: 'abc', publishedAt: '', exe }),
+    )
+    vi.stubGlobal('fetch', fetch)
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce((() => 0) as never)
+    await boot()
+    expect(h.steps.cleanup).toHaveBeenCalled()
+    const update = (op?: string) => h.ipc.drive({ senderFrame: contents.mainFrame }, 'update', op)
+    expect(await update('check')).toMatchObject({ state: 'available', latest: '0.1.60' })
+    expect(fetch.mock.calls[0][0]).toMatch(/latest-win\.json$/)
+    h.installed.mockResolvedValueOnce(false)
+    await update('install')
+    await flush()
+    expect(await update()).toMatchObject({ problem: expect.stringContaining('its installer') })
+    await update('install')
+    await flush()
+    h.appEvents['will-quit']()
+    expect(h.steps.install).toHaveBeenCalledTimes(1)
   })
 })
 

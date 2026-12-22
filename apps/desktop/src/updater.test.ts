@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { MIN_SERVER, RELEASE_REPO } from '../../../packages/contracts/src/version'
 import {
   INSTALL_SCRIPT,
+  MAC_RELEASES,
   MANIFEST_URL,
   assetUrl,
   bundlePath,
@@ -123,6 +124,7 @@ function harness(over: Partial<UpdaterDeps> = {}, ui: Partial<UpdaterDeps['ui']>
   const deps: UpdaterDeps = {
     version: '0.1.57',
     fetch: vi.fn(async () => Response.json(manifest())),
+    releases: MAC_RELEASES,
     blocker: vi.fn(async () => null),
     prepare: vi.fn(async (_m, progress) => {
       progress(0.5)

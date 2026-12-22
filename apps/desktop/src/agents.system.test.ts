@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The real operating system behind Settings → Agents, with child processes and the disk replaced by
 // fakes. Nothing runs and nothing is read.
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   exec: [] as { file: string; args: string[]; options: Record<string, unknown> }[],
@@ -22,6 +22,7 @@ vi.mock('node:child_process', async () => {
         stdout: new EventEmitter(),
         stderr: new EventEmitter(),
         kill: vi.fn(),
+        pid: 42 as number | undefined,
       })
       h.spawned.push({ file, args, options, child })
       return child
@@ -49,7 +50,11 @@ vi.mock('node:fs/promises', () => {
 })
 const { systemAgents } = await import('./agents')
 
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+const on = (value: string) => Object.defineProperty(process, 'platform', { ...platform, value })
+afterEach(() => Object.defineProperty(process, 'platform', platform))
 beforeEach(() => {
+  on('darwin')
   h.exec.length = 0
   h.spawned.length = 0
   h.files.clear()
@@ -122,6 +127,28 @@ describe('start', () => {
     const b = systemAgents().start('/bin/b', [], {})
     h.spawned[1].child.emit('error', Error('spawn EACCES'))
     expect(await b.done).toEqual({ code: -1, output: 'spawn EACCES' })
+  })
+})
+
+describe('on Windows', () => {
+  beforeEach(() => on('win32'))
+  test('commands run without a console window, quoted lines as they are', async () => {
+    await systemAgents().run('cmd.exe', ['/c', '"x"'], { env: {}, timeout: 1, verbatim: true })
+    expect(h.exec[0].options).toMatchObject({ windowsHide: true, windowsVerbatimArguments: true })
+    systemAgents().start('codex.exe', ['mcp'], {})
+    expect(h.spawned[0].options).toMatchObject({ windowsHide: true, windowsVerbatimArguments: false })
+  })
+  test('stopping ends everything the program started', () => {
+    systemAgents().start('cmd.exe', [], { SystemRoot: 'D:\\Win' }).kill()
+    expect(h.exec[0]).toMatchObject({
+      file: 'D:\\Win\\System32\\taskkill.exe',
+      args: ['/pid', '42', '/t', '/f'],
+    })
+    // One that never started has no process to look for.
+    const { kill } = systemAgents().start('missing.exe', [], {})
+    h.spawned[1].child.pid = undefined
+    kill()
+    expect(h.spawned[1].child.kill).toHaveBeenCalled()
   })
 })
 

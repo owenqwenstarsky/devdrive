@@ -10,7 +10,7 @@ Open **Settings → AI agents**. The page shows the server address and the comma
 
 ### In the desktop app
 
-On a Mac with the DevDrive app, the page has a card for Claude Code and a card for Codex under **On this computer**. Each card shows one of these states:
+In the DevDrive app on a Mac or a Windows PC, the page has a card for Claude Code and a card for Codex under **On this computer**. Each card shows one of these states:
 
 - **Not installed**: there's a link to the install guide. Install the agent, then press **Check again**.
 - **Not set up**: press **Set up**. The app asks first, then adds a server named `devdrive` to the agent's settings for all your projects.

@@ -1057,7 +1057,7 @@ legend {
   user-select: none;
   -webkit-user-select: none;
 }
-/* Screens without the title bar still need somewhere to move the macOS window by. */
+/* Screens without the title bar still need somewhere to move the desktop window by. */
 .window-drag {
   position: fixed;
   inset: 0 0 auto;
@@ -1075,6 +1075,10 @@ legend {
 /* macOS draws the traffic lights over the bar's left end. */
 .titlebar.inset {
   padding-left: 84px;
+}
+/* Windows draws its window buttons over the right end, and says how much of the bar they leave. */
+.titlebar.inset-end {
+  padding-right: calc(100% - env(titlebar-area-width, calc(100% - 138px)) + 8px);
 }
 .titlebar-start,
 .titlebar-end {

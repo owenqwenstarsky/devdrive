@@ -25,6 +25,7 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { authorized, list, login, logout, origin, renameServer, restore, use } from './oauth'
 import { sync, syncing, unwatch } from './filesystem'
 import { createAgents, systemAgents } from './agents'
+import { replace } from './files'
 import {
   allowPermission,
   attachmentName,
@@ -40,7 +41,9 @@ import {
 } from './policy'
 import { z } from 'zod'
 import {
+  BUNDLE_ID,
   CHECK_EVERY,
+  MAC_RELEASES,
   blockerMessage,
   bundlePath,
   createUpdater,
@@ -49,7 +52,10 @@ import {
   releasePage,
   serverCompatibility,
   systemSteps,
+  type Updater,
+  type UpdaterDeps,
 } from './updater'
+import { WINDOWS_RELEASES, windowsBlocker, windowsSteps } from './updaterWindows'
 import { MIN_SERVER } from '../../../packages/contracts/src/version'
 import { siteHeaders } from '../../../packages/sites/src/headers'
 import { PREVIEW_PAGE, PREVIEW_PATH } from '../../../packages/sites/src/preview'
@@ -66,7 +72,7 @@ import {
 let tray: Tray,
   win: BrowserWindow,
   quitting = false,
-  updater: ReturnType<typeof createUpdater> | undefined,
+  updater: Updater | undefined,
   // The server to make active when the window next loads a page ('' for none), set by a switch.
   next: string | undefined
 const assets = new Set([
@@ -112,7 +118,7 @@ async function writeRecords(file: string, records: CacheRecord[]) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const tmp = file + '.tmp'
   await writeFile(tmp, JSON.stringify(records), { mode: 0o600 })
-  await rename(tmp, file)
+  await replace(tmp, file)
 }
 async function accountBytes(dir: string, except: string) {
   let total = 0
@@ -219,7 +225,7 @@ async function saveDownload(path: string) {
       }),
       createWriteStream(temp),
     )
-    await rename(temp, filePath)
+    await replace(temp, filePath)
   } catch {
     await rm(temp, { force: true }).catch(() => {})
     await fail('The download was interrupted.')
@@ -300,7 +306,7 @@ function secure(contents: WebContents, main: boolean) {
       defaultId: 1,
       cancelId: 1,
       message: 'Leave with unsaved changes?',
-      detail: 'Some changes have not been saved to the server or to this Mac yet.',
+      detail: 'Some changes have not been saved to the server or to this computer yet.',
     })
     if (choice === 0) e.preventDefault()
     // Staying cancels a quit: closing the window must hide it again, not destroy it. A prepared
@@ -342,9 +348,16 @@ function serverLabel() {
   if (!origin) return ''
   return list().servers.find((s) => s.origin === origin)?.name || new URL(origin).host
 }
+/** Brings the window to the front, wherever it was. */
+function showWindow() {
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
 // Runs once Electron is ready: restores the session, registers the drive:// protocol, opens the main
 // window and the tray, and starts periodic sync.
 export async function ready() {
+  const onWindows = process.platform === 'win32'
   await restore()
   protocol.handle('drive', async (req) => {
     const url = new URL(req.url)
@@ -392,6 +405,9 @@ export async function ready() {
     // traffic lights stay, centred in its 44px height; the renderer leaves room for them.
     titleBarStyle: 'hidden',
     trafficLightPosition: { x: 16, y: 15 },
+    // Windows draws its minimize, maximize and close buttons over the bar's right end, in the bar's
+    // colours (--chrome and --text in tokens.css) and one pixel short of its bottom line.
+    ...(onWindows && { titleBarOverlay: { color: '#111215', symbolColor: '#f2f2f3', height: 43 } }),
     webPreferences: {
       sandbox: true,
       contextIsolation: true,
@@ -479,9 +495,7 @@ export async function ready() {
         return list()
       case 'connect': {
         const instance = await login(z.url().parse(value), z.string().parse(extra))
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
+        showWindow()
         // Signed out: the Connect screen loads the new server itself. Signed in elsewhere: the
         // window moves over once the current page lets go.
         if (!origin) {
@@ -517,7 +531,9 @@ export async function ready() {
           (
             await dialog.showMessageBox(win, {
               message:
-                'Synchronize selected folders in ~/DevDrive? Local files in those folders are uploaded wherever you can edit.',
+                'Synchronize selected folders in ' +
+                (onWindows ? 'the DevDrive folder in your user folder' : '~/DevDrive') +
+                '? Local files in those folders are uploaded wherever you can edit.',
               buttons: ['Cancel', 'Enable sync'],
             })
           ).response !== 1
@@ -546,10 +562,15 @@ export async function ready() {
       throw Error('Invalid caller')
     return serially(() => editorCache(op, account, item, entry))
   })
-  const icon = nativeImage
-    .createFromPath(join(__dirname, 'alpine.png'))
-    .resize({ width: 22, height: 16 })
-  tray = new Tray(icon)
+  const artwork = nativeImage.createFromPath(join(__dirname, 'alpine.png'))
+  // Windows squeezes tray icons into a square, so it gets the sun from the middle of the artwork.
+  tray = new Tray(
+    onWindows
+      ? artwork.crop({ x: 842, y: 235, width: 300, height: 300 }).resize({ width: 32, height: 32 })
+      : artwork.resize({ width: 22, height: 16 }),
+  )
+  // On Windows a click opens the app and a right click the menu; macOS opens the menu for both.
+  if (onWindows) tray.on('click', showWindow)
   tray.setToolTip('DevDrive')
   updater = createDesktopUpdater()
   trayMenu()
@@ -584,6 +605,16 @@ export async function ready() {
 }
 // Process bootstrap. The drive:// scheme must be registered before the app is ready.
 export function start() {
+  if (process.platform === 'win32') {
+    // Closing the window leaves DevDrive in the tray, so people open it again from the Start menu.
+    // That shows the running copy instead of starting a second one that syncs the same folders.
+    if (!app.requestSingleInstanceLock()) return app.quit()
+    app.on('second-instance', () => {
+      if (win) showWindow()
+    })
+    // The name the installer gives the Start menu shortcut; Windows shows notifications only for it.
+    app.setAppUserModelId(BUNDLE_ID)
+  }
   protocol.registerSchemesAsPrivileged([
     {
       scheme: 'drive',
@@ -612,25 +643,50 @@ function trayMenu() {
     ]),
   )
 }
-/** Shows an alert even while the window is hidden (DevDrive keeps running in the menu bar). */
+/** Shows an alert even while the window is hidden (DevDrive keeps running in the menu bar or tray). */
 const ask = async (options: Electron.MessageBoxOptions) =>
   (await dialog.showMessageBox(options)).response
-function createDesktopUpdater() {
+function createDesktopUpdater(): Updater {
+  const root = join(app.getPath('userData'), 'updates')
+  const packaged = app.isPackaged
+  if (process.platform === 'win32') {
+    const steps = windowsSteps({ root, get: fetch, execPath: process.execPath })
+    if (packaged) void steps.cleanup()
+    return createUpdater({
+      ...updaterBasics(),
+      releases: WINDOWS_RELEASES,
+      blocker: async () =>
+        windowsBlocker({
+          packaged,
+          installed: await steps.installed(),
+          writable: await steps.writable(),
+        }),
+      prepare: steps.prepare,
+      install: steps.install,
+    })
+  }
   const bundle = bundlePath(process.execPath)
-  const steps = systemSteps({ root: join(app.getPath('userData'), 'updates'), get: fetch, bundle })
-  if (app.isPackaged) void steps.cleanup()
+  const steps = systemSteps({ root, get: fetch, bundle })
+  if (packaged) void steps.cleanup()
   return createUpdater({
-    version: app.getVersion(),
-    fetch,
+    ...updaterBasics(),
+    releases: MAC_RELEASES,
     blocker: async () =>
       installBlocker({
-        packaged: app.isPackaged,
+        packaged,
         platform: process.platform,
         bundle,
         writable: await steps.writable(),
       }),
     prepare: steps.prepare,
     install: steps.install,
+  })
+}
+/** What the updater needs on every platform: this version, the network, quitting and its dialogs. */
+function updaterBasics(): Pick<UpdaterDeps, 'version' | 'fetch' | 'quit' | 'ui'> {
+  return {
+    version: app.getVersion(),
+    fetch,
     quit: () => app.quit(),
     ui: {
       async offer(manifest, current) {
@@ -686,7 +742,7 @@ function createDesktopUpdater() {
         if (updater) win.webContents.send('update', updater.snapshot())
       },
     },
-  })
+  }
 }
 /** Warns once per server and problem when this app and the signed-in server don't fit together. */
 const warned = new Set<string>()

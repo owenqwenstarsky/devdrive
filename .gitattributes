@@ -1,0 +1,3 @@
+# Windows runners would otherwise check text out with CRLF line endings, which breaks scripts that
+# match whole lines, such as the version stamp in scripts/release.mjs.
+* text=auto eol=lf

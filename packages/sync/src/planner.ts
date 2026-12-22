@@ -24,6 +24,17 @@ export function safeSegment(name: string) {
     throw Error('Unsupported sync path')
   return name
 }
+/**
+ * Whether Windows can store a file under this name as it is. It refuses some characters and device
+ * names, and silently drops dots and spaces from the end, which would sync as a different file.
+ */
+export function windowsName(name: string) {
+  return (
+    !/[<>:"/\\|?*\x00-\x1f]/.test(name) &&
+    !/[. ]$/.test(name) &&
+    !/^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.|$)/i.test(name)
+  )
+}
 export function unique(names: string[]) {
   const entries = new Set(names.map((s) => safeSegment(s).normalize('NFC').toLowerCase()))
   if (entries.size !== names.length) throw Error('Filename collision')

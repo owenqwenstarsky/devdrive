@@ -174,6 +174,14 @@ it('gives the desktop app back and forward, and room for the macOS traffic light
   // Full screen hides the traffic lights, so the bar takes back their space.
   await act(async () => onWindow({ fullScreen: true }))
   expect(ui.$('.titlebar')!.className).toBe('titlebar desktop')
+  // Windows has its buttons at the other end.
+  window.desktop = { ...window.desktop, platform: 'win32' }
+  await ui.unmount()
+  ui = mount()
+  await open()
+  expect(ui.$('.titlebar')!.className).toBe('titlebar inset-end desktop')
+  await act(async () => onWindow({ fullScreen: true }))
+  expect(ui.$('.titlebar')!.className).toBe('titlebar desktop')
   // Other platforms keep their own window frame.
   window.desktop = { ...window.desktop, platform: 'linux' }
   await ui.unmount()

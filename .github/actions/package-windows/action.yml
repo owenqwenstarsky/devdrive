@@ -1,0 +1,45 @@
+name: Package for Windows
+description: Build the Windows x64 installer, then install, update and uninstall it as a check.
+inputs:
+  version:
+    description: Version the app reports and the installer's name carries.
+    required: true
+  full-checks:
+    description: >-
+      'true' also tests the Windows code against real Windows and opens the app. Used on pull
+      requests; releases leave it out, so a window that is slow to open can't hold one up.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Test against real Windows
+      if: inputs.full-checks == 'true'
+      shell: bash
+      run: pnpm exec vitest run apps/desktop/src/windows.system.test.ts
+    # Workspace-only change so app.getVersion() reports this version; never committed.
+    - run: npm pkg set version="$VERSION"
+      shell: bash
+      working-directory: apps/desktop
+      env:
+        VERSION: ${{ inputs.version }}
+    - run: pnpm --filter @drive/desktop package:win
+      shell: bash
+      env:
+        CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    - name: Install, update and uninstall
+      shell: pwsh
+      env:
+        VERSION: ${{ inputs.version }}
+        FULL: ${{ inputs.full-checks }}
+        CHECK: ${{ github.action_path }}/check.ps1
+      run: |
+        $setup = (Resolve-Path "apps/desktop/release/DevDrive-Setup-$env:VERSION-x64.exe").Path
+        & $env:CHECK -Setup $setup -Version $env:VERSION -Open:($env:FULL -eq 'true') -Pictures "$env:RUNNER_TEMP/pictures"
+    # Named so that release.yml's desktop-* download never picks it up.
+    - uses: actions/upload-artifact@v4
+      if: ${{ !cancelled() && inputs.full-checks == 'true' }}
+      with:
+        name: windows-screenshots
+        path: ${{ runner.temp }}/pictures
+        if-no-files-found: ignore
+        retention-days: 7

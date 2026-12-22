@@ -2,7 +2,7 @@
 
 ## Releases and versions
 
-Every push to `master` that passes CI is released. One release covers both the server images and the macOS app, and they share its version. Desktop apps update themselves from GitHub Releases, and servers update with `scripts/update`, so apps and servers in use are often on different releases.
+Every push to `master` that passes CI is released. One release covers the server images and the macOS and Windows apps, and they share its version. Desktop apps update themselves from GitHub Releases, and servers update with `scripts/update`, so apps and servers in use are often on different releases.
 
 Versions are `<major>.<minor>.<patch>`, and CI assigns them. `scripts/release.mjs` takes the latest `vX.Y.Z` tag and bumps it by the change files in `.changes/` that haven't shipped yet. With no new change files it's a patch (0.4.18 → 0.4.19). A minor gives 0.5.0 and a major gives 1.0.0. Never write a version number by hand: the root `package.json` has none, and the `MIN_*` literals are floors that CI overrides. `node scripts/release.mjs plan` previews the next release after `git fetch --tags`. `.changes/README.md` has the file format.
 
@@ -25,4 +25,5 @@ Minor is only for these contract changes. Use `bump: major` only when Owen expli
 
 - `scripts/update` (wrapping `scripts/update.mjs`) updates a Docker Compose install. It uses plain Node with no dependencies. Keep it that way, and keep its version parsing in step with `packages/contracts/src/version.ts`; `scripts/update.test.mjs` checks this.
 - Database migrations run automatically from the `migrate` service on every update. Make them safe to apply to a live install's data, and describe any manual step in `docs/self-hosting/upgrades.md`.
-- The desktop updater lives in `apps/desktop/src/updater.ts`. It reads the `latest-mac.json` file the release workflow publishes. Don't change asset names or that file's fields without changing both sides.
+- The desktop updater lives in `apps/desktop/src/updater.ts`. It reads the `latest-mac.json` file the release workflow publishes. `updaterWindows.ts` has the Windows half and reads `latest-win.json`. Don't change asset names or those files' fields without changing both sides.
+- Existing Windows installs depend on the installer settings in `apps/desktop/electron-builder.yml` and on `extraMetadata.name=devdrive` in `package:win`. Changing the app ID, that name, or the one-click, per-user setup strands them.

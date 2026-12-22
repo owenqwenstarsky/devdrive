@@ -4,7 +4,14 @@ import { createReadStream, watch, type FSWatcher } from 'node:fs'
 import { readdir, lstat, mkdir, writeFile, readFile, open, rename, link, unlink } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { authorized, origin, sessionEpoch } from './oauth'
-import { plan, safeSegment, unique, type RecordState } from '../../../packages/sync/src/planner'
+import { checkReplaceable, inUse, replace } from './files'
+import {
+  plan,
+  safeSegment,
+  unique,
+  windowsName,
+  type RecordState,
+} from '../../../packages/sync/src/planner'
 import type { State, Item, Detail, Listing } from '../../../packages/contracts/src/client'
 type Manifest = {
   /** Top-level My Drive folders. */
@@ -35,7 +42,9 @@ async function browseAll(id: string) {
 }
 let watcher: FSWatcher | undefined,
   watched = '',
-  timer: NodeJS.Timeout | undefined
+  timer: NodeJS.Timeout | undefined,
+  // When the last sync ended, for telling its own file events from the person's.
+  ended = 0
 export function unwatch() {
   watcher?.close()
   watcher = undefined
@@ -45,8 +54,12 @@ export function unwatch() {
 function observe(root: string) {
   if (watched === root) return
   unwatch()
-  if (process.platform !== 'darwin') return
+  const onWindows = process.platform === 'win32'
+  if (process.platform !== 'darwin' && !onWindows) return
   watcher = watch(root, { recursive: true }, () => {
+    // Windows also reports files being read, so a sync would set off the next one without end. A
+    // change made during a sync is picked up by the periodic one.
+    if (onWindows && (busy || Date.now() - ended < 1000)) return
     clearTimeout(timer)
     timer = setTimeout(() => {
       if (!busy && origin)
@@ -165,7 +178,7 @@ export async function sync(folders?: string[], paused?: boolean) {
     }
     const save = async () => {
       await writeFile(manifest + '.tmp', JSON.stringify(m), { mode: 0o600 })
-      await rename(manifest + '.tmp', manifest)
+      await replace(manifest + '.tmp', manifest)
     }
     if (folders) {
       if (!m.cursor) {
@@ -205,9 +218,17 @@ export async function sync(folders?: string[], paused?: boolean) {
     if (!m.paused && (m.folders.length || m.mounted?.length)) {
       await directory(base)
       await directory(root)
-      let holds = 0
+      let holds = 0,
+        unusable = 0
       const waiting: string[] = []
-      const shown = (t: Item) => !t.trashed && !t.name.startsWith('.') && !t.name.includes('.devdrive-')
+      const onWindows = process.platform === 'win32'
+      const hidden = (name: string) =>
+        name.startsWith('.') ||
+        name.includes('.devdrive-') ||
+        // Explorer's own files, as .DS_Store is on macOS.
+        (onWindows && /^(desktop\.ini|thumbs\.db)$/i.test(name))
+      const storable = (name: string) => !onWindows || windowsName(name)
+      const shown = (t: Item) => !t.trashed && !hidden(t.name)
       // My Drive folders come from the inventory; mounted folders are read page by page.
       const items = state.items.filter((t) => shown(t) && !t.mount)
       type Source = {
@@ -229,13 +250,15 @@ export async function sync(folders?: string[], paused?: boolean) {
         digest: async (x) => (await api<{ digest: string }>('items', { op: 'digest', id: x.id })).digest,
       }
       async function walk(folder: Item, dir: string, source: Source) {
-        const nodes = await source.children(folder)
+        const all = await source.children(folder)
+        // Left alone rather than stopping the sync; the status says how many there are.
+        const nodes = all.filter((n) => storable(n.name))
+        unusable += all.length - nodes.length
         unique(nodes.map((n) => n.name))
         await mkdir(dir, { recursive: true })
         await directory(dir)
         const local = (await readdir(dir)).filter(
-          (n) =>
-            !n.startsWith('.') && !n.includes('.devdrive-') && !(source.mounted && NATIVE_FILE.test(n)),
+          (n) => !hidden(n) && storable(n) && !(source.mounted && NATIVE_FILE.test(n)),
         )
         unique([...new Set([...local, ...nodes.map((n) => n.name)])])
         for (const nested of nodes.filter((x) => x.kind === 'folder'))
@@ -252,8 +275,8 @@ export async function sync(folders?: string[], paused?: boolean) {
             }
           } catch (e) {
             // A mounted file the host is changing, or one that can't be read, waits for the next
-            // cycle instead of stopping every other file.
-            if (!source.mounted || (e as Error).message === 'Session changed') throw e
+            // cycle instead of stopping every other file. So does a file another program has open.
+            if (!(source.mounted || inUse(e)) || (e as Error).message === 'Session changed') throw e
             holds++
           }
         }
@@ -284,14 +307,21 @@ export async function sync(folders?: string[], paused?: boolean) {
           m.files[to] = await push(to, folder.id, name, hash, x)
         else if ((op === 'conflict' || op === 'download') && remote && x) {
           if (hash) {
+            await checkReplaceable(to)
             const ready = to + '.devdrive-ready-' + randomUUID()
             await pull(x, ready, remote.digest)
-            if ((await digest(to)) !== hash) throw Error('File changed during download')
-            await link(
-              to,
-              to + '.devdrive-' + (op === 'conflict' ? 'conflict-' : 'previous-') + randomUUID(),
-            )
-            await rename(ready, to)
+            try {
+              if ((await digest(to)) !== hash) throw Error('File changed during download')
+              await link(
+                to,
+                to + '.devdrive-' + (op === 'conflict' ? 'conflict-' : 'previous-') + randomUUID(),
+              )
+              // Not retried: a version saved while waiting would be overwritten unseen.
+              await rename(ready, to)
+            } catch (e) {
+              await unlink(ready).catch(() => {})
+              throw e
+            }
           } else await pull(x, to, remote.digest)
           m.files[to] = remote
         } else if (op === 'record' && remote) {
@@ -300,7 +330,9 @@ export async function sync(folders?: string[], paused?: boolean) {
         } else return 'hold'
         return op
       }
-      const roots = items.filter((x) => m.folders.includes(x.id) && x.kind === 'folder' && !x.parent)
+      const chosen = items.filter((x) => m.folders.includes(x.id) && x.kind === 'folder' && !x.parent)
+      const roots = chosen.filter((x) => storable(x.name))
+      unusable += chosen.length - roots.length
       // Mounted selections sync under the mount's name, beside the My Drive folders.
       const selected: { folder: Item; dir: string; top: string }[] = []
       for (const id of m.mounted ?? []) {
@@ -321,6 +353,10 @@ export async function sync(folders?: string[], paused?: boolean) {
           continue
         }
         const chain = page.items.slice(0, at + 1)
+        if (!chain.every((n) => storable(n.name))) {
+          unusable++
+          continue
+        }
         selected.push({
           folder: chain[at],
           dir: join(root, ...chain.map((n) => safeSegment(n.name))),
@@ -329,7 +365,7 @@ export async function sync(folders?: string[], paused?: boolean) {
       }
       unique([...roots.map((x) => x.name), ...new Set(selected.map((s) => s.top))])
       if (m.cursor && !folders) for (const f of roots) await directory(join(root, safeSegment(f.name)))
-      if (roots.length !== m.folders.length) throw Error('Folder access changed · select folders again')
+      if (chosen.length !== m.folders.length) throw Error('Folder access changed · select folders again')
       for (const f of roots) await walk(f, join(root, safeSegment(f.name)), drive)
       for (const s of selected)
         try {
@@ -344,6 +380,7 @@ export async function sync(folders?: string[], paused?: boolean) {
       status =
         [
           holds ? holds + ' files need review' : '',
+          unusable ? unusable + ' skipped, with names Windows can’t use' : '',
           waiting.length ? 'Waiting: ' + waiting.join(', ') : '',
         ]
           .filter(Boolean)
@@ -355,5 +392,6 @@ export async function sync(folders?: string[], paused?: boolean) {
     return { root, folders: [...m.folders, ...(m.mounted ?? [])], paused: m.paused, status, activity }
   } finally {
     busy = false
+    ended = Date.now()
   }
 }
