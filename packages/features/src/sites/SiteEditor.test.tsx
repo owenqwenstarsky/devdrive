@@ -154,7 +154,9 @@ describe('loading', () => {
     expect(ui.$('.title-block small')!.textContent).toBe(address + ' · Markdown')
     expect(badge()).toBe('Draft')
     expect(source().value).toBe('# Hello')
-    expect(source().placeholder).toBe('# Hello\n\nWrite your page in Markdown.')
+    expect(source().placeholder).toBe(
+      '# Hello\n\nWrite your page in Markdown. You can add HTML, and CSS in a <style> block.',
+    )
     expect(ui.$('.sr-only')!.textContent).toBe('Markdown source')
     expect(frame().getAttribute('sandbox')).toBe(SANDBOX.join(' '))
     expect(frame().getAttribute('sandbox')).not.toContain('allow-same-origin')
