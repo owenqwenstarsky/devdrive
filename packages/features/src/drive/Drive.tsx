@@ -1043,6 +1043,7 @@ export function Drive({
               origin={s.sites!.url}
               handle={!folder || folder.owner === s.me.id ? s.me.handle : undefined}
               parent={destination}
+              files={!!s.sites!.files}
               before={kindPicker}
               close={() => show('')}
               run={run}
@@ -1278,7 +1279,9 @@ export function Drive({
                         {(selectedOne.mount
                           ? selectedOne.kind === 'file' && selectedOne.level > 1
                           : (selectedOne.head > 0 ||
-                              (selectedOne.kind === 'site' && !!s.sites?.enabled)) &&
+                              (selectedOne.kind === 'site' &&
+                                !!s.sites?.enabled &&
+                                selectedOne.site?.format !== 'files')) &&
                             selectedOne.level === 3) && (
                           <button onClick={() => show('Duplicate')}>
                             <Copy />

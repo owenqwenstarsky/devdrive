@@ -859,7 +859,7 @@ it('offers New → Site only where Sites are on and outside mounted folders', as
   await ui.click(ui.byText('New'))
   await ui.click(ui.$('input[value=site]'))
   await ui.type(ui.$<HTMLInputElement>('dialog input[name=title]'), 'Ours')
-  expect(ui.$('dialog label:nth-of-type(3) small.mono')!.textContent).toBe(sitesOn.url + '/…/ours')
+  expect(ui.$('dialog label:nth-of-type(4) small.mono')!.textContent).toBe(sitesOn.url + '/…/ours')
 })
 
 it('creates a blank file from the template picker and can go back', async () => {

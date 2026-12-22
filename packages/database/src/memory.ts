@@ -185,7 +185,12 @@ const models: Record<string, Spec> = {
     }),
     updatedAt: 'edited',
   },
-  siteVersion: { key: ['site', 'number'], defaults: () => ({ via: null, created: new Date() }) },
+  siteVersion: {
+    key: ['site', 'number'],
+    defaults: () => ({ via: null, created: new Date(), files: 0, message: '' }),
+  },
+  siteFile: { key: ['site', 'version', 'path'] },
+  siteBlob: { key: ['site', 'digest'], defaults: () => ({ seen: new Date() }) },
   mountedEntry: {
     key: ['item'],
     defaults: () => ({
@@ -242,6 +247,7 @@ const bigints: Record<string, string[]> = {
   mountTrashEntry: ['size'],
   transfer: ['bytes', 'doneBytes'],
   transferEntry: ['size'],
+  siteBlob: ['size'],
 }
 function coerce(model: string, row: Row) {
   for (const k of bigints[model] || [])
@@ -256,6 +262,7 @@ const relations: Record<string, Record<string, { model: string; field: string }>
 const parents: Record<string, Record<string, { model: string; field: string }>> = {
   revision: { target: { model: 'item', field: 'item' } },
   siteVersion: { target: { model: 'site', field: 'site' } },
+  siteBlob: { target: { model: 'site', field: 'site' } },
 }
 let lookup: (model: string, id: unknown) => Row | undefined = () => undefined
 const comparable = (v: unknown) => (v instanceof Date ? v.getTime() : v)
@@ -493,13 +500,33 @@ export function createMemoryDb() {
       cascade('site', sites)
     }
     if (model === 'mount') tables.mountGrant = tables.mountGrant.filter((r) => !ids.has(r.mount))
-    if (model === 'site') tables.siteVersion = tables.siteVersion.filter((r) => !ids.has(r.site))
+    if (model === 'site')
+      for (const t of ['siteVersion', 'siteFile', 'siteBlob'])
+        tables[t] = tables[t].filter((r) => !ids.has(r.site))
+    if (model === 'siteVersion')
+      tables.siteFile = tables.siteFile.filter(
+        (f) => !rows.some((v) => v.site === f.site && v.number === f.version),
+      )
     if (model === 'transfer')
       tables.transferEntry = tables.transferEntry.filter((r) => !ids.has(r.transfer))
   }
   const db: Row = Object.fromEntries(Object.keys(models).map((m) => [m, delegate(m)]))
   db.$transaction = async (fn: (tx: Row) => Promise<unknown>) => fn(db)
-  db.$executeRaw = async () => 0
+  // Supports the removal of site files no version uses (domain/src/siteFiles.ts): blobs of one site
+  // that are older than an hour, or among the digests given.
+  db.$executeRaw = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    if (!strings.join('?').includes('DELETE FROM "SiteBlob"')) return 0
+    const [site, digests] = values as [string, string[]]
+    const kept = tables.siteBlob.filter(
+      (b) =>
+        b.site !== site ||
+        tables.siteFile.some((f) => f.site === site && f.digest === b.digest) ||
+        !(b.seen.getTime() < Date.now() - 3600000 || digests.includes(b.digest)),
+    )
+    const removed = tables.siteBlob.length - kept.length
+    tables.siteBlob = kept
+    return removed
+  }
   // Supports the Preview full-text query used by search: every word must appear in current content.
   db.$queryRaw = async (strings: TemplateStringsArray, ...values: unknown[]) => {
     if (!strings.join('?').includes('"Preview"')) return []

@@ -2,6 +2,8 @@
 // person can open. Sites are Drive items of kind 'site', so access follows Drive's sharing, and the
 // item tools move, rename, star and trash them. Every call goes through siteCommand(), the same
 // operations as the site editor, so limits, quota, the Sites-off rule and audit events are shared.
+// Files sites hold a build: agents with a terminal push a folder with a command from push_site_build,
+// so its files never pass through the model, and others send files with push_site_files.
 // Agents can't delete sites. Registered only when SITES_URL is set.
 import type { User } from '@prisma/client'
 import { z } from 'zod'
@@ -11,14 +13,25 @@ import { need } from '../../../domain/src/access'
 import { forbidden, tooLarge } from '../../../domain/src/errors'
 import { Fault } from '../../../domain/src/policy'
 import { readBytes } from '../../../storage/src/backend'
-import type { SiteDetail, SiteSummary, SiteVersionInfo } from '../../../contracts/src/client'
+import type {
+  SiteDetail,
+  SiteFileContent,
+  SiteFiles,
+  SitePush,
+  SiteSummary,
+  SiteUpload,
+  SiteVersionInfo,
+} from '../../../contracts/src/client'
+import { basePath } from '../../../sites/src/files'
 import {
   formatOf,
+  MESSAGE_MAX,
   SITE_LIMIT,
   siteFormats,
   slugify,
   slugPattern,
   TITLE_MAX,
+  type PageFormat,
   type SiteFormat,
 } from '../../../sites/src/rules'
 import { applyEdits, decodeText, PAGE_LINES, pageLines, splitLines, unifiedDiff } from '../content'
@@ -56,6 +69,23 @@ const limit = z
   .default(PAGE_LINES)
 const number = z.int().min(1).describe('Version number, from list_site_versions')
 
+const note = z
+  .string()
+  .max(MESSAGE_MAX)
+  .optional()
+  .describe('A short note on what changed, shown in the site’s versions')
+const publishNow = z
+  .boolean()
+  .default(false)
+  .describe(
+    'Make the new version live at once. Needs the Publish sites permission. Only when the person asks.',
+  )
+const inVersion = z
+  .int()
+  .min(1)
+  .optional()
+  .describe('Version number, from list_site_versions. Defaults to the newest version.')
+
 const HINTS = {
   unavailable:
     'Check the site id with list_sites, and a from_item id or path with list_folder or search. Sites and items you can’t open, and sites in trash, look the same as ones that don’t exist.',
@@ -65,7 +95,8 @@ const HINTS = {
     'If a site already uses this address, choose another slug. Otherwise call get_site again, then retry.',
   forbidden:
     'This needs a change in DevDrive, such as edit access to the site, an administrator turning Sites back on, or the person allowing Publish sites. Tell the person.',
-  too_large: 'A site can be at most 2,000,000 bytes. Make the page smaller.',
+  too_large:
+    'A single-page site can be at most 2,000,000 bytes. A files site can hold 10,000 files, 25 MB each and 100 MB together.',
 }
 
 /** A site as agents see it. */
@@ -75,13 +106,16 @@ const shape = (s: SiteSummary) => ({
   slug: s.slug,
   format: s.format,
   address: s.address,
+  // Where the site is served: what a build has to use as its base path.
+  ...(s.format === 'files' && { base_path: basePath(s.address) }),
   published: s.live !== null,
   live_version: s.live,
   unpublished_changes: s.changed,
   bytes: s.bytes,
   created: s.created,
   edited: s.edited,
-  draft_digest: s.digest!,
+  // Null for a files site nothing was pushed to.
+  draft_digest: s.digest || null,
   can_edit: (s.level ?? 3) >= 2,
 })
 
@@ -111,7 +145,7 @@ async function readItem(me: User, ref: string, docTab: string | undefined) {
   if (x.kind === 'doc') {
     const { file } = await nativeFile(me, x)
     const doc = nativeText(file, docTab).text
-    return { text: doc, format: 'markdown' as SiteFormat | null, path: d.path, doc: true }
+    return { text: doc, format: 'markdown' as PageFormat | null, path: d.path, doc: true }
   }
   if (x.kind !== 'file')
     throw new Fault(
@@ -140,11 +174,23 @@ export const siteTools: Tools = (t, { me, agent }) => {
   const sites = <T>(op: string, body: object = {}) => siteCommand(me, { ...body, op }) as Promise<T>
   const draft = { scope: 'drive.write' as const, hints: HINTS }
   const publish = { scope: 'sites.publish' as const, openWorld: true, hints: HINTS }
+  // Pushing stores a version, which only people with access see; making it live needs Publish sites.
+  const pushes = {
+    ...draft,
+    openWorld: true,
+    writes: { destructive: false, idempotent: false },
+    stepUp: async (a: Record<string, unknown>) =>
+      a.publish === true ? ('sites.publish' as const) : null,
+  }
+  const mayPublish = (wanted: boolean) => {
+    if (wanted && !agent.scopes.includes('sites.publish'))
+      throw forbidden('Publishing needs the Publish sites permission')
+  }
 
   t('list_sites', {
     title: 'List sites',
     description:
-      'Sites the person can open, most recently edited first: their own and ones shared with them, directly or through a folder. Each has id, title, address, format, whether it’s published, whether the draft has unpublished changes, and can_edit (edit access lets you change and publish it). A site is one Markdown or HTML page, kept in the drive as an item of kind site.',
+      'Sites the person can open, most recently edited first: their own and ones shared with them, directly or through a folder. Each has id, title, address, format, whether it’s published, whether the draft has unpublished changes, and can_edit (edit access lets you change and publish it). A site is one Markdown or HTML page, or a folder of files (format files), kept in the drive as an item of kind site.',
     input: z.object({}),
     hints: HINTS,
     async run() {
@@ -163,11 +209,12 @@ export const siteTools: Tools = (t, { me, agent }) => {
   t('get_site', {
     title: 'Read a site',
     description:
-      'One site’s details and its draft (the text that publish_site would publish), by line: up to `limit` lines from `offset`, with total_lines and next_offset. Returns draft_digest; pass it as expected_draft when you change the site.',
+      'One site’s details and its draft (the text that publish_site would publish), by line: up to `limit` lines from `offset`, with total_lines and next_offset. Returns draft_digest; pass it as expected_draft when you change the site. A files site has no draft: this gives its details and base_path, and list_site_files its files.',
     input: z.object({ site, offset, limit }),
     hints: HINTS,
     async run(a) {
       const s = await sites<SiteDetail>('get', { id: a.site })
+      if (s.format === 'files') return json({ ...shape(s), versions: s.versions })
       const page = pageLines(splitLines(s.draft), a.offset, a.limit, true)
       const info = { ...shape(s), versions: s.versions }
       const range = page.lines ? `lines ${a.offset + 1}–${a.offset + page.lines}` : 'no lines'
@@ -181,7 +228,7 @@ export const siteTools: Tools = (t, { me, agent }) => {
   t('create_site', {
     title: 'Create a site',
     description:
-      'Creates a site with a private draft from `source`, or from a drive item (`from_item`), as an item in My Drive or in `folder`. It isn’t published; use publish_site when the person asks. The address is <sites address>/<handle>/<slug>; the slug defaults to one made from the title. A site created in a folder someone shared with the person belongs to that folder’s owner, so it uses their handle.',
+      'Creates a site with a private draft from `source`, or from a drive item (`from_item`), as an item in My Drive or in `folder`. For a built website, such as a Next.js or Vite app, use format files: the site starts empty, and the result has the base_path to build with before you call push_site_build. It isn’t published; use publish_site when the person asks. The address is <sites address>/<handle>/<slug>; the slug defaults to one made from the title. A site created in a folder someone shared with the person belongs to that folder’s owner, so it uses their handle.',
     input: z.object({
       title: z
         .string()
@@ -201,7 +248,7 @@ export const siteTools: Tools = (t, { me, agent }) => {
         .describe('Last part of the address: lowercase letters, digits and hyphens'),
       format: format
         .optional()
-        .describe('markdown or html. Taken from the file name of from_item when not given.'),
+        .describe('markdown, html or files. Taken from the file name of from_item when not given.'),
       source: source
         .optional()
         .describe('The page, in the format given. Markdown can include HTML and <style> blocks.'),
@@ -217,7 +264,13 @@ export const siteTools: Tools = (t, { me, agent }) => {
       if (item?.doc && a.format === 'html')
         throw new Fault('A Doc becomes Markdown; leave format out, or use markdown', 400, 'invalid')
       const f = a.format ?? item?.format
-      if (!f) throw new Fault('Give format: markdown or html', 400, 'invalid')
+      if (!f) throw new Fault('Give format: markdown, html or files', 400, 'invalid')
+      if (f === 'files' && (item || a.source !== undefined))
+        throw new Fault(
+          'A files site starts empty. Create it without source or from_item, then push files to it.',
+          400,
+          'invalid',
+        )
       const body = item?.text ?? a.source ?? ''
       const place = a.folder === undefined ? null : await folderAt(me, a.folder, false)
       if (place?.mount) throw new Fault('Sites can only be created in My Drive', 400, 'invalid')
@@ -229,6 +282,144 @@ export const siteTools: Tools = (t, { me, agent }) => {
         source: body,
       })
       return json({ site: shape(s), ...notes(body) })
+    },
+  })
+
+  t('push_site_build', {
+    title: 'Push a build to a site',
+    description:
+      'The way to put a built website (Next.js, Vite, Astro and so on) on a files site, when you can run shell commands. Returns a command that uploads a whole folder from the machine you run it on as a new version, without the files passing through you. First build for the site’s base_path. Next.js: output: "export" and basePath: "<base_path>" in next.config, then push out. Vite: --base=<base_path>/, then push dist. Sites serve static files only, so server routes, middleware and server actions don’t work. The command prints JSON with the version, and notes on anything that won’t load; fix those and push again. It works for 30 minutes, for this site only.',
+    input: z.object({
+      site,
+      folder: z
+        .string()
+        .min(1)
+        .max(1000)
+        .default('out')
+        .describe(
+          'The build’s output folder, relative to where you run the command, such as out or dist',
+        ),
+      message: note,
+      publish: publishNow,
+    }),
+    ...pushes,
+    async run(a) {
+      mayPublish(a.publish)
+      const s = await sites<SiteDetail>('get', { id: a.site })
+      const u = await sites<SiteUpload>('upload', {
+        id: a.site,
+        folder: a.folder,
+        message: a.message,
+        publish: a.publish,
+      })
+      return json({
+        site: shape(s),
+        base_path: basePath(s.address),
+        command: u.command,
+        expires: u.expires,
+        note: 'Run the command in a shell. It contains a key for this site, so don’t save it in a file or show it to others.',
+      })
+    },
+  })
+
+  t('push_site_files', {
+    title: 'Push files to a site',
+    description:
+      'Adds, replaces or removes files of a files site and stores the result as a new version. Files you don’t mention are kept, unless `replace` is true. For small sites and small changes, or when you can’t run shell commands; use push_site_build for a build. With expected_draft, fails if the site’s files changed since you read them. Returns the version and notes on anything that won’t load.',
+    input: z.object({
+      site,
+      files: z
+        .array(
+          z.object({
+            path: z
+              .string()
+              .min(1)
+              .max(512)
+              .describe('Path in the site, such as index.html or img/logo.png'),
+            text: z.string().optional().describe('The file’s text'),
+            base64: z.string().optional().describe('The file’s bytes, for files that aren’t text'),
+          }),
+        )
+        .max(1000)
+        .default([]),
+      remove: z
+        .array(z.string().min(1).max(512))
+        .max(1000)
+        .default([])
+        .describe('Files or folders to remove'),
+      replace: z.boolean().default(false).describe('Start from nothing instead of the newest version'),
+      expected_draft: expectedDraft.optional(),
+      message: note,
+      publish: publishNow,
+    }),
+    ...pushes,
+    async run(a) {
+      mayPublish(a.publish)
+      const r = await sites<SitePush>('push', {
+        id: a.site,
+        files: a.files,
+        remove: a.remove,
+        replace: a.replace,
+        base: a.expected_draft,
+        message: a.message,
+        publish: a.publish,
+      })
+      return json({
+        site: shape(r.site),
+        version: r.version,
+        changed: r.created,
+        files: r.files,
+        ...(r.notes.length && { notes: r.notes }),
+      })
+    },
+  })
+
+  t('list_site_files', {
+    title: 'List a site’s files',
+    description:
+      'Paths and sizes of the files in a files site: the newest pushed version, or the version given. Up to `limit` from `offset`, with total and next_offset.',
+    input: z.object({
+      site,
+      version: inVersion,
+      offset: z.int().min(0).default(0),
+      limit: z.int().min(1).max(2000).default(500),
+    }),
+    hints: HINTS,
+    async run(a) {
+      const r = await sites<SiteFiles>('files', { id: a.site, number: a.version })
+      const end = a.offset + a.limit
+      return json({
+        site: a.site,
+        version: r.number,
+        files: r.files.slice(a.offset, end),
+        total: r.files.length,
+        next_offset: end < r.files.length ? end : null,
+      })
+    },
+  })
+
+  t('read_site_file', {
+    title: 'Read a site’s file',
+    description:
+      'One text file of a files site, by line, from the newest pushed version or the version given. Files that aren’t text give only their details.',
+    input: z.object({
+      site,
+      path: z.string().min(1).max(512).describe('Path in the site, from list_site_files'),
+      version: inVersion,
+      offset,
+      limit,
+    }),
+    hints: HINTS,
+    async run(a) {
+      const f = await sites<SiteFileContent>('file', { id: a.site, path: a.path, number: a.version })
+      const info = { site: a.site, version: f.number, path: f.path, size: f.size, type: f.type }
+      if (f.text === null) return json({ ...info, note: 'Not text, or too large to read here.' })
+      const page = pageLines(splitLines(f.text), a.offset, a.limit, true)
+      const range = page.lines ? `lines ${a.offset + 1}–${a.offset + page.lines}` : 'no lines'
+      return text({ ...info, ...page }, [
+        `${f.path} in version ${f.number}: ${range} of ${page.total_lines}.${page.next_offset !== null ? ` Continue with offset ${page.next_offset}.` : ''}`,
+        page.text,
+      ])
     },
   })
 
@@ -250,6 +441,12 @@ export const siteTools: Tools = (t, { me, agent }) => {
       const given = [a.source, a.from_item, a.edits].filter((v) => v !== undefined).length
       if (given !== 1) throw new Fault('Give one of source, from_item or edits', 400, 'invalid')
       const s = await sites<SiteDetail>('get', { id: a.site })
+      if (s.format === 'files')
+        throw new Fault(
+          'This site holds files and has no draft. Use push_site_build or push_site_files.',
+          400,
+          'invalid',
+        )
       unchanged(s as { digest: string }, a.expected_draft)
       let after: string, replacements: number | undefined
       if (a.edits) ({ text: after, replacements } = applyEdits(s.draft, a.edits))
@@ -284,7 +481,7 @@ export const siteTools: Tools = (t, { me, agent }) => {
   t('set_site', {
     title: 'Change a site’s title, format or address',
     description:
-      'Changes the title, the format (markdown or html; the draft is kept as text) or the slug. A new slug moves the site to a new address; for a published site that also needs the Publish sites permission. A format change changes draft_digest.',
+      'Changes the title, the format (markdown, html or files; the draft is kept as text, and pushed files are kept as versions) or the slug. A new slug moves the site to a new address, so a files site needs a build for the new base_path; for a published site that also needs the Publish sites permission. A format change changes draft_digest.',
     input: z.object({
       site,
       title: z.string().min(1).max(TITLE_MAX).optional(),
@@ -321,6 +518,7 @@ export const siteTools: Tools = (t, { me, agent }) => {
         title: a.title,
         slug: a.slug,
         format: a.format,
+        leaveFiles: true,
       })
       return json({ site: shape(next) })
     },
@@ -329,7 +527,7 @@ export const siteTools: Tools = (t, { me, agent }) => {
   t('publish_site', {
     title: 'Publish a site',
     description:
-      'Publishes the draft as a new version and makes it live at the site’s address, for everyone who can open sites on this network. Publish only when the person asks. With expected_draft, fails if the draft changed since you read it.',
+      'Publishes the draft as a new version (for a files site, the newest pushed version) and makes it live at the site’s address, for everyone who can open sites on this network. Publish only when the person asks. With expected_draft, fails if the draft changed since you read it.',
     input: z.object({ site, expected_draft: expectedDraft.optional() }),
     ...publish,
     writes: { destructive: false, idempotent: false },
@@ -354,7 +552,7 @@ export const siteTools: Tools = (t, { me, agent }) => {
   t('list_site_versions', {
     title: 'List site versions',
     description:
-      'Published versions of a site, newest first: number, format, date, size, who published it (and through which agent) and which one is live. Up to 20 are kept.',
+      'Published versions of a site, newest first: number, format, date, size, who published it (and through which agent) and which one is live. For files versions also the number of files and the note given. Up to 20 are kept.',
     input: z.object({ site }),
     hints: HINTS,
     async run(a) {
@@ -365,7 +563,8 @@ export const siteTools: Tools = (t, { me, agent }) => {
 
   t('read_site_version', {
     title: 'Read a site version',
-    description: 'The source of one published version, by line, as get_site reads the draft.',
+    description:
+      'The source of one published version, by line, as get_site reads the draft. For a files version, use list_site_files and read_site_file.',
     input: z.object({ site, number, offset, limit }),
     hints: HINTS,
     async run(a) {
@@ -398,7 +597,7 @@ export const siteTools: Tools = (t, { me, agent }) => {
   t('restore_site_version', {
     title: 'Copy a version into the draft',
     description:
-      'Replaces the draft (and its format) with an earlier published version’s source. Needs expected_draft. Nothing is published until publish_site.',
+      'Replaces the draft (and its format) with an earlier published version’s source. Not for files versions; use rollback_site. Needs expected_draft. Nothing is published until publish_site.',
     input: z.object({ site, number, expected_draft: expectedDraft }),
     ...draft,
     writes: { destructive: true, idempotent: true },

@@ -206,6 +206,12 @@ export async function connectedAgents(
   return out.sort((a, b) => b.active.localeCompare(a.active))
 }
 
+/** Whether an agent still has access to the person's account: any token that isn't expired or revoked. */
+export async function agentConnected(user: string, clientId: string, now = new Date()) {
+  const where = { userId: user, clientId, revoked: null, expiresAt: { gt: now } }
+  return (await db.oauthAccessToken.count({ where })) + (await db.oauthRefreshToken.count({ where })) > 0
+}
+
 /**
  * Disconnects one agent from the person's account: revokes its tokens and forgets the approval, so it
  * has to ask again. Other agents, other people's connections and the desktop app are untouched.

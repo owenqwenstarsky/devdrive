@@ -678,8 +678,8 @@ model TransferEntry {
   @@index([transfer, state, seq])
 }
 
-/// A single-document static site (Markdown or HTML) served by the sites service at
-/// /<owner handle>/<slug>. Separate from Drive items and repositories.
+/// A static site served by the sites service at /<owner handle>/<slug>: one Markdown or HTML document,
+/// or a folder of files.
 /// A site is a Drive item of kind 'site' with the same id. The Item holds its name (the page
 /// title), folder, trash state, stars and sharing; this row holds what only sites have.
 model Site {
@@ -688,19 +688,21 @@ model Site {
   owner      String
   /// Unique per owner; the last segment of the site's address.
   slug       String
-  /// markdown or html
+  /// markdown, html or files. Files sites have no draft: every push stores a SiteVersion.
   format     String
   /// Private working copy. Publishing copies it into a new SiteVersion.
   draft      String        @default("")
   /// UTF-8 bytes of draft, counted toward the owner's quota.
   draftBytes Int           @default(0)
-  /// SHA-256 of format and draft, compared with SiteVersion.digest to show unpublished changes.
+  /// SHA-256 of format and draft, compared with SiteVersion.digest to show unpublished changes. For
+  /// files sites, the digest of the newest pushed version, or empty before the first push.
   digest     String        @default("")
   /// Number of the live SiteVersion; null when the site is not published.
   live       Int?
   created    DateTime      @default(now())
   edited     DateTime      @updatedAt
   versions   SiteVersion[]
+  blobs      SiteBlob[]
   item       Item          @relation(fields: [id], references: [id], onDelete: Cascade)
 
   @@unique([owner, slug])
@@ -711,19 +713,53 @@ model SiteVersion {
   site    String
   number  Int
   format  String
-  /// The draft as published.
+  /// The draft as published. Empty for files versions, whose content is in SiteFile.
   source  String
   /// Complete document served to viewers (rendered Markdown, or the HTML unchanged).
   html    String
-  /// UTF-8 bytes of source plus html, counted toward the site owner's quota.
+  /// UTF-8 bytes of source plus html, counted toward the site owner's quota. For files versions, the
+  /// size of all files; the quota counts their SiteBlobs instead, because versions share them.
   bytes   Int
   /// SHA-256 of format and source, as in Site.digest.
   digest  String
   author  String
   /// The agent (OAuth client id) that published it on the author's behalf, if any.
   via     String?
-  created DateTime @default(now())
-  target  Site     @relation(fields: [site], references: [id], onDelete: Cascade)
+  created DateTime   @default(now())
+  /// Files versions: how many files it has, and the note given with the push.
+  files   Int        @default(0)
+  message String     @default("")
+  target  Site       @relation(fields: [site], references: [id], onDelete: Cascade)
+  entries SiteFile[]
 
   @@id([site, number])
+}
+
+/// One file of a files version: a path in the site and the content stored for it.
+model SiteFile {
+  site    String
+  version Int
+  path    String
+  /// SHA-256 of the content; the SiteBlob with the same site and digest holds it. Not a foreign key:
+  /// pushes check it, and unused blobs are removed, under the write lock (domain/src/siteFiles.ts).
+  digest  String
+  size    Int
+  target  SiteVersion @relation(fields: [site, version], references: [site, number], onDelete: Cascade)
+
+  @@id([site, version, path])
+  @@index([site, digest])
+}
+
+/// File contents of a files site, stored once per site however many versions use them.
+model SiteBlob {
+  site   String
+  digest String
+  /// Counted toward the site owner's quota.
+  size   BigInt
+  data   Bytes
+  /// When a push last sent it. Unused blobs are kept for an hour, so a push in progress can use them.
+  seen   DateTime @default(now())
+  target Site     @relation(fields: [site], references: [id], onDelete: Cascade)
+
+  @@id([site, digest])
 }

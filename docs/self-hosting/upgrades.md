@@ -64,6 +64,10 @@ Desktop apps from 0.2 need a 0.2 server. Update the server first. Older desktop 
 
 Migration `0008_sites` adds the `Site` and `SiteVersion` tables and an `Instance.sites` column that defaults to on. It only adds things, so it's safe on a live install and needs no manual step. Nothing changes until an operator sets `COMPOSE_PROFILES=sites` and `SITES_URL`; see [Sites](sites.md). The `sites` service reuses the worker image, so `scripts/update` updates it with the rest of the release. Desktop apps of any version keep working: the Sites section appears only when the server reports a sites address.
 
+## Files sites (migration 0013)
+
+Migration `0013_site_files` adds the `SiteFile` and `SiteBlob` tables and two columns with defaults on `SiteVersion`. It only adds things, so it's safe on a live install and needs no manual step. Existing sites don't change. Pushed files are stored in PostgreSQL, so watch the free space for the database and its backups if people push large builds. Older desktop apps keep working, but they can't show or push files sites; they open one as an empty page and can't change it.
+
 ## Sites as Drive items (migration 0011, release 0.3)
 
 Migration `0011_sites_as_items` makes every site an item in its owner's files. For each existing site it adds an item with the same id at the top of the owner's My Drive, named after the site's title, with slashes and control characters replaced by `-`. It then links each site to its item, so deleting the item deletes the site, and drops the old `Site.title` column, because the item's name is now the title. Addresses, drafts, versions and what is live don't change. It's safe on a live install and needs no manual step. Sites in a mounted folder aren't possible, so the migration never touches mounts.

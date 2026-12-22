@@ -21,7 +21,11 @@ import {
 } from '../../../sites/src/rules'
 import { SiteEditor } from './SiteEditor'
 
-export const formatNames: Record<SiteFormat, string> = { markdown: 'Markdown', html: 'HTML' }
+export const formatNames: Record<SiteFormat, string> = {
+  markdown: 'Markdown',
+  html: 'HTML',
+  files: 'Files',
+}
 /** "Live · v3", "Live · v3 · Unpublished changes" or "Draft". */
 export function siteStatus(x: Pick<SiteSummary, 'live' | 'changed'>) {
   if (x.live === null) return { label: 'Draft', tone: '' }
@@ -71,6 +75,7 @@ export function NewSiteForm({
   origin,
   handle,
   parent,
+  files = false,
   before,
   close,
   run,
@@ -79,6 +84,8 @@ export function NewSiteForm({
   origin: string
   handle?: string
   parent: string | null
+  /** Offers files sites, on servers that have them. */
+  files?: boolean
   before?: ReactNode
   close: () => void
   run: Props['run']
@@ -107,7 +114,7 @@ export function NewSiteForm({
                 title: title.trim(),
                 slug: effective,
                 format,
-                source: source?.text ?? '',
+                source: format === 'files' ? '' : (source?.text ?? ''),
                 parent,
               }),
             )
@@ -119,36 +126,51 @@ export function NewSiteForm({
     >
       {before}
       <label>
-        Start from a file (optional)
-        <input
-          type="file"
-          accept=".md,.markdown,.html,.htm,text/markdown,text/html"
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            problemSet('')
-            if (!file) return sourceSet(undefined)
-            readSource(file).then(
-              (r) => {
-                sourceSet({ name: file.name, text: r.text })
-                formatSet(r.format)
-                if (!title.trim()) titleSet(r.title)
-              },
-              (err: Error) => {
-                sourceSet(undefined)
-                problemSet(err.message)
-                e.target.value = ''
-              },
-            )
-          }}
-        />
-        {problem ? (
-          <small className="danger-text" role="alert">
-            {problem}
+        Format
+        <select name="format" value={format} onChange={(e) => formatSet(e.target.value as SiteFormat)}>
+          <option value="markdown">Markdown page</option>
+          <option value="html">HTML page</option>
+          {files && <option value="files">Files (a built website)</option>}
+        </select>
+        {format === 'files' && (
+          <small>
+            For apps built with Next.js, Vite and similar. You push the build after creating it.
           </small>
-        ) : (
-          <small>Without a file the site starts empty.</small>
         )}
       </label>
+      {format !== 'files' && (
+        <label>
+          Start from a file (optional)
+          <input
+            type="file"
+            accept=".md,.markdown,.html,.htm,text/markdown,text/html"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              problemSet('')
+              if (!file) return sourceSet(undefined)
+              readSource(file).then(
+                (r) => {
+                  sourceSet({ name: file.name, text: r.text })
+                  formatSet(r.format)
+                  if (!title.trim()) titleSet(r.title)
+                },
+                (err: Error) => {
+                  sourceSet(undefined)
+                  problemSet(err.message)
+                  e.target.value = ''
+                },
+              )
+            }}
+          />
+          {problem ? (
+            <small className="danger-text" role="alert">
+              {problem}
+            </small>
+          ) : (
+            <small>Without a file the site starts empty.</small>
+          )}
+        </label>
+      )}
       <label>
         Title
         <input
@@ -188,13 +210,6 @@ export function NewSiteForm({
             Use lowercase letters, digits and hyphens, starting with a letter or digit.
           </small>
         )}
-      </label>
-      <label>
-        Format
-        <select name="format" value={format} onChange={(e) => formatSet(e.target.value as SiteFormat)}>
-          <option value="markdown">Markdown</option>
-          <option value="html">HTML</option>
-        </select>
       </label>
       <div className="dialog-actions">
         <button type="button" onClick={close}>

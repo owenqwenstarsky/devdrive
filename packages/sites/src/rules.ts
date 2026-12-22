@@ -1,12 +1,25 @@
 // Limits and naming rules for sites, shared by the domain, the UI and the sites service.
 
-export type SiteFormat = 'markdown' | 'html'
-export const siteFormats = ['markdown', 'html'] as const satisfies readonly SiteFormat[]
+/** Sites written as one document, with a draft. */
+export type PageFormat = 'markdown' | 'html'
+export const pageFormats = ['markdown', 'html'] as const satisfies readonly PageFormat[]
+/** `files` sites hold a folder of files, such as a built Next.js app. Each push is a new version. */
+export type SiteFormat = PageFormat | 'files'
+export const siteFormats = [...pageFormats, 'files'] as const satisfies readonly SiteFormat[]
 /** Largest draft or published source, in UTF-8 bytes. JSON escaping can nearly double HTML, and the
  * API caps requests at 5,000,000 bytes. */
 export const SITE_LIMIT = 2000000
 /** Versions kept per site. The live version is never pruned. */
 export const VERSION_KEEP = 20
+/** Files in one version of a files site. */
+export const FILES_MAX = 10000
+/** Largest single file in a files site. Files are stored and served whole. */
+export const FILE_LIMIT = 25000000
+/** All files of one version together, and the largest archive a push accepts. */
+export const PUSH_LIMIT = 100000000
+/** Longest path of a file in a site, and longest note stored with a pushed version. */
+export const PATH_MAX = 512
+export const MESSAGE_MAX = 200
 /** Sites one account can own. */
 export const SITES_PER_USER = 200
 /** Last segment of a site's address: lowercase letters, digits and hyphens, starting with a letter or
@@ -35,7 +48,7 @@ export function slugify(title: string) {
 }
 
 /** The format a file name implies, or null for anything that isn't Markdown or HTML. */
-export function formatOf(filename: string): SiteFormat | null {
+export function formatOf(filename: string): PageFormat | null {
   const ext = filename.toLowerCase().split('.').pop()
   return ext === 'md' || ext === 'markdown'
     ? 'markdown'

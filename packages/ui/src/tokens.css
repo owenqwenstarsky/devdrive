@@ -4264,6 +4264,37 @@ main > .tools {
   margin: 0;
   white-space: pre-wrap;
 }
+.site-files {
+  display: grid;
+  gap: 20px;
+}
+.site-files-head {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.site-files-head svg {
+  width: 15px;
+  height: 15px;
+}
+.rows button.site-file {
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: inherit;
+  text-align: left;
+}
+.rows button.site-file:enabled:hover {
+  background: var(--raised);
+}
+.site-file > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 @media (max-width: 1000px) {
   .site-panes {
     grid-template-columns: 1fr;

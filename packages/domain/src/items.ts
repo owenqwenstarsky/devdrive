@@ -113,7 +113,7 @@ export async function list(me: User, p: URLSearchParams) {
         usage,
         cursor,
         // Only servers with a sites address offer Sites; clients hide the section otherwise.
-        ...(sites && { sites: { url: sites, enabled: instance.sites } }),
+        ...(sites && { sites: { url: sites, enabled: instance.sites, files: true } }),
       }
     },
     { isolationLevel: 'RepeatableRead' },

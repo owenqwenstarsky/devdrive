@@ -131,6 +131,7 @@ export const actionLabels: Record<string, string> = {
   siteCreate: 'Created a site',
   siteSettings: 'Changed a site’s settings',
   sitePublish: 'Published a site',
+  sitePush: 'Pushed files to a site',
   siteUnpublish: 'Unpublished a site',
   siteRollback: 'Made an earlier site version live',
   siteDelete: 'Deleted a site',
