@@ -73,7 +73,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm --filter @drive/desktop bundle
 
-  # An installer to try on a real PC before merging. master builds its own in release.yml. The version
+  # An installer to try on a real PC before merging, after the checks that need real Windows. master builds its own in release.yml. The version
   # isn't a release number, so this build never offers updates or compares itself with the server.
   package-windows:
     name: Package desktop (Windows x64)
@@ -88,6 +88,7 @@ jobs:
       - uses: ./.github/actions/package-windows
         with:
           version: ${{ env.VERSION }}
+          full-checks: 'true'
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-x64

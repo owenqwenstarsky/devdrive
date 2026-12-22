@@ -4,9 +4,18 @@ inputs:
   version:
     description: Version the app reports and the installer's name carries.
     required: true
+  full-checks:
+    description: >-
+      'true' also tests the Windows code against real Windows and opens the app. Used on pull
+      requests; releases leave it out, so a window that is slow to open can't hold one up.
+    default: 'false'
 runs:
   using: composite
   steps:
+    - name: Test against real Windows
+      if: inputs.full-checks == 'true'
+      shell: bash
+      run: pnpm exec vitest run apps/desktop/src/windows.system.test.ts
     # Workspace-only change so app.getVersion() reports this version; never committed.
     - run: npm pkg set version="$VERSION"
       shell: bash
@@ -17,29 +26,20 @@ runs:
       shell: bash
       env:
         CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-    # Runs the installer the way people do (silently) and the way the in-app updater does, and checks
-    # what apps/desktop/src/updaterWindows.ts relies on. The app itself is never started.
     - name: Install, update and uninstall
       shell: pwsh
-      working-directory: apps/desktop/release
       env:
         VERSION: ${{ inputs.version }}
+        FULL: ${{ inputs.full-checks }}
+        CHECK: ${{ github.action_path }}/check.ps1
       run: |
-        $ErrorActionPreference = 'Stop'
-        $setup = (Resolve-Path "DevDrive-Setup-$env:VERSION-x64.exe").Path
-        $folder = Join-Path $env:LOCALAPPDATA 'Programs\devdrive'
-        $app = Join-Path $folder 'DevDrive.exe'
-        $uninstall = Join-Path $folder 'Uninstall DevDrive.exe'
-        foreach ($flags in @(, @('/S')) + @(, @('--updated', '/S'))) {
-          $run = Start-Process $setup -ArgumentList $flags -Wait -PassThru
-          if ($run.ExitCode -ne 0) { throw "The installer ($flags) ended with $($run.ExitCode)" }
-          foreach ($file in $app, $uninstall, (Join-Path $folder 'resources\app.asar')) {
-            if (-not (Test-Path $file)) { throw "The installer ($flags) left no $file" }
-          }
-          $found = (Get-Item $app).VersionInfo.ProductVersion
-          if (-not $found.StartsWith(($env:VERSION -split '-')[0])) { throw "Installed $found, not $env:VERSION" }
-        }
-        # The uninstaller continues from a temporary copy of itself, so wait for the app to go.
-        Start-Process $uninstall -ArgumentList '/S' -Wait
-        for ($i = 0; (Test-Path $app) -and $i -lt 60; $i++) { Start-Sleep 1 }
-        if (Test-Path $app) { throw 'The uninstaller left the app behind' }
+        $setup = (Resolve-Path "apps/desktop/release/DevDrive-Setup-$env:VERSION-x64.exe").Path
+        & $env:CHECK -Setup $setup -Version $env:VERSION -Open:($env:FULL -eq 'true') -Pictures "$env:RUNNER_TEMP/pictures"
+    # Named so that release.yml's desktop-* download never picks it up.
+    - uses: actions/upload-artifact@v4
+      if: ${{ !cancelled() && inputs.full-checks == 'true' }}
+      with:
+        name: windows-screenshots
+        path: ${{ runner.temp }}/pictures
+        if-no-files-found: ignore
+        retention-days: 7

@@ -22,6 +22,8 @@ The app works as it does on a Mac, with these differences:
 
 `apps/desktop/electron-builder.yml` has the installer settings. The build passes `extraMetadata.name=devdrive`, which names the install and user data folders, so changing it would strand existing installs. Pull requests build an installer too: download `desktop-windows-x64` from the CI run to try a change before merging. That build has no release number, so it never offers updates.
 
+The pull request job also runs what only real Windows can answer. `apps/desktop/src/windows.system.test.ts` runs stand-ins for Claude Code and Codex through `cmd.exe` and in a console window, and tries to replace a file another program has open. It is skipped on other systems. `.github/actions/package-windows/check.ps1` then installs the app, opens it, closes it to the tray, starts a second copy, updates it while it runs and uninstalls it. Pictures of the window are in the `windows-screenshots` download. Release builds only install, update and uninstall, without opening the app.
+
 ## Several servers
 
 The app can stay signed in to more than one server and shows one of them at a time. Every server has a name you choose when you add it: at most 60 characters, and different from your other servers' names regardless of case. The account menu lists your servers with the one shown checked. Click another to switch to it. **Add server…** signs in to another server through the browser, and **Manage servers…** renames servers or signs out of them. Signing in again to a server you already have replaces that sign-in and its name and keeps its place in the list.
