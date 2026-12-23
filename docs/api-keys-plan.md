@@ -19,7 +19,7 @@
 5. **Administration and impersonation don't mix.** Administrative operations run as the administrator who made the key and refuse `X-DevDrive-User`. Impersonating an administrator doesn't give administrative operations.
 6. **Denied unless listed.** `packages/domain/src/keyAccess.ts` maps each operation to a scope. Anything not in it is refused. A test fails when an operation is added without deciding.
 7. **Never available to a key:** managing API keys, SSH keys, sessions and connected agents, OAuth consent, live-editing rooms, and permanent deletion (`purge`, `deleteVersion`).
-8. **Published sites.** Trashing or restoring one, changing its address and pushing with `publish` all change what viewers see, so they need `sites.publish` too.
+8. **Published sites.** Trashing or restoring one, changing its address and pushing with `publish` all change what viewers see, so they need `sites.publish` too. A copy or move that replaces one is checked when it runs, because only then is it known what it replaces. Agents that signed in with OAuth are always refused, as `trash_item` does. A transfer also stops when the key that started it is revoked.
 9. **People can see when they were impersonated.** Settings → API keys lists the instance keys that acted as you and when. Changes show "ann via Nightly backup".
 10. **Lifetime.** Keys expire after 90 days unless another period or "never" is chosen. Only the SHA-256 hash is stored, and the key is shown once. An instance key stops working when its creator is no longer an administrator.
 11. **Git tokens are moved, not dropped.** The migration turns each one into a personal key with the same hash and only Git scopes, so existing clones keep working. SSH keys stay, because SSH needs a key pair. The `token` operation still works for older desktop apps and makes a Git-only key.
@@ -47,4 +47,4 @@ Out of scope: limiting a key to certain folders, and an instance-wide switch for
 
 ## Checks
 
-In-memory tests only: the scope map against the real operation lists, each refusal, impersonation, Git, MCP tools per scope, the routes and the settings pages. The migration needs a real PostgreSQL to verify and is not run here.
+In-memory tests only: the scope map against the real operation lists, each refusal, impersonation, Git, MCP tools per scope, the routes and the settings pages. The migration was run once on an in-memory PostgreSQL (PGlite) after the earlier ones: sample tokens became Git-only keys with the same hash, SSH keys stayed, and the new tables matched the Prisma schema. It hasn't been run on a server's data.

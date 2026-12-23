@@ -6,7 +6,7 @@ import type { Item, User } from '@prisma/client'
 import { z } from 'zod'
 import { db } from '../../../database/src/client'
 import { command } from '../../../domain/src/items'
-import { holdsPublished } from '../../../domain/src/sites'
+import { holdsPublished } from '../../../domain/src/access'
 import { conflict, forbidden, invalid, staleHead, tooLarge } from '../../../domain/src/errors'
 import { Fault, isNativeKind, nativeName } from '../../../domain/src/policy'
 import { readBytes, UPLOAD_PART, writeBytes } from '../../../storage/src/backend'
@@ -256,7 +256,7 @@ const conflictMode = z
   .enum(['keep', 'replace', 'skip'])
   .default('keep')
   .describe(
-    'When an item with the same name is already there: keep both (the new one gets a free name), replace it (the old one goes to trash), or skip',
+    'When an item with the same name is already there: keep both (the new one gets a free name), replace it (the old one goes to trash; refused for a published site or a folder holding one), or skip',
   )
 
 /**
@@ -264,7 +264,7 @@ const conflictMode = z
  * and restoring puts it back, and only the person decides what's live.
  */
 async function keepSitesLive(id: string, op: 'trash' | 'restore') {
-  const held = await holdsPublished(id)
+  const held = await holdsPublished(db, id)
   if (held)
     throw forbidden(
       (held === 'site' ? 'This site is published' : 'This folder holds a published site') +

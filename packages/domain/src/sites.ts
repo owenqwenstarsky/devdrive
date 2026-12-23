@@ -557,30 +557,6 @@ type Op = (me: User, origin: string, b: unknown) => Promise<unknown>
 export const ownerOps: Record<string, Op> = { ...owner, ...fileOps }
 export const adminOps: Record<string, Op> = admin
 
-/**
- * Whether an item is a published site, or a folder with one in it: trashing it takes the site offline
- * and restoring it puts the site back. Sites are never in mounted folders, so those aren't searched.
- */
-export async function holdsPublished(id: string): Promise<'site' | 'folder' | null> {
-  const x = await db.item.findUnique({ where: { id }, select: { kind: true, mount: true } })
-  if (!x || x.mount) return null
-  const sites: string[] = x.kind === 'site' ? [id] : []
-  let frontier = x.kind === 'folder' ? [id] : []
-  // Trashing marks only the folder, so its contents go offline and come back with it. Items
-  // trashed on their own stay in trash either way.
-  while (frontier.length) {
-    const children = await db.item.findMany({
-      where: { parent: { in: frontier }, trashed: null },
-      select: { id: true, kind: true },
-    })
-    sites.push(...children.filter((c) => c.kind === 'site').map((c) => c.id))
-    frontier = children.filter((c) => c.kind === 'folder').map((c) => c.id)
-  }
-  if (!sites.length) return null
-  const live = await db.site.count({ where: { id: { in: sites }, live: { not: null } } })
-  return live ? (x.kind === 'site' ? 'site' : 'folder') : null
-}
-
 /** POST /api/v1/sites: `{op, ...}`. */
 export async function siteCommand(me: User, body: unknown) {
   const { op } = z.object({ op: z.string() }).passthrough().parse(body)

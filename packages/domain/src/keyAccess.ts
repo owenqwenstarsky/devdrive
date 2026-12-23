@@ -6,10 +6,9 @@ import { isUserScope, type ApiScope } from '../../contracts/src/apiKeys'
 import { keyVia, namedUser, recordUse, requestKey, requireScope, subject } from '../../auth/src/keys'
 import { throttle } from '../../auth/src/server'
 import { db } from '../../database/src/client'
-import { need } from './access'
+import { holdsPublished, need } from './access'
 import { forbidden } from './errors'
 import { check, Fault } from './policy'
-import { holdsPublished } from './sites'
 
 /** Requests a minute for each key and person it acts as. */
 export const KEY_RATE = 600
@@ -174,21 +173,18 @@ const opens = (user: string, id: string) =>
       throw e
     },
   )
-/** Whether a request changes what people see at a published site's address. */
+/**
+ * Whether a request changes what people see at a published site's address. Copies and moves that replace
+ * what they find are checked when they do it, in packages/storage/src/crossing.ts.
+ */
 async function publishes(t: Target, user: string) {
   if (t.route === 'sites' && t.id) return t.params.get('publish') === '1'
   if (t.method !== 'POST' || !['items', 'shares', 'sites'].includes(t.route)) return false
   const b = fields(await t.body())
-  // A copy that replaces what it finds can send a published site to trash. Which items it replaces is
-  // known only once it runs, so any published site in the destination counts.
-  if ((b.op === 'copyTo' || b.op === 'moveTo') && b.value === 'replace')
-    return typeof b.parent === 'string'
-      ? (await opens(user, b.parent)) && !!(await holdsPublished(b.parent))
-      : (await db.site.count({ where: { owner: user, live: { not: null } } })) > 0
   // Only for items the person can open, so the refusal doesn't reveal others; the operation then says.
   if (typeof b.id !== 'string' || !(await opens(user, b.id))) return false
   if (t.route !== 'sites')
-    return (b.op === 'trash' || b.op === 'restore') && !!(await holdsPublished(b.id))
+    return (b.op === 'trash' || b.op === 'restore') && !!(await holdsPublished(db, b.id))
   if (b.op === 'push' || b.op === 'upload') return b.publish === true
   if (b.op !== 'settings' || b.slug === undefined) return false
   const site = await db.site.findUnique({ where: { id: b.id }, select: { live: true, slug: true } })

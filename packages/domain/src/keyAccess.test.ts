@@ -249,14 +249,6 @@ describe('changing what a published site shows needs sites.publish', () => {
     expect(await both({}, { ...site, id: 'live' })).toEqual([200, 200])
     expect(await both({ op: 'publish', id: 'live' }, site)).toEqual([403, 200])
   })
-  test('replacing what is in a folder with one, or in My Drive', async () => {
-    for (const op of ['copyTo', 'moveTo']) {
-      const into = (parent: string | null, value: string) => ({ op, ids: ['x'], parent, value })
-      expect(await both(into('folder', 'replace'))).toEqual([403, 200])
-      expect(await both(into(null, 'replace'))).toEqual([403, 200])
-      expect(await both(into('folder', 'keep'))).toEqual([200, 200])
-    }
-  })
   test('without revealing other people’s sites', async () => {
     const stranger = key('stranger', ['drive.read', 'drive.write'])
     // The check passes and the operation itself answers, as it would for an item that doesn't exist.

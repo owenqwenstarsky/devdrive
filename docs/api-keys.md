@@ -9,7 +9,7 @@ There are two kinds:
 | Personal key | **Settings → API keys**, by anyone | Always the person who made it |
 | Instance key | **Administration → Instance API keys**, by administrators | The instance itself, or [people it names](#acting-as-people) |
 
-A key is shown once, when you create it. DevDrive stores only its SHA-256 hash, so a lost key can't be recovered: revoke it and make another. Keys last 90 days unless you choose 30 days, a year or never. **Revoke** ends a key at once. A key's scopes can't be changed, so make a new key when you need different ones.
+A key is shown once, when you create it. DevDrive stores only its SHA-256 hash, so a lost key can't be recovered: revoke it and make another. Keys last 90 days unless you choose 30 days, a year or never. **Revoke** ends a key at once, and stops copies and moves it started that are still running. A key's scopes can't be changed, so make a new key when you need different ones.
 
 Treat a key like a password. Give it the fewest scopes that work, keep it out of repositories, and make one for each use so you can revoke them separately.
 
