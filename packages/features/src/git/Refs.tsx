@@ -370,7 +370,7 @@ export function RepoSettings({ ctx }: { ctx: Ctx }) {
           <Terminal />
           <div>
             <h3>Clone</h3>
-            <p>Clone with HTTPS and an access token{ctx.clone.ssh ? ', or with SSH and a key' : ''}.</p>
+            <p>Clone with HTTPS and an API key{ctx.clone.ssh ? ', or with SSH and a key' : ''}.</p>
           </div>
         </div>
         <CloneBox ctx={ctx} />

@@ -9,6 +9,7 @@ import {
   type McpServer,
 } from '@modelcontextprotocol/server'
 import type { Agent } from '../../../auth/src/agents'
+import type { ApiScope } from '../../../contracts/src/apiKeys'
 import { isAgentScope, throttle, type AgentScope } from '../../../auth/src/server'
 import { actingVia } from '../../../domain/src/attribution'
 import { toolError } from '../errors'
@@ -25,14 +26,19 @@ export type ToolSpec<I extends z.ZodObject> = {
   output?: z.ZodObject
   /** Scope the tool needs. Defaults to drive.read. */
   scope?: AgentScope
+  /**
+   * Scope an API key needs instead, where keys tell apart what agent sign-in doesn't. Repository tools
+   * need git.read, as on the REST API.
+   */
+  keyScope?: ApiScope
   /** Changes something (write and share tools). Read tools are read-only and idempotent. */
   writes?: { destructive: boolean; idempotent: boolean }
   /** Reaches beyond the drive, such as publishing a page others can open. */
   openWorld?: boolean
   /**
    * A further scope some calls need, decided from their arguments as sent, before the call runs. A
-   * token without it gets a step-up challenge. Arguments haven't been checked yet, so treat them
-   * with care, and recheck in `run`.
+   * token without it gets a step-up challenge. API keys skip this, since their scopes can't grow.
+   * Arguments haven't been checked yet, so treat them with care, and recheck in `run`.
    */
   stepUp?: (args: Record<string, unknown>) => Promise<AgentScope | null>
   /** Hints for failure codes, in place of the general ones (errors.ts). */
@@ -44,11 +50,13 @@ export type Tools = (define: Define, ctx: Context) => void
 
 /**
  * Registers tools on a server. A token without the tool's scope gets a step-up challenge for it.
- * Calls run attributed to the agent, so changes they make record it.
+ * Calls run attributed to the agent, so changes they make record it. For an API key, tools outside
+ * its scopes aren't registered at all, so they are neither listed nor callable.
  */
 export function registrar(server: McpServer, { me, agent }: Context): Define {
   return (name, spec) => {
     const scope = spec.scope ?? 'drive.read'
+    if (agent.key && !agent.key.scopes.includes(spec.keyScope ?? scope)) return
     // Ask for every scope the agent already has plus the missing one, so stepping up never drops one.
     const challenge = requireScopes(scope)
     server.registerTool(
@@ -66,7 +74,7 @@ export function registrar(server: McpServer, { me, agent }: Context): Define {
           openWorldHint: spec.openWorld ?? false,
         },
         scopeChallenge: async (c) => {
-          if (!c.authInfo) return undefined
+          if (!c.authInfo || agent.key) return undefined
           const held = c.authInfo.scopes.filter(isAgentScope)
           const missing = await challenge(c)
           // Ask for everything the call needs at once, so the person approves once.

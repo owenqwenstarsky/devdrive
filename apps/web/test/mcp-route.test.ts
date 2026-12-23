@@ -10,15 +10,21 @@ const h = vi.hoisted(() => ({
   token: vi.fn(),
   limited: false,
   fetch: vi.fn(),
+  keyAgent: vi.fn(),
+  limit: 'mcp:u1:agent',
 }))
 vi.mock('../../../packages/auth/src/agents', () => ({
   agentsEnabled: async () => h.agents,
   agentFromToken: h.token,
 }))
+vi.mock('../../../packages/auth/src/keys', () => ({
+  bearsKey: (r: Request) => !!r.headers.get('authorization')?.startsWith('Bearer ddkey_'),
+  keyAgent: h.keyAgent,
+}))
 vi.mock('../../../packages/auth/src/server', () => ({
   mcpResource: () => 'https://drive.example/mcp',
   throttle: (key: string, max: number) => {
-    expect([key, max]).toEqual(['mcp:u1:agent', 300])
+    expect([key, max]).toEqual([h.limit, 300])
     if (h.limited) throw new Error('Try again later')
   },
 }))
@@ -45,6 +51,7 @@ const bearer = { authorization: 'Bearer good' }
 beforeEach(() => {
   h.agents = true
   h.limited = false
+  h.limit = 'mcp:u1:agent'
   h.token.mockReset().mockImplementation(async (t: string) => {
     if (t === 'good') return agent
     throw new Fault('Sign in', 401)
@@ -103,6 +110,30 @@ test('each agent is limited per minute', async () => {
   expect(res.status).toBe(429)
   expect(res.headers.get('retry-after')).toBe('60')
   expect(await res.json()).toMatchObject({ error: { message: 'Too many requests. Wait a minute.' } })
+})
+
+test('an API key is checked on its own, without the OAuth server', async () => {
+  h.limit = 'mcp:u1:key:k1'
+  const keyed = { ...agent, clientId: 'key:k1', expiresAt: null, key: { name: 'CI', scopes: ['mcp'] } }
+  h.keyAgent.mockResolvedValue(keyed)
+  const res = await post({ authorization: 'Bearer ddkey_x' })
+  expect(res.status).toBe(200)
+  expect(await res.json()).toMatchObject({
+    authInfo: { token: 'ddkey_x', clientId: 'key:k1', extra: { agent: keyed } },
+  })
+  expect(h.token).not.toHaveBeenCalled()
+  h.limited = true
+  expect((await post({ authorization: 'Bearer ddkey_x' })).status).toBe(429)
+  h.keyAgent.mockRejectedValue(new Fault('No', 401))
+  const refused = await post({ authorization: 'Bearer ddkey_x' })
+  expect(refused.status).toBe(401)
+  expect(refused.headers.get('www-authenticate')).not.toContain('resource_metadata')
+  // Turning agents off turns keys away too, and so does another site's Origin.
+  h.agents = false
+  expect((await post({ authorization: 'Bearer ddkey_x' })).status).toBe(404)
+  h.agents = true
+  const elsewhere = { authorization: 'Bearer ddkey_x', origin: 'https://evil.example' }
+  expect((await post(elsewhere)).status).toBe(403)
 })
 
 test('GET and DELETE are not allowed (stateless)', async () => {

@@ -6,6 +6,7 @@ import type { Item, User } from '@prisma/client'
 import { z } from 'zod'
 import { db } from '../../../database/src/client'
 import { command } from '../../../domain/src/items'
+import { holdsPublished } from '../../../domain/src/sites'
 import { conflict, forbidden, invalid, staleHead, tooLarge } from '../../../domain/src/errors'
 import { Fault, isNativeKind, nativeName } from '../../../domain/src/policy'
 import { readBytes, UPLOAD_PART, writeBytes } from '../../../storage/src/backend'
@@ -260,29 +261,13 @@ const conflictMode = z
 
 /**
  * Refuses to trash or restore a published site, or a folder holding one: trash takes a site offline
- * and restoring puts it back, and only the person decides what's live. Sites are never in mounted
- * folders, so those aren't searched.
+ * and restoring puts it back, and only the person decides what's live.
  */
 async function keepSitesLive(id: string, op: 'trash' | 'restore') {
-  const x = await db.item.findUnique({ where: { id }, select: { kind: true, mount: true } })
-  if (!x || x.mount) return
-  const sites: string[] = x.kind === 'site' ? [id] : []
-  let frontier = x.kind === 'folder' ? [id] : []
-  // Trashing marks only the folder, so its contents go offline and come back with it. Items
-  // trashed on their own stay in trash either way.
-  while (frontier.length) {
-    const children = await db.item.findMany({
-      where: { parent: { in: frontier }, trashed: null },
-      select: { id: true, kind: true },
-    })
-    sites.push(...children.filter((c) => c.kind === 'site').map((c) => c.id))
-    frontier = children.filter((c) => c.kind === 'folder').map((c) => c.id)
-  }
-  if (!sites.length) return
-  const live = await db.site.count({ where: { id: { in: sites }, live: { not: null } } })
-  if (live)
+  const held = await holdsPublished(id)
+  if (held)
     throw forbidden(
-      (x.kind === 'site' ? 'This site is published' : 'This folder holds a published site') +
+      (held === 'site' ? 'This site is published' : 'This folder holds a published site') +
         (op === 'trash'
           ? ', and moving it to trash takes it offline. Ask the person to unpublish it or move it to trash in DevDrive.'
           : ', and restoring it puts it back online. Ask the person to restore it in DevDrive.'),

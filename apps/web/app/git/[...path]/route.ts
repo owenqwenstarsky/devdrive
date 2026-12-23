@@ -16,9 +16,9 @@ async function handle(r: Request) {
     )
     const basic = r.headers.get('authorization') || ''
     check(basic.startsWith('Basic '), 'Authentication required', 401)
-    const token = Buffer.from(basic.slice(6), 'base64').toString().split(':')[1]
-    check(token, 'Token required', 401)
-    const target = await transport(m[1], token, 'token', service === 'git-receive-pack')
+    const [username, key] = Buffer.from(basic.slice(6), 'base64').toString().split(':')
+    check(key, 'API key required', 401)
+    const target = await transport(m[1], key, 'key', service === 'git-receive-pack', username)
     const encoding = r.headers.get('content-encoding')
     check(!encoding || encoding === 'identity' || encoding === 'gzip', 'Unsupported encoding', 415)
     const body =

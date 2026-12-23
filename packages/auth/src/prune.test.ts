@@ -21,6 +21,8 @@ test('deletes only agent clients that never got a token and are over a day old',
     ['https://agent.example/c.json', old],
   ] as const)
     await db.oauthClient.create({ data: { clientId, createdAt } })
+  // An OAuth application someone set up and hasn't used yet.
+  await db.oauthClient.create({ data: { clientId: 'app', userId: 'u', createdAt: old } })
   await db.oauthRefreshToken.create({
     data: { clientId: 'revoked-agent', userId: 'u', revoked: old, expiresAt: NOW },
   })
@@ -37,6 +39,7 @@ test('deletes only agent clients that never got a token and are over a day old',
     'just-registered',
     'revoked-agent',
     'expired-agent',
+    'app',
   ])
   expect(ids(await db.oauthConsent.findMany({}))).toEqual(['revoked-agent'])
   expect(await db.oauthClientResource.count()).toBe(0)

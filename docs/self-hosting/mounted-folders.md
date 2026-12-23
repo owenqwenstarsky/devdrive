@@ -140,7 +140,7 @@ DevDrive recognizes Git repositories that already exist in mounted folders: a fo
 
 The Git view shows the code on the repository's `HEAD` branch (or any other branch), commits, branches, tags and the README. It is marked **Read-only** and has no merge queue, releases or settings.
 
-Anyone who can open the mount can clone with their usual access token or SSH key:
+Anyone who can open the mount can clone with an [API key](../api-keys.md#git) that has `git.read`, or their SSH key:
 
 - HTTPS: `<origin>/git/_mount/<item-id>.git`
 - SSH: `ssh://git@<host>:2222/_mount/<item-id>.git`

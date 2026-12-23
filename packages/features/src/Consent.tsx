@@ -20,6 +20,8 @@ export type ConsentClient = {
   kind: 'desktop' | 'agent'
   verified: string | null
   uri: string | null
+  /** Handle of the person here who set it up as an OAuth application. */
+  by?: string
   /** Sites are set up on this server, so Publish sites can be offered. Absent from older servers. */
   sites?: boolean
 }
@@ -132,6 +134,11 @@ export function Consent() {
               {agent.verified ? (
                 <>
                   Published by <strong>{agent.verified}</strong>.
+                </>
+              ) : agent.by ? (
+                <>
+                  Set up on this server by <strong>{agent.by}</strong>. DevDrive can’t confirm who runs
+                  it, so ask them if you’re not sure.
                 </>
               ) : (
                 'This app registered itself, so DevDrive can’t confirm its name.'

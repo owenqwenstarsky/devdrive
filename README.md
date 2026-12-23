@@ -10,6 +10,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 - [Backup and recovery](docs/self-hosting/backup-restore.md)
 - [Mounted folders](docs/self-hosting/mounted-folders.md)
 - [AI agents](docs/agents.md): connect Claude Code, Codex and other MCP clients to your drive and sites
+- [API keys](docs/api-keys.md): scoped keys for scripts, Git, MCP and administration
 - [Sites](docs/self-hosting/sites.md): publish Markdown and HTML pages, and built websites, to your tailnet
 - [Upgrades](docs/self-hosting/upgrades.md): `scripts/update` installs the newest release, and the desktop app updates itself
 - [Troubleshooting](docs/self-hosting/troubleshooting.md)
@@ -20,6 +21,7 @@ Private, single-host file and Git workspace for individuals and small groups. Ne
 - [Sites plan](docs/sites-plan.md)
 - [Files sites plan](docs/site-files-plan.md)
 - [Sites for AI agents plan](docs/agents-sites-plan.md)
+- [API keys plan](docs/api-keys-plan.md)
 - [Coverage and remaining work](docs/status.md)
 
 ## Source map

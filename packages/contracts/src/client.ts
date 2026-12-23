@@ -141,6 +141,8 @@ export type State = {
     /** The server has files sites. Absent on servers older than them, so clients don't offer them. */
     files?: boolean
   }
+  /** The server has API keys. Absent on servers older than them, which hides their settings. */
+  apiKeys?: boolean
   cursor: number
   next: string | null
 }
@@ -267,12 +269,31 @@ export type ConnectedAgent = {
   /** Host that publishes the agent's identity document; null when it registered itself. */
   verified: string | null
   uri: string | null
+  /** Handle of the person here who set it up as an OAuth application. */
+  by?: string
   scopes: ('drive.read' | 'drive.write' | 'drive.share' | 'sites.publish')[]
   connected: string
   active: string
 }
+/** An OAuth application someone set up for an MCP client that can't register itself. */
+export type OauthApp = {
+  clientId: string
+  name: string
+  redirects: string[]
+  /** Whether it signs in with a client secret as well as its ID. */
+  secret: boolean
+  created: string
+}
+/** A new application, with the secret that is only shown once. */
+export type NewOauthApp = { app: OauthApp; secret: string | null }
 /** Settings → Agents: whether agents may connect, where, and who is connected. */
-export type AgentsInfo = { enabled: boolean; url: string; agents: ConnectedAgent[] }
+export type AgentsInfo = {
+  enabled: boolean
+  url: string
+  agents: ConnectedAgent[]
+  /** The person's OAuth applications. Absent on servers older than them. */
+  apps?: OauthApp[]
+}
 /** Coding agents the desktop app can set up. */
 export type AgentTool = 'claude' | 'codex'
 export type AgentAction = 'status' | 'setup' | 'signIn' | 'cancel' | 'remove'
@@ -301,7 +322,7 @@ export type ActivityEntry = {
   actor: string | null
   host: boolean
   created: string
-  /** The agent (an OAuth client's name) the change was made through. Absent on older servers. */
+  /** The agent or API key the change was made through, by name. Absent on older servers. */
   via?: string | null
 }
 /** An active public link. The secret code is only shown once, when the link is created. */

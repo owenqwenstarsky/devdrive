@@ -407,6 +407,27 @@ describe('upload commands', () => {
     memory.tables.instance[0].agents = false
     await expect(send(token)).rejects.toMatchObject({ status: 401 })
   })
+  test('an API key’s command is attributed to it and ends with the key', async () => {
+    const id = await create()
+    const key = { id: 'k', creator: 'editor', instance: false, scopes: [], users: [], revoked: null }
+    memory.tables.apiKey.push(key)
+    const { token } = await actingVia('key:k', () => upload(id))
+    await send(token)
+    expect(memory.tables.siteVersion[0]).toMatchObject({ author: 'editor', via: 'key:k' })
+    Object.assign(key, { revoked: new Date() })
+    await expect(send(token)).rejects.toMatchObject({ status: 401 })
+    // An instance key that may no longer act as the person.
+    Object.assign(key, {
+      creator: 'admin',
+      instance: true,
+      scopes: ['users.impersonate'],
+      revoked: null,
+    })
+    await expect(send(token)).rejects.toMatchObject({ status: 401 })
+    Object.assign(key, { users: ['editor'] })
+    // The same build again, so the version it already has.
+    expect(await send(token)).toMatchObject({ version: 1 })
+  })
   test('a refused body is read to its end; too many at once are turned away', async () => {
     const id = await create()
     let sent = 0

@@ -37,3 +37,25 @@ export function typedCommands(tool: AgentTool, url: string) {
   const typed = (args: string[]) => [tool, ...args].map(shellWord).join(' ')
   return { add: typed(c.add), login: typed(c.login) }
 }
+
+/** The environment variable Codex reads an API key from. */
+export const KEY_VARIABLE = 'DEVDRIVE_API_KEY'
+/**
+ * Commands that connect each agent with an API key instead of signing in. Claude Code stores the key
+ * in its settings; Codex stores only the name of the variable.
+ */
+export function keyCommands(url: string, key: string): Record<AgentTool, string> {
+  const typed = (args: string[]) => args.map(shellWord).join(' ')
+  return {
+    claude: typed([
+      'claude',
+      ...agentCommands('claude', url).add,
+      '--header',
+      'Authorization: Bearer ' + key,
+    ]),
+    codex:
+      typed(['export', KEY_VARIABLE + '=' + key]) +
+      ' && ' +
+      typed(['codex', ...agentCommands('codex', url).add, '--bearer-token-env-var', KEY_VARIABLE]),
+  }
+}

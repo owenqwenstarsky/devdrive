@@ -19,6 +19,8 @@ vi.mock('../../../packages/auth/src/agents', () => ({
   agentsEnabled: async () => h.agents,
   allowAgentScopes,
 }))
+const eitherSecret = vi.hoisted(() => vi.fn(async (r: Request) => r))
+vi.mock('../../../packages/auth/src/apps', () => ({ eitherSecret }))
 const { throttle } = await import('../../../packages/auth/src/server')
 const route = await import('../app/api/auth/[...all]/route')
 const call = (path: string, method = 'POST') =>
@@ -48,6 +50,15 @@ test('the endpoints the app uses reach better-auth', async () => {
   }
   expect(h.handler).toHaveBeenCalledTimes(8)
   expect(h.handler.mock.calls[0][0].url).toBe('https://drive.example/api/auth/sign-in/email')
+})
+
+test('only token and revoke requests may carry an application’s secret in the form', async () => {
+  const converted = new Request('https://drive.example/converted')
+  eitherSecret.mockResolvedValue(converted)
+  for (const path of ['oauth2/token', 'oauth2/revoke']) await call(path)
+  expect(h.handler.mock.calls.map(([r]) => r)).toEqual([converted, converted])
+  for (const path of ['oauth2/register', 'oauth2/consent', 'sign-in/email']) await call(path)
+  expect(eitherSecret).toHaveBeenCalledTimes(2)
 })
 
 test('every other better-auth endpoint is hidden', async () => {

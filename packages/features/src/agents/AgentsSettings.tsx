@@ -26,6 +26,7 @@ import {
 } from '../../../contracts/src/client'
 import { AGENT_INSTALL, AGENT_NAMES, AGENT_TOOLS, typedCommands } from '../../../contracts/src/agents'
 import { CopyField, day, Empty, Loading, when } from '../../../ui/src/Parts'
+import { OauthApps } from './OauthApps'
 
 export type Ask = (c: {
   title: string
@@ -39,6 +40,8 @@ type Props = {
   note: (text: string) => void
   /** Administrators get a way to the switch that turns agents on. */
   admin: boolean
+  /** The server has API keys, which can also connect an agent. */
+  keys: boolean
   go: (url: string) => void
 }
 
@@ -172,7 +175,7 @@ function AgentCard({
   )
 }
 
-export function AgentsSettings({ run, ask, note, admin, go }: Props) {
+export function AgentsSettings({ run, ask, note, admin, keys, go }: Props) {
   const [info, set] = useState<AgentsInfo>(),
     [local, setLocal] = useState<AgentsStatus>(),
     [working, setWorking] = useState<AgentTool>()
@@ -243,6 +246,16 @@ export function AgentsSettings({ run, ask, note, admin, go }: Props) {
             OAuth.
           </small>
         </label>
+        {keys && (
+          <div className="row wrap">
+            <small>
+              For an agent that can’t open a browser, use an API key with the <code>mcp</code> scope.
+            </small>
+            <button className="small" onClick={() => go('/settings/keys')}>
+              Create an API key
+            </button>
+          </div>
+        )}
         {!desktop &&
           AGENT_TOOLS.map((tool) => (
             <div key={tool}>
@@ -294,7 +307,11 @@ export function AgentsSettings({ run, ask, note, admin, go }: Props) {
                 <div className="main">
                   <strong>{a.name}</strong>
                   <small>
-                    {a.verified ? 'Identified by ' + a.verified : 'Registered itself; name not verified'}{' '}
+                    {a.verified
+                      ? 'Identified by ' + a.verified
+                      : a.by
+                        ? 'OAuth application set up by ' + a.by
+                        : 'Registered itself; name not verified'}{' '}
                     · {a.scopes.map((s) => ACCESS[s]).join(', ')}
                   </small>
                   <small>
@@ -327,6 +344,7 @@ export function AgentsSettings({ run, ask, note, admin, go }: Props) {
           <Empty icon={Bot} title="No agents connected" compact />
         )}
       </div>
+      {info.apps && <OauthApps apps={info.apps} load={load} run={run} ask={ask} note={note} />}
     </div>
   )
 }

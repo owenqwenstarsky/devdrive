@@ -481,7 +481,8 @@ it('explains how to push the first commit to an empty repository', async () => {
   await ui.click(ui.byText('Add an SSH key', '.first-push button'))
   expect(go).toHaveBeenLastCalledWith('/settings/security')
   await ui.click(ui.byText('HTTPS', '.first-push button'))
-  await ui.click(ui.byText('Create an access token', '.first-push button'))
+  await ui.click(ui.byText('Create an API key', '.first-push button'))
+  expect(go).toHaveBeenLastCalledWith('/settings/keys')
   expect(ui.$('.repo-tabs .count')).toBeNull()
   // Other tabs say there is nothing yet.
   await open(['commits'])

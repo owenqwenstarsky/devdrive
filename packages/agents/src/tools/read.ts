@@ -146,11 +146,12 @@ export const readTools: Tools = (t, { me, agent }) => {
         db.instance.findUnique({ where: { id: 1 }, select: { name: true } }),
         quota(db, me.id, 0n),
         mountsFor(db, me),
-        db.oauthClient.findUnique({ where: { clientId: agent.clientId }, select: { name: true } }),
+        agent.key ??
+          db.oauthClient.findUnique({ where: { clientId: agent.clientId }, select: { name: true } }),
       ])
       return json({
         user: { handle: me.handle, email: me.email, admin: me.admin },
-        scopes: agent.scopes,
+        scopes: agent.key?.scopes ?? agent.scopes,
         client: client?.name || agent.clientId,
         instance: instance?.name ?? 'DevDrive',
         storage: { used: Number(usage.used), limit: usage.max ? Number(usage.max) : null },

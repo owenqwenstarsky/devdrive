@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { check, Fault } from './policy'
 import { db, write } from '../../database/src/client'
 import { need, event, path } from './access'
+import { findKey, recordUse, requireScope, subject } from '../../auth/src/keys'
 import { hash } from '../../auth/src/server'
 import { joinRel } from '../../storage/src/paths'
 import { connect } from '../../storage/src/mounted'
@@ -30,23 +31,41 @@ export type GitTarget = { id: string; mount?: MountedRepo }
 const MOUNTED_REMOTE = /^_mount\/([0-9a-f-]{36})\.git$/
 export const mountedRemote = (id: string) => '_mount/' + id + '.git'
 export const READ_ONLY = 'Repositories in mounted folders are read-only'
+/** The id of the person an SSH key belongs to. */
+async function sshUser(key: string, push: boolean) {
+  const credential = await db.credential.findFirst({ where: { id: hash(key), kind: 'ssh' } })
+  check(credential && (!push || credential.write), 'Invalid Git credential', 401)
+  return credential.user
+}
+/**
+ * The id of the person an API key acts as over HTTPS. Git asks for a username along with the key: an
+ * instance key acts as the person it names, and a personal key ignores it, so any username works.
+ */
+async function keyUser(value: string, push: boolean, username: string) {
+  const found = await findKey(value)
+  requireScope(found.key, push ? 'git.write' : 'git.read')
+  const user = await subject(found, found.key.instance ? username : null)
+  await recordUse(found.key.id, user.id)
+  return user.id
+}
+/** Checks a clone, fetch or push: `key` is an API key, or for `ssh` the client's public key. */
 export async function transport(
   remote: string,
   key: string,
-  kind: string,
+  kind: 'key' | 'ssh',
   push: boolean,
+  username = '',
 ): Promise<GitTarget> {
-  const credential = await db.credential.findFirst({ where: { id: hash(key), kind } })
-  check(credential && (!push || credential.write), 'Invalid Git credential', 401)
+  const user = kind === 'ssh' ? await sshUser(key, push) : await keyUser(key, push, username)
   const local = MOUNTED_REMOTE.exec(remote)
   if (local) {
     check(!push, READ_ONLY, 403)
-    await need(db, credential.user, local[1], 1)
+    await need(db, user, local[1], 1)
     return { id: local[1], mount: await mountedRepo(local[1]) }
   }
   const repo = await db.repository.findUnique({ where: { remote } })
   check(repo, 'Missing repository', 404)
-  await need(db, credential.user, repo.item, push ? 2 : 1)
+  await need(db, user, repo.item, push ? 2 : 1)
   check(!push || !repo.protected, 'Direct pushes disabled')
   return { id: repo.item }
 }
@@ -98,11 +117,20 @@ export async function rpc(id: string, op: string, args: object = {}) {
   return r.json()
 }
 /** Operations that only read the repository. Viewers may run them, also on mounted repositories. */
-const READS = ['browse', 'log', 'commit', 'files', 'raw', 'refs']
+export const READS = ['browse', 'log', 'commit', 'files', 'raw', 'refs']
 /** Operations that change only DevDrive's records or the repository, for editors. */
-const WRITES = ['queue', 'raise', 'merge', 'release', 'unrelease', 'close', 'reopen', 'delete-branch']
+export const WRITES = [
+  'queue',
+  'raise',
+  'merge',
+  'release',
+  'unrelease',
+  'close',
+  'reopen',
+  'delete-branch',
+]
 /** Settings, for people who can share the repository. */
-const SETTINGS = ['protect', 'default']
+export const SETTINGS = ['protect', 'default']
 const schema = z.object({
   id: z.uuid(),
   op: z.enum(['review', ...READS, ...WRITES, ...SETTINGS] as [string, ...string[]]),

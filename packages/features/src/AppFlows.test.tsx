@@ -169,6 +169,17 @@ it('lets a person choose what a verified agent may do', async () => {
   expect(api.calls.at(-1)!.body).toEqual({ accept: false, oauth_query: search.slice(1) })
 })
 
+it('names the person who set up an OAuth application', async () => {
+  fakeLocation('/consent', agentQuery('drive.read'))
+  answer = (call) =>
+    call.url.startsWith('/api/v1/consent')
+      ? { clientId: AGENT, name: 'Assistant', kind: 'agent', verified: null, uri: null, by: 'ada' }
+      : signedIn()
+  await ui.render(<App />)
+  expect(ui.$('form')!.textContent).toContain('Set up on this server by ada.')
+  expect(ui.$('form')!.textContent).not.toContain('registered itself')
+})
+
 it('says when an agent registered itself, and offers only the scopes it asked for', async () => {
   fakeLocation('/consent', agentQuery('drive.read'))
   answer = (call) => {

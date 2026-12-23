@@ -8,6 +8,7 @@ import type { User } from '@prisma/client'
 import { db } from '../../database/src/client'
 import type { SitePush, SiteUpload } from '../../contracts/src/client'
 import { agentConnected, agentsEnabled } from '../../auth/src/agents'
+import { keyActsAs, keyOfVia } from '../../auth/src/keys'
 import { origin, throttle } from '../../auth/src/server'
 import { pushTooLarge } from '../../sites/src/archive'
 import { MESSAGE_MAX, PUSH_LIMIT } from '../../sites/src/rules'
@@ -27,7 +28,7 @@ const PREFIX = 'ddsite_'
 const claims = z.object({
   site: z.string(),
   user: z.string(),
-  /** The agent the command was made for, if any. */
+  /** The agent or API key the command was made for, if any, as changes record it. */
   client: z.string().optional(),
   publish: z.boolean(),
   message: z.string().max(MESSAGE_MAX),
@@ -93,6 +94,15 @@ export async function uploadSite(r: Request): Promise<SitePush> {
   check(user, 'This upload key isn’t valid', 401)
   const push = () => receive(user, c.site, r, { publish: c.publish, message: c.message })
   if (!c.client) return push()
+  const key = keyOfVia(c.client)
+  if (key) {
+    check(
+      await keyActsAs(key, c.user),
+      'The API key this upload command was made with no longer works',
+      401,
+    )
+    return actingVia(c.client, push)
+  }
   // Disconnecting an agent, or turning agents off, also ends the commands it was given.
   check(
     (await agentsEnabled()) && (await agentConnected(c.user, c.client)),

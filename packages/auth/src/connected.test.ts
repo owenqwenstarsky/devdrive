@@ -124,6 +124,13 @@ describe('connectedAgents', () => {
   })
 })
 
+test('an OAuth application says who set it up', async () => {
+  await db.user.create({ data: { id: 'u9', handle: 'ada' } } as never)
+  await db.oauthClient.update({ where: { clientId: CODEX }, data: { userId: 'u9' } })
+  await token('oauthRefreshToken', { clientId: CODEX, createdAt: at(-1) })
+  expect(await list()).toMatchObject([{ name: 'Codex', by: 'ada' }])
+})
+
 describe('disconnectAgent', () => {
   test('revokes the agent’s tokens and forgets its approval, and nothing else', async () => {
     await token('oauthRefreshToken', { clientId: CLAUDE, createdAt: at(-2) })
