@@ -1,6 +1,7 @@
 // AI agents (MCP clients): who is calling /mcp, what the consent screen shows about a client, and the
 // RFC 9728 metadata that points agents at DevDrive's OAuth server.
 import type { User } from '@prisma/client'
+import type { ApiScope } from '../../contracts/src/apiKeys'
 import { db, type Tx } from '../../database/src/client'
 import { check } from '../../domain/src/policy'
 import {
@@ -17,9 +18,13 @@ import {
 /** An authenticated agent request: the person it acts for and what they let it do. */
 export type Agent = {
   user: User
+  /** The OAuth client, or `key:<id>` for an API key. */
   clientId: string
   scopes: AgentScope[]
-  expiresAt: Date
+  /** Null for an API key that never expires. */
+  expiresAt: Date | null
+  /** Set when the request signed in with an API key instead of OAuth: its name and every scope. */
+  key?: { name: string; scopes: ApiScope[] }
 }
 
 /** Whether administrators allow agents on this instance. On until turned off. */
@@ -36,7 +41,7 @@ export async function agentsEnabled() {
  * without a resource is accepted, because some clients omit the parameter; agent scopes are only valid
  * here, so such a token can't have been meant for anything else.
  */
-export async function agentFromToken(token: string): Promise<Agent> {
+export async function agentFromToken(token: string): Promise<Agent & { expiresAt: Date }> {
   check(token && !/\s/.test(token), 'Sign in', 401)
   const t = await db.oauthAccessToken.findUnique({ where: { token: hash(token) } })
   const scopes = (t?.scopes ?? []).filter(isAgentScope)
@@ -73,17 +78,22 @@ export type ConsentClient = {
   verified: string | null
   /** The client's website, when it gave one. Not checked. */
   uri: string | null
+  /** Handle of the person here who set the client up as an OAuth application. */
+  by?: string
 }
 export async function consentClient(clientId: string): Promise<ConsentClient> {
   const c = await db.oauthClient.findUnique({ where: { clientId } })
   check(c && !c.disabled, 'Unknown app', 404)
   const verified = c.clientDiscoveryId === 'cimd' ? new URL(c.clientId).host : null
+  const by =
+    c.userId && (await db.user.findUnique({ where: { id: c.userId }, select: { handle: true } }))?.handle
   return {
     clientId,
     name: c.name?.trim() || (verified ?? 'Unnamed app'),
     kind: clientId === DESKTOP ? 'desktop' : 'agent',
     verified,
     uri: c.uri && /^https:\/\//.test(c.uri) ? c.uri : null,
+    ...(by && { by }),
   }
 }
 
@@ -123,7 +133,7 @@ export const UNUSED_CLIENT_DAYS = 1
  * never authorized. Unauthenticated registration would otherwise let anyone grow the client table
  * forever. Clients that were used are kept even after their tokens expire or are revoked, because
  * agents remember their client id and would fail to sign in again with one the server forgot.
- * The desktop client is never touched.
+ * The desktop client and OAuth applications people set up are never touched.
  */
 export async function pruneAgentClients(tx: Tx, now = new Date()) {
   const used = new Set<string>([DESKTOP])
@@ -134,6 +144,7 @@ export async function pruneAgentClients(tx: Tx, now = new Date()) {
   const stale = await tx.oauthClient.findMany({
     where: {
       clientId: { notIn: [...used] },
+      userId: null,
       createdAt: { lt: new Date(now.getTime() - UNUSED_CLIENT_DAYS * 86400000) },
     },
     select: { clientId: true },

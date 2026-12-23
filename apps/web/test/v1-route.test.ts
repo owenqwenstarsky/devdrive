@@ -11,6 +11,8 @@ const h = vi.hoisted(() => ({
   link: null as null | { item: string; version: number },
   file: null as null | { id: string; owner: string; kind: string; mount?: string },
   latest: null as null | { id: number },
+  key: null as Error | null,
+  readsBody: true,
 }))
 vi.mock('../../../packages/auth/src/server', async () => {
   const { Fault } = await import('../../../packages/domain/src/policy')
@@ -28,6 +30,17 @@ vi.mock('../../../packages/auth/src/server', async () => {
 })
 vi.mock('../../../packages/auth/src/agents', () => ({
   consentClient: vi.fn(async (clientId: string) => ({ clientId, name: 'Agent' })),
+}))
+vi.mock('../../../packages/auth/src/keys', () => ({
+  bearsKey: (r: Request) => !!r.headers.get('authorization')?.startsWith('Bearer ddkey_'),
+}))
+// What a key may do is tested in packages/domain.
+vi.mock('../../../packages/domain/src/keyAccess', () => ({
+  keyCaller: vi.fn(async (_r: Request, t: { body: () => Promise<unknown> }) => {
+    if (h.key instanceof Error) throw h.key
+    if (h.readsBody) await t.body()
+    return { user: { id: 'u2' }, via: 'key:k1' }
+  }),
 }))
 vi.mock('../../../packages/database/src/client', () => ({
   db: {
@@ -121,6 +134,8 @@ beforeEach(() => {
   h.link = null
   h.file = null
   h.latest = null
+  h.key = null
+  h.readsBody = true
 })
 
 test('one handler serves every method and the route is dynamic Node', () => {
@@ -365,5 +380,48 @@ describe('signed-in routes', () => {
     const res = await call('POST', 'items', '{}')
     expect(res.status).toBe(500)
     expect(JSON.stringify(await res.json())).not.toContain('secret')
+  })
+})
+
+describe('API keys', () => {
+  const KEY = { authorization: 'Bearer ddkey_x' }
+  test('need no Origin or session, and run as the person the key acts as, recorded under it', async () => {
+    const { via } = await import('../../../packages/domain/src/attribution')
+    let seen: string | null | undefined
+    vi.mocked(items.command).mockImplementationOnce(async (_user, body) => {
+      seen = via()
+      return { command: body } as never
+    })
+    // The body is read for the check and again for the operation.
+    const res = await call('POST', 'items', { op: 'star', id: 'x' }, KEY)
+    expect(await res.json()).toEqual({ command: { op: 'star', id: 'x' } })
+    expect(items.command).toHaveBeenCalledWith({ id: 'u2' }, { op: 'star', id: 'x' })
+    expect(seen).toBe('key:k1')
+    expect(auth.sameOrigin).not.toHaveBeenCalled()
+    expect(auth.actor).not.toHaveBeenCalled()
+  })
+  test('are checked against the route, method and address before anything runs', async () => {
+    h.readsBody = false
+    const { keyCaller } = await import('../../../packages/domain/src/keyAccess')
+    await call('GET', 'download/f1?v=2', undefined, KEY)
+    const target = vi.mocked(keyCaller).mock.calls[0][1]
+    expect(target).toMatchObject({ route: 'download', id: 'f1', method: 'GET' })
+    expect(target.params.get('v')).toBe('2')
+    h.key = new Fault('No', 403)
+    for (const [method, path] of [
+      ['GET', 'items'],
+      ['GET', 'consent?client_id=a'],
+      ['POST', 'mounts'],
+      ['PATCH', 'uploads/u1'],
+    ])
+      expect((await call(method, path, method === 'GET' ? undefined : {}, KEY)).status).toBe(403)
+    expect(items.list).not.toHaveBeenCalled()
+    expect(mounts.manage).not.toHaveBeenCalled()
+    expect(storage.transfer).not.toHaveBeenCalled()
+  })
+  test('don’t set up a server, or let other tokens skip the Origin check', async () => {
+    expect((await call('POST', 'setup', {}, KEY)).status).toBe(403)
+    const other = { authorization: 'Bearer abc' }
+    expect((await call('POST', 'items', { op: 'star' }, other)).status).toBe(403)
   })
 })

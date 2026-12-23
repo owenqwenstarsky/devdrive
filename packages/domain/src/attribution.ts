@@ -1,7 +1,8 @@
 // Which app made a change on someone's behalf. Agents (MCP clients) act as the person who connected
 // them; their tool calls run inside actingVia(clientId), and every Change row written during the call
 // records that client in `via`, so Activity can show "Alice via Claude Code". Changes made in the app
-// itself run outside any context and record nothing extra.
+// itself run outside any context and record nothing extra. Requests that sign in with an API key do the
+// same with "key:<id>" as the client.
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 const KEY = Symbol.for('devdrive.attribution')

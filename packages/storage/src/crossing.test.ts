@@ -7,6 +7,7 @@ vi.mock('../../database/src/client', async () =>
 import { memory } from '../../database/src/memory'
 import { blankFile } from '../../editors/src/model/defaults'
 import { browse, manage, type Summary } from '../../domain/src/mounts'
+import { actingVia } from '../../domain/src/attribution'
 import { transferCommand } from '../../domain/src/crossing'
 import type { TransferInfo } from '../../contracts/src/client'
 import { runTransfer } from './crossing'
@@ -384,5 +385,77 @@ describe('requests', () => {
     await start('editor', 'copyTo', [x.id], null)
     expect(await transferCommand(user('editor'), 'transfers', {})).toHaveLength(1)
     expect(await transferCommand(user('viewer'), 'transfers', {})).toHaveLength(0)
+  })
+})
+
+describe('transfers agents and API keys start', () => {
+  const key = (id: string, scopes: string[]) => {
+    const row = {
+      id,
+      creator: 'editor',
+      instance: false,
+      scopes,
+      users: [],
+      revoked: null as Date | null,
+    }
+    memory.tables.apiKey.push(row)
+    return row
+  }
+  /** Copies a folder into My Drive over one of the same name that holds a published site. */
+  async function overSite(via: string | null, live: number | null = 1) {
+    const m = await register()
+    const old = managed('editor', 'photos', null)
+    const site = managed('editor', 'Page', null, old)
+    memory.tables.item.find((x) => x.id === site)!.kind = 'site'
+    memory.tables.site.push({ id: site, owner: 'editor', slug: 'page', live })
+    const copy = async () =>
+      start('editor', 'copyTo', [(await child(m.item, 'photos')).id], null, 'replace')
+    const t = await drain((await (via ? actingVia(via, copy) : copy())).id)
+    return { t, replaced: !!memory.tables.item.find((x) => x.id === old)!.trashed }
+  }
+  test('an agent can’t take a published site offline by replacing it', async () => {
+    const { t, replaced } = await overSite('agent')
+    expect(t).toMatchObject({ state: 'failed', error: expect.stringContaining('published site') })
+    expect(replaced).toBe(false)
+  })
+  test('a key needs sites.publish to', async () => {
+    key('k1', ['drive.write'])
+    expect(await overSite('key:k1')).toMatchObject({ t: { state: 'failed' }, replaced: false })
+  })
+  test('a key with sites.publish can', async () => {
+    key('k1', ['drive.write', 'sites.publish'])
+    expect(await overSite('key:k1')).toMatchObject({ t: { state: 'done' }, replaced: true })
+  })
+  test('the person can in the app', async () => {
+    expect(await overSite(null)).toMatchObject({ t: { state: 'done' }, replaced: true })
+  })
+  test('an unpublished site is replaced like any item', async () => {
+    expect(await overSite('agent', null)).toMatchObject({ t: { state: 'done' }, replaced: true })
+  })
+  test('a site published in the original folder during a move keeps the folder', async () => {
+    const m = await register()
+    const folder = managed('editor', 'work', null)
+    managed('editor', 'a.txt', 'a', folder)
+    const { id } = await actingVia('agent', () => start('editor', 'moveTo', [folder], m.item))
+    const t = () => memory.tables.transfer.find((t) => t.id === id)!
+    for (let i = 0; i < 20 && t().state !== 'finishing'; i++) await runTransfer(id)
+    const site = managed('editor', 'Page', null, folder)
+    memory.tables.item.find((x) => x.id === site)!.kind = 'site'
+    memory.tables.site.push({ id: site, owner: 'editor', slug: 'page', live: 1 })
+    expect(await drain(id)).toMatchObject({ state: 'done', error: expect.stringContaining('work') })
+    expect(memory.tables.item.find((x) => x.id === folder)!.trashed).toBeNull()
+  })
+  test('revoking the key stops its transfer and removes what it copied', async () => {
+    const m = await register()
+    const row = key('k1', ['drive.write'])
+    const photos = await child(m.item, 'photos')
+    const { id } = await actingVia('key:k1', () => start('editor', 'copyTo', [photos.id], null))
+    await runTransfer(id)
+    row.revoked = new Date()
+    expect(await drain(id)).toMatchObject({
+      state: 'failed',
+      error: 'The API key that started this transfer no longer works',
+    })
+    expect(named('photos', null)).toBeUndefined()
   })
 })

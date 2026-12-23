@@ -83,9 +83,13 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-async function open(parts: string[], options: { admin?: boolean; agents?: boolean } = {}) {
+async function open(
+  parts: string[],
+  options: { admin?: boolean; agents?: boolean; apiKeys?: boolean } = {},
+) {
   const s = state([], options.admin ?? false)
   s.instance = { name: 'DevDrive', banner: '', quota: 0, retention: 30 }
+  s.apiKeys = options.apiKeys
   if ('agents' in options) s.instance.agents = options.agents
   await ui.render(
     <Settings
@@ -126,6 +130,18 @@ describe('the page', () => {
     expect(text()).toContain('claude mcp login devdrive')
     expect(text()).toContain('No agents connected')
     expect(ui.byText('Set up')).toBeUndefined()
+  })
+
+  it('offers API keys and OAuth applications only on servers that have them', async () => {
+    await open(['settings', 'agents'], { agents: true })
+    expect(text()).not.toContain('OAuth applications')
+    expect(ui.byText('Create an API key')).toBeUndefined()
+    info = { ...info, apps: [], agents: [{ ...codex, by: 'ada' }] }
+    await open(['settings', 'agents'], { agents: true, apiKeys: true })
+    expect(text()).toContain('OAuth applications')
+    expect(text()).toContain('OAuth application set up by ada')
+    await ui.click(ui.byText('Create an API key'))
+    expect(go).toHaveBeenLastCalledWith('/settings/keys')
   })
 
   it('when turned off, says so and points administrators to the switch', async () => {

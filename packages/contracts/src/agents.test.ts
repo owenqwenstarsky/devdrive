@@ -1,6 +1,6 @@
 // The commands that connect Claude Code and Codex to a server: run by the desktop app, shown on the web.
 import { describe, expect, test } from 'vitest'
-import { agentCommands, AGENT_NAMES, AGENT_TOOLS, shellWord, typedCommands } from './agents'
+import { agentCommands, AGENT_NAMES, AGENT_TOOLS, keyCommands, shellWord, typedCommands } from './agents'
 
 const URL = 'https://drive.example.test/mcp'
 
@@ -24,6 +24,17 @@ describe('agentCommands', () => {
   test('every tool has a name', () => {
     expect(AGENT_TOOLS.map((t) => AGENT_NAMES[t])).toEqual(['Claude Code', 'Codex'])
   })
+})
+
+test('keyCommands connect with an API key instead of signing in', () => {
+  const { claude, codex } = keyCommands(URL, 'ddkey_abc')
+  expect(claude).toBe(
+    `claude mcp add --transport http --scope user devdrive ${URL} --header 'Authorization: Bearer ddkey_abc'`,
+  )
+  // Codex keeps only the variable's name, so the key never lands in its settings.
+  expect(codex).toBe(
+    `export DEVDRIVE_API_KEY=ddkey_abc && codex mcp add devdrive --url ${URL} --bearer-token-env-var DEVDRIVE_API_KEY`,
+  )
 })
 
 describe('typedCommands', () => {

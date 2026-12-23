@@ -554,8 +554,8 @@ const admin = {
   },
 }
 type Op = (me: User, origin: string, b: unknown) => Promise<unknown>
-const ownerOps: Record<string, Op> = { ...owner, ...fileOps }
-const adminOps: Record<string, Op> = admin
+export const ownerOps: Record<string, Op> = { ...owner, ...fileOps }
+export const adminOps: Record<string, Op> = admin
 
 /** POST /api/v1/sites: `{op, ...}`. */
 export async function siteCommand(me: User, body: unknown) {

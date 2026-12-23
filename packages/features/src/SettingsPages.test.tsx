@@ -243,11 +243,10 @@ it('says when there is no activity and lists jobs without details', async () => 
 it('adds an SSH key that can push', async () => {
   await open(['settings', 'security'])
   expect(ui.$$('.empty h2').map((h) => h.textContent)).toEqual([
-    'No Git credentials yet',
+    'No SSH keys yet',
     'No browser sessions',
     'No connected desktops',
   ])
-  await ui.click(ui.byText('SSH key'))
   expect(ui.byText('Add SSH key')).toBeDefined()
   await ui.type(ui.$<HTMLInputElement>('input[name=name]'), 'Laptop')
   await ui.type(ui.$<HTMLInputElement>('input[name=ssh]'), '  ssh-ed25519 AAAA me  ')
@@ -262,13 +261,13 @@ it('adds an SSH key that can push', async () => {
   })
   expect(ui.$('.callout')).toBeNull()
   expect(ui.$('.notice')!.textContent).toContain('SSH key added')
-  expect(ui.$('.rows small')!.textContent).toBe('SSH key · Read only')
+  expect(ui.$('.rows small')!.textContent).toBe('Read only')
 })
 
 it('revokes other sessions and desktops, or cancels', async () => {
   const ua = navigator.userAgent
   answers.security = security({
-    keys: [{ id: 'k', label: 'Old' }],
+    keys: [{ id: 'k', label: 'Old', kind: 'ssh' }],
     sessions: [
       { id: 's1', userAgent: ua, expiresAt: '2027-01-01T00:00:00Z' },
       { id: 's2', userAgent: ua },
@@ -279,7 +278,6 @@ it('revokes other sessions and desktops, or cancels', async () => {
   await open(['settings', 'security'])
   // Two sessions share this browser's user agent, so neither is marked as this browser.
   expect(ui.$('.badge.ok')).toBeNull()
-  expect(ui.$$('.rows')[0].querySelector('small')!.textContent).toBe('HTTPS token')
   const sessions = ui.$$('.rows')[1].querySelectorAll('small')
   expect(sessions[1].textContent).toBe('Browser session')
   expect(sessions[2].title).toContain('Windows')

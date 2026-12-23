@@ -11,7 +11,9 @@ import type { Context } from './tools/define'
 
 export const itemUri = (id: string) => 'devdrive://item/' + id
 
-export function registerResources(server: McpServer, { me }: Context) {
+export function registerResources(server: McpServer, { me, agent }: Context) {
+  // An API key's scopes can't grow, so there's no challenge to answer: it has this or it doesn't.
+  if (agent.key && !agent.key.scopes.includes('drive.read')) return
   server.registerResource(
     'item',
     new ResourceTemplate('devdrive://item/{id}', { list: undefined }),
@@ -19,7 +21,7 @@ export function registerResources(server: McpServer, { me }: Context) {
       title: 'DevDrive item',
       description:
         'A file, Doc, Sheet or Slides file by id. Docs read as Markdown, Slides as an outline.',
-      scopeChallenge: requireScopes('drive.read'),
+      ...(!agent.key && { scopeChallenge: requireScopes('drive.read') }),
     },
     async (uri, { id }) => {
       try {

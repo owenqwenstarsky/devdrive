@@ -1,4 +1,5 @@
-// Git repository tools (drive.read): browsing a repository and comparing branches.
+// Git repository tools (drive.read, or git.read for API keys): browsing a repository and comparing
+// branches.
 import { z } from 'zod'
 import { db } from '../../../database/src/client'
 import { need } from '../../../domain/src/access'
@@ -50,6 +51,7 @@ export const repoTools: Tools = (t, { me }) => {
       branch: name.optional().describe('Branch to read. Defaults to the repository’s default branch.'),
       path: z.string().max(2048).default('').describe('Folder or file inside the repository'),
     }),
+    keyScope: 'git.read',
     async run({ item, branch: target, path }) {
       const d = await repository(me, item)
       const b = (await gitAction(me.id, {
@@ -91,6 +93,7 @@ export const repoTools: Tools = (t, { me }) => {
     description:
       'The diff of `head` against `base` in a DevDrive repository (what merging head into base would change), and whether they conflict.',
     input: z.object({ item: ref, base: name, head: name }),
+    keyScope: 'git.read',
     async run({ item, base, head }) {
       const d = await repository(me, item)
       if (d.item.mount)
@@ -136,6 +139,7 @@ export const repoTools: Tools = (t, { me }) => {
       path: z.string().max(2048).default('').describe('Only commits that changed this path'),
       skip: z.int().min(0).max(100000).default(0).describe('Commits to skip, for later pages'),
     }),
+    keyScope: 'git.read',
     async run({ item, branch: target, path, skip }) {
       const d = await repository(me, item)
       const h = (await gitAction(me.id, {
@@ -160,6 +164,7 @@ export const repoTools: Tools = (t, { me }) => {
         .regex(/^[0-9a-f]{4,40}$/, 'Give a commit hash')
         .describe('Full or abbreviated commit hash'),
     }),
+    keyScope: 'git.read',
     async run({ item, commit }) {
       const d = await repository(me, item)
       const c = (await gitAction(me.id, { id: d.item.id, op: 'commit', commit })) as CommitDetail

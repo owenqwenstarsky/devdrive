@@ -232,7 +232,7 @@ function FirstPush({ ctx }: { ctx: Ctx }) {
             This repository is empty. From an existing project folder, add it as a remote and push.{' '}
             {ssh
               ? 'Git signs in with an SSH key added under Security & devices.'
-              : 'When Git asks for a password, use an access token. Any username works.'}
+              : 'When Git asks for a password, use an API key that can change repositories. Any username works.'}
           </p>
         </div>
         {ctx.clone.ssh && (
@@ -252,8 +252,11 @@ function FirstPush({ ctx }: { ctx: Ctx }) {
       </pre>
       <p className="muted">Starting from nothing? Clone it instead, then commit and push:</p>
       <pre>git clone {url}</pre>
-      <button style={{ alignSelf: 'flex-start' }} onClick={() => ctx.go('/settings/security')}>
-        {ssh ? 'Add an SSH key' : 'Create an access token'}
+      <button
+        style={{ alignSelf: 'flex-start' }}
+        onClick={() => ctx.go(ssh ? '/settings/security' : '/settings/keys')}
+      >
+        {ssh ? 'Add an SSH key' : 'Create an API key'}
       </button>
     </section>
   )

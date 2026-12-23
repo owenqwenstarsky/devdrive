@@ -84,7 +84,7 @@ describe('validation', () => {
     await refused(await call('GET', path, { headers: { authorization: 'Bearer tok' } }), 401)
     await refused(await call('GET', path, { headers: { authorization: basic('git', '') } }), 401)
     await refused(await call('GET', path, { headers: { authorization: basic('git', 'bad') } }), 401)
-    expect(transport).toHaveBeenCalledWith('team/app.git', 'bad', 'token', true)
+    expect(transport).toHaveBeenCalledWith('team/app.git', 'bad', 'key', true, 'git')
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -99,7 +99,7 @@ describe('validation', () => {
 describe('proxying', () => {
   test('ref advertisement goes to the Git service with the shared secret', async () => {
     const res = await call('GET', 'team/app.git/info/refs?service=git-upload-pack')
-    expect(transport).toHaveBeenCalledWith('team/app.git', 'tok', 'token', false)
+    expect(transport).toHaveBeenCalledWith('team/app.git', 'tok', 'key', false, 'git')
     const [url, init] = fetch.mock.calls[0]
     expect(url).toBe('http://git:4100/item-1/git-upload-pack/info')
     expect(init).toMatchObject({
@@ -139,7 +139,7 @@ describe('proxying', () => {
   test('repositories in mounted folders travel as their location in a header', async () => {
     const id = '0b6f4c3e-9a51-4c5e-9d0e-3f1a2b3c4d5e'
     const res = await call('GET', '_mount/' + id + '.git/info/refs?service=git-upload-pack')
-    expect(transport).toHaveBeenCalledWith('_mount/' + id + '.git', 'tok', 'token', false)
+    expect(transport).toHaveBeenCalledWith('_mount/' + id + '.git', 'tok', 'key', false, 'git')
     const [url, init] = fetch.mock.calls[0]
     expect(url).toBe('http://git:4100/_mount/git-upload-pack/info')
     const header = (init.headers as Record<string, string>)['x-devdrive-repo']

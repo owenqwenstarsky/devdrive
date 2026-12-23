@@ -40,7 +40,26 @@ You can run the `login` step later. In Claude Code, `/mcp` signs in too.
 
 ### Other MCP clients
 
-Add a remote MCP server (Streamable HTTP) with the address from the Settings page. The client needs to support OAuth sign-in. DevDrive accepts clients that identify themselves with a Client ID Metadata Document and clients that register themselves (dynamic client registration).
+Add a remote MCP server (Streamable HTTP) with the address from the Settings page. The client needs to support OAuth sign-in or a custom `Authorization` header.
+
+With OAuth, DevDrive accepts clients that identify themselves with a Client ID Metadata Document and clients that register themselves (dynamic client registration). Those need no setup.
+
+### Clients that ask for a client ID
+
+Some clients can't register themselves and ask for a client ID, and often a secret. Make them an OAuth application:
+
+1. In **Settings → AI agents → OAuth applications**, press **New application**.
+2. Enter a name and the client's redirect addresses, exactly as the client gives them. They must use `https`, except on your own computer (`http://localhost`).
+3. Leave **Use a client secret** on if the client has a field for one.
+4. Enter the client ID and secret in the client. The secret is shown once.
+
+If the client asks for addresses, use `<PUBLIC_URL>/api/auth/oauth2/authorize` and `<PUBLIC_URL>/api/auth/oauth2/token`. It can send the secret in the header or in the form. It must use PKCE (S256).
+
+Everyone on the server can sign in through an application you make, and each person approves it first, on a page that says you set it up. It gives you no access to what they do. **Delete** signs out everyone who connected through it.
+
+### Without a browser
+
+An agent that can't open a browser can use an [API key](api-keys.md#mcp) with the `mcp` scope instead of signing in.
 
 ## Approving an agent
 
@@ -53,7 +72,7 @@ When an agent signs in, DevDrive shows who it is and asks what it may do:
 | Share your files | `drive.share` | Give people access and create public links to files you own. Off by default. |
 | Publish sites | `sites.publish` | Publish your sites to everyone who can open sites on your network, take them down, and make an earlier version live. Off by default. Offered only on servers with [Sites](self-hosting/sites.md) set up. |
 
-An agent that publishes its details from its own website shows as **Published by** that site. An agent that registered itself shows a warning that DevDrive can't confirm its name, so approve it only if you just started it yourself.
+An agent that publishes its details from its own website shows as **Published by** that site. An [OAuth application](#clients-that-ask-for-a-client-id) shows who on your server set it up. An agent that registered itself shows a warning that DevDrive can't confirm its name, so approve it only if you just started it yourself.
 
 If an agent later tries something you didn't allow, DevDrive refuses and tells the agent which access is missing. This includes agents approved before Publish sites existed. An agent that supports this asks you to sign in again with that access added, and you can allow or deny it. To change an agent's access yourself, disconnect it and approve it again.
 
@@ -72,6 +91,8 @@ Items can also be named by id. Names aren't unique, so when a path matches sever
 | `drive.read` | `whoami`, `list_folder`, `list_items` (recent, starred, shared with you, trash, repositories), `search`, `get_item`, `read_file`, `read_sheet`, `list_versions`, `diff_versions`, `list_comments`, `get_activity`, `browse_repository`, `repository_history`, `read_commit`, `diff_repository`, `get_transfer` |
 | `drive.write` | `create_folder`, `write_file`, `edit_file`, `create_document`, `update_document`, `write_sheet`, `rename_item`, `move_item`, `copy_item`, `trash_item`, `restore_item`, `star_item`, `set_tags`, `restore_version`, `label_version`, `add_comment`, `reply_comment`, `resolve_comment` |
 | `drive.share` | `share_item`, `unshare_item`, `create_link`, `remove_link` |
+
+An agent that uses an [API key](api-keys.md) gets only the tools its scopes allow, and needs `git.read` for the repository tools (`browse_repository`, `repository_history`, `read_commit`, `diff_repository`).
 
 Docs, Sheets and Slides are converted for agents:
 
@@ -100,7 +121,7 @@ On servers with [Sites](self-hosting/sites.md) set up, agents can make sites too
 - **Built websites.** Ask an agent with a terminal, such as Claude Code or Codex, to put your Next.js or Vite app on a site. It creates a site with the Files format, builds the app for the site's address, and calls `push_site_build`. That returns a `tar` and `curl` command that uploads the whole build folder, so the files don't pass through the model. The answer lists anything that won't load, so the agent can fix it and push again. Agents without a terminal can send files with `push_site_files`. Each push is a version you can publish or roll back.
 - **Upload commands are short-lived.** A command works for 30 minutes, for one site, with the agent's access at that time. Disconnecting the agent ends it at once. A push is only published when the agent has Publish sites and asks for it.
 - **Markdown and HTML pages are single documents.** Images must be data URLs or external addresses. Agents are told when a page refers to images it can't load, such as files in your drive. Markdown pages can include HTML and CSS. Scripts run in a sandbox; see [the Sites security model](self-hosting/sites.md#security-model).
-- **Agents can't delete sites, or trash published ones.** `trash_item` and `restore_item` refuse a published site, or a folder holding one, because that would take the page down or put it back online. Agents can unpublish a site first, or you can trash it yourself in DevDrive. Unpublished sites can be trashed like any item. `read_file` doesn't read sites; use `get_site`.
+- **Agents can't delete sites, or trash published ones.** `trash_item` and `restore_item` refuse a published site, or a folder holding one, because that would take the page down or put it back online. A copy or move that would replace one stops for the same reason. Agents can unpublish a site first, or you can trash it yourself in DevDrive. Unpublished sites can be trashed like any item. `read_file` doesn't read sites; use `get_site`.
 - **The address may not work where the agent runs.** Sites are served to your tailnet, so check the page yourself.
 - **Sites turned off.** While an administrator has Sites turned off, agents can list your sites but can't read, change or publish them, as in the app.
 
@@ -141,7 +162,7 @@ An agent's access lasts an hour and renews itself while the agent is in use. If 
 
 Administrators can turn agents off in **Administration → Instance → Allow AI agents**. While agents are off:
 
-- `/mcp` and the discovery document agents look for (`/.well-known/oauth-protected-resource`) answer 404, and new agents can't register.
+- `/mcp` and the discovery document agents look for (`/.well-known/oauth-protected-resource`) answer 404, and new agents can't register. API keys stop working for MCP, but still work for the REST API and Git.
 - Connected agents stop working, but they aren't disconnected. Turning agents back on lets them in again without approving them a second time, unless their sign-in expired in the meantime.
 
 To end an agent's access for good, its user disconnects it.

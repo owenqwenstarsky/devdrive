@@ -318,13 +318,52 @@ model Repository {
   protected Boolean @default(false)
 }
 
+/// A Git SSH public key. HTTPS access tokens used to be stored here too; they are API keys now.
 model Credential {
+  /// SHA-256 of the key material.
   id      String   @id
   user    String
   label   String
   kind    String
   write   Boolean
   created DateTime @default(now())
+}
+
+/// An API key for the REST API, MCP and Git over HTTPS. The secret itself is never stored.
+model ApiKey {
+  id       String    @id @default(uuid())
+  /// SHA-256 of the secret.
+  digest   String    @unique
+  /// Last characters of the secret, to recognize it by. Empty for keys that were Git access tokens.
+  hint     String    @default("")
+  name     String
+  /// The person a personal key acts as, or the administrator who made an instance key.
+  creator  String
+  /// Made by an administrator for the whole instance. Only these can act as other people.
+  instance Boolean   @default(false)
+  /// See packages/contracts/src/apiKeys.ts.
+  scopes   String[]  @default([])
+  /// Instance keys with users.impersonate: whether they may act as anyone, or only as `users`.
+  anyone   Boolean   @default(false)
+  users    String[]  @default([])
+  created  DateTime  @default(now())
+  expires  DateTime?
+  /// Revoked keys are kept, so the changes made with them still show a name.
+  revoked  DateTime?
+
+  @@index([creator])
+}
+
+/// When a key was used, for each person it acted as. `user` is empty for administrative requests.
+model ApiKeyUse {
+  key   String
+  user  String
+  first DateTime @default(now())
+  /// Updated about once a minute while in use.
+  last  DateTime @default(now())
+
+  @@id([key, user])
+  @@index([user])
 }
 
 model Release {
@@ -457,7 +496,8 @@ model Change {
   action  String
   item    String?
   mount   String?
-  /// OAuth client (an agent) the actor made this change through; null in DevDrive itself.
+  /// OAuth client (an agent) or API key ("key:<id>") the actor made this change through; null in
+  /// DevDrive itself.
   via     String?
   created DateTime @default(now())
 

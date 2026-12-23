@@ -13,7 +13,8 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { Item, Mount, Transfer, TransferEntry } from '@prisma/client'
 import { db, write, type Tx } from '../../database/src/client'
-import { event, need, quota } from '../../domain/src/access'
+import { keyActsAs, keyOfVia } from '../../auth/src/keys'
+import { event, holdsPublished, need, quota } from '../../domain/src/access'
 import { actingVia, stamp } from '../../domain/src/attribution'
 import {
   check,
@@ -106,9 +107,15 @@ async function finish(id: string, state: string, error: string | null) {
   })
 }
 
-/** Current access is required for every slice, so revocation stops a running transfer. */
+/**
+ * Current access is required for every slice, and so is a working key when one started the transfer, so
+ * revoking either stops it.
+ */
 async function authorize(t: Transfer) {
   const user = t.actor
+  const key = t.via && keyOfVia(t.via)
+  if (key)
+    check(await keyActsAs(key, user), 'The API key that started this transfer no longer works', 403)
   for (const source of t.sources) {
     const x = await db.item.findUnique({ where: { id: source } })
     check(x && !x.trashed, 'An item in this transfer was moved to trash', 409)
@@ -638,6 +645,20 @@ async function existing(t: Transfer, to: Place, name: string) {
   return { taken: !!item, item }
 }
 /** Replace sends the existing item to trash first, so it can be restored. */
+/**
+ * Trashing a published site, or a folder holding one, takes it offline. Agents never do that, and an API
+ * key needs sites.publish. In the app, the person decides.
+ */
+async function keepSitesLive(tx: Tx, t: Transfer, x: Item) {
+  if (!t.via || !(await holdsPublished(tx, x.id))) return
+  const id = keyOfVia(t.via)
+  const key = id && (await tx.apiKey.findUnique({ where: { id }, select: { scopes: true } }))
+  check(
+    key && key.scopes.includes('sites.publish'),
+    'Moving “' + x.name + '” to trash would take a published site offline',
+    403,
+  )
+}
 async function replace(t: Transfer, to: Place, x: Item) {
   if (to.mount) {
     await need(db, t.actor, x.id, 2)
@@ -649,6 +670,7 @@ async function replace(t: Transfer, to: Place, x: Item) {
   })
   check(x.kind !== 'repo', 'Repositories can’t be replaced', 409)
   await write(async (tx) => {
+    await keepSitesLive(tx, t, x)
     await tx.shareLink.deleteMany({ where: { item: x.id } })
     await tx.item.update({ where: { id: x.id }, data: { trashed: new Date() } })
     await event(tx, t.actor, 'trash', x.id)
@@ -678,6 +700,7 @@ async function trashSources(t: Transfer, mounts: Mounts) {
         await bin.trash(t.actor, m, base, x)
       } else
         await write(async (tx) => {
+          await keepSitesLive(tx, t, x)
           await tx.shareLink.deleteMany({ where: { item: x.id } })
           await tx.item.update({ where: { id: x.id }, data: { trashed: new Date() } })
           await event(tx, t.actor, 'trash', x.id)

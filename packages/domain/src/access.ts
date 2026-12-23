@@ -45,6 +45,30 @@ export async function capable(tx: Tx, user: string, id: string, trash = false) {
   check(caps.view, 'Item unavailable', 404)
   return { item: rows[0], caps, path: rows }
 }
+/**
+ * Whether an item is a published site, or a folder with one in it: trashing it takes the site offline
+ * and restoring it puts the site back. Sites are never in mounted folders, so those aren't searched.
+ */
+export async function holdsPublished(tx: Tx, id: string): Promise<'site' | 'folder' | null> {
+  const x = await tx.item.findUnique({ where: { id }, select: { kind: true, mount: true } })
+  if (!x || x.mount) return null
+  const sites: string[] = x.kind === 'site' ? [id] : []
+  let frontier = x.kind === 'folder' ? [id] : []
+  // Trashing marks only the folder, so its contents go offline and come back with it. Items
+  // trashed on their own stay in trash either way.
+  while (frontier.length) {
+    const children = await tx.item.findMany({
+      where: { parent: { in: frontier }, trashed: null },
+      select: { id: true, kind: true },
+    })
+    sites.push(...children.filter((c) => c.kind === 'site').map((c) => c.id))
+    frontier = children.filter((c) => c.kind === 'folder').map((c) => c.id)
+  }
+  if (!sites.length) return null
+  const live = await tx.site.count({ where: { id: { in: sites }, live: { not: null } } })
+  return live ? (x.kind === 'site' ? 'site' : 'folder') : null
+}
+
 /** The caller's level for a mount, re-read on every request so revocation applies at once. */
 export async function mountRole(tx: Tx, user: string, mount: string) {
   const m = await tx.mount.findUnique({ where: { id: mount } })

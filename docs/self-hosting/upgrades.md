@@ -73,3 +73,11 @@ Migration `0013_site_files` adds the `SiteFile` and `SiteBlob` tables and two co
 Migration `0011_sites_as_items` makes every site an item in its owner's files. For each existing site it adds an item with the same id at the top of the owner's My Drive, named after the site's title, with slashes and control characters replaced by `-`. It then links each site to its item, so deleting the item deletes the site, and drops the old `Site.title` column, because the item's name is now the title. Addresses, drafts, versions and what is live don't change. It's safe on a live install and needs no manual step. Sites in a mounted folder aren't possible, so the migration never touches mounts.
 
 Release 0.3 needs desktop apps from 0.3, and desktop apps from 0.3 need a 0.3 server, because the Sites page moved into All files and sites are now opened, created and trashed as items. Update the server and the desktop apps together; each warns while the other is too old. Rolling back to 0.2 after this migration means restoring the pre-update backup, as described above.
+
+## API keys (migration 0014)
+
+Migration `0014_api_keys` adds the `ApiKey` and `ApiKeyUse` tables and moves Git access tokens into `ApiKey` as keys that only work for Git. It keeps each token's hash, so existing clones and saved Git logins keep working, and it needs no manual step. SSH keys don't change. See [API keys](../api-keys.md#git-access-tokens-from-before-api-keys).
+
+Update the server before the desktop apps. The new app makes Git credentials on the API keys page, which older servers don't have, and it warns when the server is too old. Older apps keep working with the new server.
+
+Moving the tokens changes stored data, so going back to an older release means restoring the backup made before the update, as described under [Rolling back](#rolling-back). An older release on the migrated database would refuse every HTTPS token.

@@ -163,11 +163,11 @@ export function CloneBox({ ctx, compact }: { ctx: Ctx; compact?: boolean }) {
       <small>
         {ssh
           ? 'Uses an Ed25519 key added under Security & devices.'
-          : 'When Git asks for a password, use an access token. Any username works.'}
+          : 'When Git asks for a password, use an API key with a Git scope. Any username works.'}
       </small>
       {!compact && (
-        <button className="small" onClick={() => ctx.go('/settings/security')}>
-          <KeyRound /> {ssh ? 'Add an SSH key' : 'Create an access token'}
+        <button className="small" onClick={() => ctx.go(ssh ? '/settings/security' : '/settings/keys')}>
+          <KeyRound /> {ssh ? 'Add an SSH key' : 'Create an API key'}
         </button>
       )}
     </div>

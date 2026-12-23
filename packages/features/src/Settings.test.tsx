@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { State } from '../../contracts/src/client'
 import { Settings, describeAgent } from './Settings'
 
-const state = (admin: boolean): State => ({
+const state = (admin: boolean, apiKeys: boolean): State => ({
+  apiKeys,
   instance: { name: 'DevDrive', banner: '', quota: 50 * 1024 ** 3, retention: 30 },
   me: { id: 'u1', handle: 'ada', email: 'ada@example.com', admin },
   items: [],
@@ -26,7 +27,11 @@ const adminData = {
   storage: { _sum: { size: 1024 } },
 }
 const securityData = {
-  keys: [{ id: 'k1', label: 'Laptop', kind: 'token', write: true, created: '2026-11-02T00:00:00Z' }],
+  keys: [
+    { id: 'k1', label: 'Laptop', kind: 'ssh', write: true, created: '2026-11-02T00:00:00Z' },
+    // A Git-only API key, which servers list here for older apps.
+    { id: 'k2', label: 'CI', kind: 'token', write: true, created: '2026-11-02T00:00:00Z' },
+  ],
   sessions: [{ id: 's1', userAgent: navigator.userAgent, expiresAt: '2027-01-01T00:00:00Z' }],
   devices: [],
 }
@@ -59,12 +64,15 @@ const type = (input: HTMLInputElement, value: string) =>
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
-async function open(parts: string[], admin = true) {
+const go = vi.fn()
+async function open(parts: string[], admin = true, apiKeys = true) {
   await act(async () =>
     root.render(
+      // Keyed by address, as App renders it.
       <Settings
-        s={state(admin)}
-        go={vi.fn()}
+        key={[...parts, admin, apiKeys].join('/')}
+        s={state(admin, apiKeys)}
+        go={go}
         parts={parts}
         refresh={refresh}
         run={run}
@@ -89,7 +97,8 @@ beforeEach(() => {
       posts.push(body)
       if (body.op === 'admin') return Response.json(adminData)
       if (body.op === 'security') return Response.json(securityData)
-      if (body.op === 'invite' || body.op === 'token') return Response.json({ code: 'c0de' })
+      if (body.op === 'apiKeys') return Response.json({ keys: [], acted: [] })
+      if (body.op === 'invite') return Response.json({ code: 'c0de' })
       return Response.json({ ok: true })
     }),
   )
@@ -173,18 +182,32 @@ it('asks before revoking, and marks the current browser', async () => {
   expect(refresh).toHaveBeenCalled()
 })
 
-it('separates HTTPS tokens from SSH keys and explains how to use a new token', async () => {
+it('keeps SSH keys on the Security page and sends people to API keys for the rest', async () => {
   await open(['settings', 'security'])
-  expect($('.rows').textContent).toContain('HTTPS token · Can push')
-  expect(host.querySelector('input[name=ssh]')).toBeNull()
-  await act(async () => byText('SSH key').click())
+  const rows = $('.rows').textContent
+  expect(rows).toContain('Laptop')
+  expect(rows).toContain('Can push')
+  expect(rows).not.toContain('CI')
   expect($<HTMLInputElement>('input[name=ssh]').required).toBe(true)
-  await act(async () => byText('HTTPS access token').click())
-  await type($<HTMLInputElement>('input[name=name]'), 'CI')
-  await submit($<HTMLFormElement>('form.card'))
-  expect(posts).toContainEqual({ op: 'token', name: 'CI', value: '', edit: false })
-  expect($('.callout').textContent).toContain('Any username works')
-  expect($('.callout code').textContent).toBe('c0de')
+  await act(async () => $<HTMLButtonElement>('form.card .card-head button').click())
+  expect(go).toHaveBeenLastCalledWith('/settings/keys')
+})
+
+it('has pages for personal and instance keys, only on servers with API keys', async () => {
+  await open(['settings', 'keys'])
+  expect($('h1').textContent).toBe('API keys')
+  expect(posts).toEqual([{ op: 'apiKeys', instance: false }])
+  await open(['admin', 'instance-keys'])
+  expect($('h1').textContent).toBe('Instance API keys')
+  expect(posts.at(-1)).toEqual({ op: 'apiKeys', instance: true })
+  await open(['settings', 'keys'], true, false)
+  expect($('h1').textContent).toBe('Security & devices')
+  await open(['admin', 'instance-keys'], true, false)
+  expect($('h1').textContent).not.toBe('Instance API keys')
+  posts = []
+  await open(['admin', 'instance-keys'], false)
+  expect($('.empty h2').textContent).toBe('Administrators only')
+  expect(posts).toEqual([])
 })
 
 it('describes browsers by name and system', () => {

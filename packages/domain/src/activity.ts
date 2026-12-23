@@ -4,6 +4,7 @@
 import type { User } from '@prisma/client'
 import type { Tx } from '../../database/src/client'
 import type { ActivityEntry } from '../../contracts/src/client'
+import { keyOfVia, keyVia } from '../../auth/src/keys'
 import { capable } from './access'
 
 /** Actions shown in history. Views, stars and link listings are private or noise, so they're omitted. */
@@ -62,10 +63,12 @@ export async function activity(tx: Tx, me: User, id: string): Promise<ActivityEn
   }))
 }
 
-/** Names of the agents (OAuth clients) behind `via` values, keyed by client id. */
+/** Names of the agents (OAuth clients) and API keys behind `via` values, keyed by the value. */
 export async function agentNames(tx: Tx, via: (string | null | undefined)[]) {
-  const clients = [...new Set(via.filter((v): v is string => !!v))]
-  return new Map(
+  const all = [...new Set(via.filter((v): v is string => !!v))]
+  const clients = all.filter((v) => !keyOfVia(v))
+  const keys = all.flatMap((v) => keyOfVia(v) ?? [])
+  const names = new Map(
     clients.length
       ? (
           await tx.oauthClient.findMany({
@@ -75,6 +78,13 @@ export async function agentNames(tx: Tx, via: (string | null | undefined)[]) {
         ).map((c) => [c.clientId, c.name?.trim().slice(0, 60)])
       : [],
   )
+  if (keys.length)
+    for (const k of await tx.apiKey.findMany({
+      where: { id: { in: keys } },
+      select: { id: true, name: true },
+    }))
+      names.set(keyVia(k.id), k.name.slice(0, 60))
+  return names
 }
 /** The name to show for a `via` value. An agent removed since is still shown as an agent. */
 export const agentName = (names: Map<string, string | undefined>, via: string | null | undefined) =>

@@ -49,6 +49,7 @@ import { MountSettings } from './mounts/MountSettings'
 import { AgentsSettings } from './agents/AgentsSettings'
 import { MountSync } from './mounts/MountSync'
 import { AdminSites } from './sites/AdminSites'
+import { ApiKeys } from './keys/ApiKeys'
 type Admin = {
   users: { id: string; handle: string; email: string; quota: number | null; admin?: boolean }[]
   events: { created: string; action: string; actor: string }[]
@@ -90,8 +91,18 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
   },
   security: {
     title: 'Security & devices',
-    lede: 'Git credentials, browser sessions and connected desktops.',
+    lede: 'SSH keys, browser sessions and connected desktops.',
     Icon: Shield,
+  },
+  keys: {
+    title: 'API keys',
+    lede: 'Let scripts, Git and AI agents use DevDrive as you, with only the access you choose.',
+    Icon: KeyRound,
+  },
+  'instance-keys': {
+    title: 'Instance API keys',
+    lede: 'Keys that administer this server, or act as the people you allow.',
+    Icon: KeyRound,
   },
   sync: { title: 'Sync', lede: 'Keep selected folders on this computer up to date.', Icon: Monitor },
   app: {
@@ -105,7 +116,7 @@ const pages: Record<string, { title: string; lede: string; Icon: LucideIcon }> =
     Icon: Bot,
   },
 }
-const adminTabs = ['instance', 'users', 'storage', 'git', 'sites', 'backups', 'logs']
+const adminTabs = ['instance', 'users', 'instance-keys', 'storage', 'git', 'sites', 'backups', 'logs']
 /** Readable names for audit actions. Unknown actions show their code. */
 export const actionLabels: Record<string, string> = {
   invite: 'Created an invitation',
@@ -128,6 +139,10 @@ export const actionLabels: Record<string, string> = {
   copy: 'Duplicated an item',
   restoreVersion: 'Restored an earlier version',
   disconnectAgent: 'Disconnected an AI agent',
+  createApiKey: 'Created an API key',
+  revokeApiKey: 'Revoked an API key',
+  createOauthApp: 'Created an OAuth application',
+  deleteOauthApp: 'Deleted an OAuth application',
   siteCreate: 'Created a site',
   siteSettings: 'Changed a site’s settings',
   sitePublish: 'Published a site',
@@ -374,9 +389,11 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
   const admin = parts[0] === 'admin'
   const desktop = typeof window === 'undefined' ? undefined : window.desktop
   const tabs = admin
-    ? adminTabs
+    ? // Servers older than API keys don't report them and have no page for them.
+      adminTabs.filter((t) => t !== 'instance-keys' || s.apiKeys)
     : [
         'security',
+        ...(s.apiKeys ? ['keys'] : []),
         // Desktop builds that can't report their updates leave the app page out.
         ...(desktop ? ['sync', ...(desktop.update && desktop.onUpdate ? ['app'] : [])] : []),
         // Servers older than AI agent support don't report the setting and have no Agents page.
@@ -387,10 +404,9 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
   const allowed = !admin || s.me.admin
   const [data, set] = useState<Admin>(),
     [security, keys] = useState<Security>(),
-    [secret, reveal] = useState<{ kind: 'token' | 'invite'; code: string; email?: string }>(),
+    [secret, reveal] = useState<{ code: string; email?: string }>(),
     [saved, save] = useState(false),
     [busy, setBusy] = useState(false),
-    [credential, credentialSet] = useState<'token' | 'ssh'>('token'),
     [banner, bannerSet] = useState(s.instance.banner),
     [confirm, ask] = useState<{
       title: string
@@ -407,8 +423,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
   const load = async () => {
     if (!allowed) return
     if (admin) set(await action('admin'))
-    // The Agents page loads its own data.
-    else if (tab === 'agents') return
+    // The Agents and API keys pages load their own data.
+    else if (tab === 'agents' || tab === 'keys') return
     else if (tab === 'sync') update(await window.desktop!.sync())
     else if (tab === 'app') appUpdateSet(await window.desktop!.update!())
     else keys(await action('security'))
@@ -451,7 +467,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
     !allowed ||
     (admin
       ? !!data
-      : tab === 'agents'
+      : tab === 'agents' || tab === 'keys'
         ? true
         : tab === 'sync'
           ? !!sync
@@ -462,6 +478,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
   const handles = new Map(data?.users.map((u) => [u.id, u.handle]))
   // Session rows can only be matched to this browser by user agent; mark one only when it's unambiguous.
   const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent
+  const sshKeys = security?.keys.filter((k) => k.kind === 'ssh') ?? []
   const here = security?.sessions.filter((t) => t.userAgent === agent) ?? []
   const current = here.length === 1 ? here[0].id : undefined
   const revoke = (id: string, title: string, body: string, signsOut = false) =>
@@ -591,7 +608,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                     const email = String(new FormData(form).get('email')).trim().toLowerCase()
                     void run(async () => {
                       const { code } = await action<{ code: string }>('invite', { value: email })
-                      reveal({ kind: 'invite', code, email })
+                      reveal({ code, email })
                       form.reset()
                     })
                   }}
@@ -617,7 +634,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                       <Mail /> Create invitation
                     </button>
                   </div>
-                  {secret?.kind === 'invite' && (
+                  {secret && (
                     <div className="callout ok" role="status">
                       <CircleCheck />
                       <div>
@@ -722,6 +739,8 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                   See <code>docs/self-hosting/backup-restore.md</code> for restore steps.
                 </p>
               </section>
+            ) : tab === 'instance-keys' ? (
+              <ApiKeys instance people={data.users} run={run} ask={ask} note={note} />
             ) : tab === 'sites' ? (
               <AdminSites s={s} run={run} refresh={refresh} />
             ) : tab === 'git' ? (
@@ -735,9 +754,9 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                 </div>
                 <CopyField value={origin + '/git/owner/project.git'} label="URL pattern" />
                 <p className="muted">
-                  When Git asks for credentials, any username works and the password is an access token.
-                  People create their own tokens and SSH keys under Security & devices. SSH access is
-                  configured on the server.
+                  When Git asks for credentials, any username works and the password is an API key with a
+                  Git scope. People create those under API keys, and add SSH keys under Security &
+                  devices. SSH access is configured on the server.
                 </p>
               </section>
             ) : (
@@ -905,16 +924,12 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                 const form = e.currentTarget
                 const f = new FormData(form)
                 void run(async () => {
-                  const { code } = await action<{ code: string }>(credential, {
+                  await action('ssh', {
                     name: f.get('name'),
-                    value: credential === 'ssh' ? String(f.get('ssh')).trim() : '',
+                    value: String(f.get('ssh')).trim(),
                     edit: f.has('edit'),
                   })
-                  if (credential === 'token') reveal({ kind: 'token', code })
-                  else {
-                    reveal(undefined)
-                    note('SSH key added')
-                  }
+                  note('SSH key added')
                   form.reset()
                   await load()
                 })
@@ -923,75 +938,53 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
               <div className="card-head" style={{ margin: 0 }}>
                 <KeyRound />
                 <div>
-                  <h3>Add a Git credential</h3>
-                  <p>Git uses these to clone and push repositories on this server.</p>
+                  <h3>Add an SSH key</h3>
+                  <p>
+                    Git uses it to clone and push repositories over SSH. Git over HTTPS uses an API key
+                    instead.
+                  </p>
                 </div>
-              </div>
-              <div className="segmented credential-type" role="group" aria-label="Credential type">
-                <button
-                  type="button"
-                  aria-pressed={credential === 'token'}
-                  onClick={() => credentialSet('token')}
-                >
-                  HTTPS access token
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={credential === 'ssh'}
-                  onClick={() => credentialSet('ssh')}
-                >
-                  SSH key
-                </button>
+                {s.apiKeys && (
+                  <button type="button" onClick={() => go('/settings/keys')}>
+                    API keys
+                  </button>
+                )}
               </div>
               <label>
                 Label
                 <input required name="name" placeholder="e.g. Work laptop" maxLength={180} />
                 <small>Helps you recognize it later.</small>
               </label>
-              {credential === 'ssh' && (
-                <label>
-                  SSH public key
-                  <input
-                    required
-                    name="ssh"
-                    placeholder="ssh-ed25519 AAAA… you@laptop"
-                    className="mono"
-                    pattern="\s*ssh-ed25519 [A-Za-z0-9+\/]{68}( .*)?\s*"
-                    title="An Ed25519 public key, starting with ssh-ed25519"
-                  />
-                  <small>
-                    Ed25519 keys only. Paste the contents of ~/.ssh/id_ed25519.pub, or create one with{' '}
-                    <code>ssh-keygen -t ed25519</code>.
-                  </small>
-                </label>
-              )}
+              <label>
+                SSH public key
+                <input
+                  required
+                  name="ssh"
+                  placeholder="ssh-ed25519 AAAA… you@laptop"
+                  className="mono"
+                  pattern="\s*ssh-ed25519 [A-Za-z0-9+\/]{68}( .*)?\s*"
+                  title="An Ed25519 public key, starting with ssh-ed25519"
+                />
+                <small>
+                  Ed25519 keys only. Paste the contents of ~/.ssh/id_ed25519.pub, or create one with{' '}
+                  <code>ssh-keygen -t ed25519</code>.
+                </small>
+              </label>
               <label className="check">
                 <input type="checkbox" name="edit" /> Allow pushes
                 <small className="muted">Without this it can only clone and fetch.</small>
               </label>
-              <button className="primary credential-type">
-                {credential === 'ssh' ? 'Add SSH key' : 'Create token'}
-              </button>
-              {secret?.kind === 'token' && (
-                <div className="callout ok" role="status">
-                  <CircleCheck />
-                  <div>
-                    <strong>Copy this token now. It won’t be shown again.</strong>
-                    <CopyField value={secret.code} label="access token" />
-                    <small>When Git asks for a password, paste this token. Any username works.</small>
-                  </div>
-                </div>
-              )}
+              <button className="primary credential-type">Add SSH key</button>
             </form>
-            <Group title="Git credentials" empty="No Git credentials yet" Icon={KeyRound}>
-              {security.keys.map((t) => (
+            <Group title="SSH keys" empty="No SSH keys yet" Icon={KeyRound}>
+              {/* Servers also list Git-only API keys here, for apps from before the API keys page. */}
+              {sshKeys.map((t) => (
                 <div key={t.id}>
                   <KeyRound />
                   <div className="main">
                     <span>{t.label}</span>
                     <small>
                       {[
-                        t.kind === 'ssh' ? 'SSH key' : 'HTTPS token',
                         t.write == null ? '' : t.write ? 'Can push' : 'Read only',
                         t.created ? 'Added ' + day(t.created) : '',
                       ]
@@ -1005,7 +998,7 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
                       revoke(
                         t.id,
                         'Revoke “' + t.label + '”?',
-                        'Git clients using this credential will stop working. This can’t be undone.',
+                        'Git clients using this key will stop working. This can’t be undone.',
                       )
                     }
                   >
@@ -1069,8 +1062,16 @@ export function Settings({ parts, s, go, refresh, run }: Props) {
           </div>
         )}
         {!admin && tab === 'agents' && (
-          <AgentsSettings run={run} ask={ask} note={note} admin={!!s.me.admin} go={go} />
+          <AgentsSettings
+            run={run}
+            ask={ask}
+            note={note}
+            admin={!!s.me.admin}
+            keys={!!s.apiKeys}
+            go={go}
+          />
         )}
+        {!admin && tab === 'keys' && <ApiKeys run={run} ask={ask} note={note} />}
         {appUpdate && (
           <div className="stack lg">
             <AppUpdateCard update={appUpdate} run={run} />

@@ -226,29 +226,64 @@ describe('desktop sync', () => {
 describe('clone and browse access', () => {
   const key = (who: Who, write = false) => {
     const secret = 'token-' + who
-    memory.tables.credential.push({ id: hash(secret), user: who, kind: 'token', write })
+    memory.tables.apiKey.push({
+      id: 'key-' + who,
+      digest: hash(secret),
+      creator: who,
+      instance: false,
+      revoked: null,
+      expires: null,
+      scopes: write ? ['git.read', 'git.write'] : ['git.read'],
+    })
     return secret
   }
   test('members clone mounted repositories read-only; pushes and strangers are refused', async () => {
     const m = await register()
     const code = await child(m.item, 'code')
     const e = entry(code.id)
-    const target = await transport(mountedRemote(code.id), key('viewer'), 'token', false)
+    const target = await transport(mountedRemote(code.id), key('viewer'), 'key', false)
     expect(target).toEqual({
       id: code.id,
       mount: { root: 'media', path: 'library/code', bare: false, device: e.device, inode: e.inode },
     })
     await expect(
-      transport(mountedRemote(code.id), key('editor', true), 'token', true),
+      transport(mountedRemote(code.id), key('editor', true), 'key', true),
     ).rejects.toMatchObject({ status: 403, message: 'Repositories in mounted folders are read-only' })
-    await expect(transport(mountedRemote(code.id), key('stranger'), 'token', false)).rejects.toThrow()
+    await expect(transport(mountedRemote(code.id), key('stranger'), 'key', false)).rejects.toThrow()
     // A folder that isn't a repository, or a disabled mount, can't be cloned.
     const photos = await child(m.item, 'photos')
-    await expect(transport(mountedRemote(photos.id), 'token-viewer', 'token', false)).rejects.toThrow(
+    await expect(transport(mountedRemote(photos.id), 'token-viewer', 'key', false)).rejects.toThrow(
       'Missing repository',
     )
     await manage(admin, { op: 'update', id: m.id, disabled: true })
-    await expect(transport(mountedRemote(code.id), 'token-viewer', 'token', false)).rejects.toThrow()
+    await expect(transport(mountedRemote(code.id), 'token-viewer', 'key', false)).rejects.toThrow()
+  })
+
+  test('an instance key clones as the person named as the username', async () => {
+    const m = await register()
+    const code = await child(m.item, 'code')
+    memory.tables.apiKey.push({
+      id: 'shared',
+      digest: hash('shared'),
+      creator: 'admin',
+      instance: true,
+      scopes: ['git.read', 'users.impersonate'],
+      anyone: true,
+      users: [],
+      revoked: null,
+      expires: null,
+    })
+    const clone = (username?: string) =>
+      transport(mountedRemote(code.id), 'shared', 'key', false, username)
+    expect((await clone('vi')).id).toBe(code.id)
+    expect((await clone('vi@example.com')).id).toBe(code.id)
+    await expect(clone('st')).rejects.toThrow()
+    await expect(clone('git')).rejects.toMatchObject({ status: 403 })
+    await expect(clone()).rejects.toMatchObject({ status: 400 })
+    expect(memory.tables.apiKeyUse.map((u) => u.user)).toEqual(['viewer', 'stranger'])
+    // A personal key ignores the username, since Git always asks for one.
+    const own = await transport(mountedRemote(code.id), key('viewer'), 'key', false, 'admin')
+    expect(own.id).toBe(code.id)
   })
 
   test('the repository page browses through the Git service and nothing else is allowed', async () => {

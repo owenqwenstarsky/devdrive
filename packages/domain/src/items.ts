@@ -5,8 +5,10 @@ import { capable, event, members, need, path, quota, visible } from './access'
 import { check, Fault, name, page, permits, type Capabilities } from './policy'
 import { DESKTOP, hash, mcpResource, secret } from '../../auth/src/server'
 import { connectedAgents, disconnectAgent } from '../../auth/src/agents'
+import { oauthAppCommand, oauthAppOps, oauthApps } from '../../auth/src/apps'
 import { command as mountedCommand, linksOf, mountsFor, targetsMount } from './mounts'
 import { activity } from './activity'
+import { apiKeyCommand, apiKeyOps, createGitToken, gitTokens, revokeKey } from './apiKeys'
 import { transferCommand, transferOps } from './crossing'
 import { isEditorKind, type EditorKind } from '../../editors/src/model/flags'
 import type { CommentInfo, DraftInfo, RevisionInfo } from '../../contracts/src/client'
@@ -111,6 +113,8 @@ export async function list(me: User, p: URLSearchParams) {
         mounts: await mountsFor(tx, me),
         instance,
         usage,
+        // Clients offer API keys only where the server has them.
+        apiKeys: true,
         cursor,
         // Only servers with a sites address offer Sites; clients hide the section otherwise.
         ...(sites && { sites: { url: sites, enabled: instance.sites, files: true } }),
@@ -131,6 +135,8 @@ export async function command(me: User, body: unknown) {
   if (named === 'activity')
     return db.$transaction((tx) => activity(tx, me, z.string().min(1).max(100).parse(raw.id)))
   if (transferOps.has(named)) return transferCommand(me, named, raw)
+  if (apiKeyOps.has(named)) return write((tx) => apiKeyCommand(tx, me, named, raw))
+  if (oauthAppOps.has(named)) return oauthAppCommand(me, named, raw)
   const result = await mutate(me, body)
   // Permission-affecting changes: live rooms recheck subscribers now, after the transaction commits.
   // Grants and moves on folders affect every descendant, so recheck all open rooms (few per host).
@@ -197,7 +203,11 @@ async function mutate(me: User, body: unknown) {
     }
     if (op === 'security')
       return {
-        keys: await tx.credential.findMany({ where: { user } }),
+        // SSH keys. Git-only API keys are added for desktop apps from before API keys.
+        keys: [
+          ...(await tx.credential.findMany({ where: { user, kind: 'ssh' } })),
+          ...(await gitTokens(tx, user)),
+        ],
         sessions: await tx.session.findMany({
           where: { userId: user },
           select: { id: true, userAgent: true, expiresAt: true },
@@ -210,6 +220,7 @@ async function mutate(me: User, body: unknown) {
       }
     if (op === 'revoke') {
       await tx.credential.deleteMany({ where: { user, id } })
+      await revokeKey(tx, me, id)
       await tx.session.deleteMany({ where: { id, userId: user } })
       const device = await tx.oauthRefreshToken.findFirst({
         where: { id, userId: user, clientId: DESKTOP },
@@ -232,6 +243,7 @@ async function mutate(me: User, body: unknown) {
         enabled: instance.agents,
         url: mcpResource(),
         agents: await connectedAgents(tx, user),
+        apps: await oauthApps(tx, user),
       }
     }
     if (op === 'disconnectAgent') {
@@ -239,19 +251,24 @@ async function mutate(me: User, body: unknown) {
       await event(tx, user, op)
       return result
     }
-    if (op === 'token' || op === 'ssh') {
-      if (op === 'ssh')
-        check(
-          /^ssh-ed25519 [A-Za-z0-9+/]{68}(?: .*)?$/.test(value.trim()),
-          'Use an Ed25519 public key',
-          400,
-        )
-      const code = op === 'ssh' ? value.trim().split(/\s+/)[1] : secret()
-      check(code && code.length >= 32)
+    // Desktop apps from before API keys make Git access tokens with this. They get a Git-only key.
+    if (op === 'token') return { code: await createGitToken(tx, me, b.name, b.edit) }
+    if (op === 'ssh') {
+      check(
+        /^ssh-ed25519 [A-Za-z0-9+/]{68}(?: .*)?$/.test(value.trim()),
+        'Use an Ed25519 public key',
+        400,
+      )
       await tx.credential.create({
-        data: { user, id: hash(code), label: name(b.name), kind: op, write: b.edit },
+        data: {
+          user,
+          id: hash(value.trim().split(/\s+/)[1]),
+          label: name(b.name),
+          kind: op,
+          write: b.edit,
+        },
       })
-      return { code: op === 'token' ? code : '' }
+      return { code: '' }
     }
     if (op === 'create') {
       const folder = parent ? await need(tx, user, parent, 2) : null

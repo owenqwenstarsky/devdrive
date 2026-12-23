@@ -90,6 +90,7 @@ const fake = vi.hoisted(() => {
       deleted: null,
     }),
     grant: () => ({ comment: false }),
+    apiKey: () => ({ id: 'key' + clock, created: now(), revoked: null }),
   }
   function project(name: string, row: Row | undefined, q: Row = {}) {
     if (!row) return null
@@ -212,6 +213,14 @@ vi.mock('../../auth/src/server', () => ({
   hash: (s: string) => 'h:' + s,
   secret: () => 'secret-code-0123456789abcdefghijklmnop',
   mcpResource: () => 'https://drive.example.test/mcp',
+  isAgentScope: () => false,
+}))
+// OAuth applications are tested in packages/auth.
+const apps = vi.hoisted(() => ({ list: vi.fn(), command: vi.fn() }))
+vi.mock('../../auth/src/apps', () => ({
+  oauthAppOps: new Set(['createOauthApp', 'deleteOauthApp']),
+  oauthApps: apps.list,
+  oauthAppCommand: apps.command,
 }))
 // Listing and disconnecting agents is tested in packages/auth; here only the ops around them.
 const agents = vi.hoisted(() => ({ connected: vi.fn(), disconnect: vi.fn() }))
@@ -978,9 +987,14 @@ describe('administration', () => {
 describe('account security', () => {
   const future = new Date(Date.now() + 3600000)
   beforeEach(() => {
-    fake
-      .t('credential')
-      .push({ user: 'o', id: 'k1', kind: 'token' }, { user: 'e', id: 'k2', kind: 'ssh' })
+    fake.t('credential').push({ user: 'o', id: 'k1', kind: 'ssh' }, { user: 'e', id: 'k2', kind: 'ssh' })
+    const key = { instance: false, revoked: null, expires: null, users: [], created: new Date(0) }
+    fake.t('apiKey').push(
+      { ...key, id: 'g', creator: 'o', name: 'CI', scopes: ['git.read', 'git.write'] },
+      // A key that does more than Git, and someone else's: neither is a Git token of mine.
+      { ...key, id: 'wide', creator: 'o', name: 'Wide', scopes: ['drive.read', 'git.read'] },
+      { ...key, id: 'theirs', creator: 'e', name: 'CI', scopes: ['git.read'] },
+    )
     fake
       .t('session')
       .push(
@@ -1032,7 +1046,10 @@ describe('account security', () => {
   })
   test('security lists only my keys, sessions and active devices without secrets', async () => {
     expect(await run('o', { op: 'security' })).toEqual({
-      keys: [{ user: 'o', id: 'k1', kind: 'token' }],
+      keys: [
+        { user: 'o', id: 'k1', kind: 'ssh' },
+        { user: 'o', id: 'g', kind: 'token', label: 'CI', write: true, created: new Date(0) },
+      ],
       sessions: [{ id: 's1', userAgent: 'Firefox', expiresAt: future }],
       devices: [{ id: 'd1', createdAt: new Date(0) }],
     })
@@ -1043,7 +1060,10 @@ describe('account security', () => {
     await run('o', { op: 'revoke', id: 'k1' })
     await run('o', { op: 'revoke', id: 's1' })
     await run('o', { op: 'revoke', id: 's2' })
+    await run('o', { op: 'revoke', id: 'g' })
+    await run('o', { op: 'revoke', id: 'theirs' })
     expect(fake.t('credential').map((c) => c.id)).toEqual(['k2'])
+    expect(fake.t('apiKey').map((k) => !!k.revoked)).toEqual([true, false, false])
     expect(fake.t('session').map((c) => c.id)).toEqual(['s2'])
     expect(fake.t('oauthRefreshToken').every((t) => t.revoked === null)).toBe(true)
   })
@@ -1071,11 +1091,13 @@ describe('account security', () => {
   test('the Agents page gets the switch, the server address and my connected agents', async () => {
     const claude = { clientId: 'c', name: 'Claude Code' }
     agents.connected.mockReset().mockResolvedValue([claude])
+    apps.list.mockReset().mockResolvedValue([{ clientId: 'app' }])
     fake.t('instance')[0].agents = false
     expect(await run('e', { op: 'agents' })).toEqual({
       enabled: false,
       url: 'https://drive.example.test/mcp',
       agents: [claude],
+      apps: [{ clientId: 'app' }],
     })
     expect(agents.connected).toHaveBeenCalledWith(expect.anything(), 'e')
     expect(events()).toEqual([])
@@ -1089,16 +1111,28 @@ describe('account security', () => {
     await expect(run('e', { op: 'disconnectAgent', value: 'x' })).rejects.toThrow('Unknown agent')
     expect(events()).toHaveLength(1)
   })
-  test('access tokens are generated, stored hashed and shown once', async () => {
-    expect(await run('o', { op: 'token', name: ' CI ', edit: true })).toEqual({ code: SECRET })
-    expect(row('credential', 'h:' + SECRET)).toEqual({
-      user: 'o',
-      id: 'h:' + SECRET,
-      label: 'CI',
-      kind: 'token',
-      write: true,
+  test('an older app’s access token is a Git-only API key, stored hashed and shown once', async () => {
+    const code = 'ddkey_' + SECRET
+    expect(await run('o', { op: 'token', name: ' CI ', edit: true })).toEqual({ code })
+    expect(fake.t('credential')).toHaveLength(2)
+    expect(fake.t('apiKey').find((k) => k.digest === 'h:' + code)).toMatchObject({
+      creator: 'o',
+      name: 'CI',
+      instance: false,
+      scopes: ['git.read', 'git.write'],
+      expires: null,
     })
     expect((await fail('o', { op: 'token', name: '' })).body.error).toBe('Invalid file name')
+  })
+  test('API keys and OAuth applications go to their own modules', async () => {
+    const made = await run('o', { op: 'createApiKey', name: 'Script', scopes: ['drive.read'] })
+    expect(made.secret).toBe('ddkey_' + SECRET)
+    const { keys } = await run('o', { op: 'apiKeys' })
+    expect(keys.map((k: Row) => k.name).sort()).toEqual(['CI', 'Script', 'Wide'])
+    apps.command.mockReset().mockResolvedValue({ ok: true })
+    const body = { op: 'deleteOauthApp', value: 'app' }
+    expect(await run('o', body)).toEqual({ ok: true })
+    expect(apps.command).toHaveBeenCalledWith(expect.objectContaining({ id: 'o' }), body.op, body)
   })
   test('SSH keys must be Ed25519 and are stored by their key material', async () => {
     const material = 'A'.repeat(68)
